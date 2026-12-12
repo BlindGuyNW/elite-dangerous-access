@@ -1,0 +1,453 @@
+"""UIProvider worker thread loop and active Scaleform UI focus polling."""
+from __future__ import annotations
+
+import ctypes
+import os
+import time
+
+from ..product_provider import ProviderStopProof
+from .collector_loader import _root_hub_mod
+
+
+class _ProviderStopped(RuntimeError):
+    """Clean shutdown signal raised by _host() when cancel or host_stop is set."""
+
+
+class _HostVerificationError(RuntimeError):
+    """Fatal host ownership or proof verification failure that must fail closed."""
+
+
+class _PollLoopState:
+    __slots__ = (
+        'last_focus_poll',
+        'last_focus_epoch',
+        'last_hud_monitor_poll',
+        'last_sc_monitor_poll',
+        'last_orbital_monitor_poll',
+        'last_orbital_full_attempt',
+        'last_docking_monitor_poll',
+        'last_cs_monitor_poll',
+        'last_collision_monitor_poll',
+        'last_radar_monitor_poll',
+        'last_native_status_poll',
+        'last_ship_state_poll',
+        'last_data_flow_poll',
+    )
+
+    def __init__(self) -> None:
+        self.last_focus_poll = 0.0
+        self.last_focus_epoch = None
+        self.last_hud_monitor_poll = 0.0
+        self.last_sc_monitor_poll = 0.0
+        self.last_orbital_monitor_poll = 0.0
+        self.last_orbital_full_attempt = 0.0
+        self.last_docking_monitor_poll = 0.0
+        self.last_cs_monitor_poll = 0.0
+        self.last_collision_monitor_poll = 0.0
+        self.last_radar_monitor_poll = 0.0
+        self.last_native_status_poll = 0.0
+        self.last_ship_state_poll = 0.0
+        self.last_data_flow_poll = 0.0
+
+
+class PollingMixin:
+    def _run(self) -> None:
+        reader = None
+        loop_state = _PollLoopState()
+        last_outfitting_root_poll = 0.0
+        last_ui_root_class: str | None = None
+        last_ui_root_fail_class: str | None = None
+        last_ui_root_fail_mono = 0.0
+        from native.scaleform.models import UIReadAborted as ui_read_aborted
+        winmm_timer = None
+        if os.name == 'nt':
+            try:
+                _winmm = ctypes.WinDLL('winmm')
+                if _winmm.timeBeginPeriod(1) == 0:
+                    winmm_timer = _winmm
+            except Exception:
+                winmm_timer = None
+        try:
+            self._host()
+            reader = self._reader_factory(self.project)
+            while not self._cancel.is_set() and (self._host_stop is None or not self._host_stop.is_set()):
+                try:
+                    self._host()
+                    fg_ns = (
+                        True
+                        if self._input_gate is None
+                        else self._input_gate.is_foreground_active()
+                    )
+                    if self._poll_native_status_and_requests(reader, loop_state, fg_ns):
+                        continue
+                    with self._lock:
+                        self._sync_input_locked()
+                        paused = self._paused_for_dashboard
+                        monitor_cfg = {
+                            'input_epoch': self._input_epoch_seen,
+                            'gui_focus': self._gui_focus,
+                            'compass_streaming': self._compass_streaming,
+                            'compass_cb': self._compass_callback,
+                            'hud_monitor': self._hud_monitor_enabled,
+                            'hud_monitor_cb': self._hud_monitor_callback,
+                            'hud_monitor_iv': self._hud_monitor_interval_s,
+                            'hud_monitor_topic': self._hud_monitor_topic,
+                            'sc_monitor': self._sc_monitor_enabled,
+                            'sc_monitor_cb': self._sc_monitor_callback,
+                            'sc_monitor_iv': self._sc_monitor_interval_s,
+                            'sc_last_idx': self._sc_last_log_index,
+                            'orbital_monitor': self._orbital_monitor_enabled,
+                            'orbital_monitor_cb': self._orbital_monitor_callback,
+                            'orbital_monitor_iv': self._orbital_monitor_interval_s,
+                            'docking_monitor': self._docking_monitor_enabled,
+                            'docking_monitor_cb': self._docking_monitor_callback,
+                            'docking_monitor_iv': self._docking_monitor_interval_s,
+                            'cs_monitor': self._cs_monitor_enabled,
+                            'cs_monitor_cb': self._cs_monitor_callback,
+                            'cs_monitor_iv': self._cs_monitor_interval_s,
+                            'cs_monitor_read_combat': self._cs_monitor_read_combat,
+                            'collision_monitor': self._collision_monitor_enabled,
+                            'collision_monitor_cb': self._collision_monitor_callback,
+                            'collision_monitor_iv': self._collision_monitor_interval_s,
+                            'radar_monitor': self._radar_monitor_enabled,
+                            'radar_monitor_cb': self._radar_monitor_callback,
+                            'radar_monitor_iv': self._radar_monitor_interval_s,
+                        }
+                        self._wake.clear()
+                    if paused:
+                        self._wait_paused(0.2)
+                        continue
+                    if self._poll_cockpit_monitors(reader, loop_state, monitor_cfg, fg_ns):
+                        continue
+                    input_epoch = monitor_cfg['input_epoch']
+                    compass_streaming = monitor_cfg['compass_streaming']
+                    with self._lock:
+                        gui_focus = self._gui_focus
+                        gui_focus_epoch = self._gui_focus_epoch
+                    active_ui_mode = (
+                        self._input_gate is not None
+                        and self.has_active_ui_context()
+                        and hasattr(self._input_gate, 'can_observe_ui')
+                    )
+                    ui_press_epoch = None
+                    if active_ui_mode:
+                        if not self._input_gate.can_observe_ui():
+                            self._wait_unobservable(0.20)
+                            gstate = self._input_gate.status()
+                            if (gstate['stopped'] or gstate['error'] is not None) and not (
+                                    self._cancel.is_set()
+                                    or (self._host_stop is not None and self._host_stop.is_set())):
+                                self._wake.wait(0.05)
+                            continue
+                        ui_press_epoch = self._input_gate.ui_press_epoch()
+                        started_ns = self._input_gate.clock_ns()
+                        stamp = self._input_gate.ui_stamp(self._context, self._owned_handle, started_ns)
+                        if not self._input_gate.ui_current(stamp):
+                            self._wait_slice(input_epoch, 0.005, ui_press_epoch=ui_press_epoch)
+                            continue
+                        abort_fn = lambda _s=stamp, _ge=gui_focus_epoch: (
+                            self._cancel.is_set()
+                            or (self._host_stop is not None and self._host_stop.is_set())
+                            or self._gui_focus_epoch != _ge
+                            or not self._input_gate.ui_current(_s)
+                        )
+                    else:
+                        if self._input_gate is not None and not self._input_gate.can_observe():
+                            self._wait_unobservable(0.20)
+                            gstate = self._input_gate.status()
+                            if (gstate['stopped'] or gstate['error'] is not None) and not (
+                                    self._cancel.is_set()
+                                    or (self._host_stop is not None and self._host_stop.is_set())):
+                                self._wake.wait(0.05)
+                            continue
+                        started_ns = (
+                            time.perf_counter_ns()
+                            if self._input_gate is None
+                            else self._input_gate.clock_ns()
+                        )
+                        stamp = (
+                            None
+                            if self._input_gate is None
+                            else self._input_gate.stamp(self._context, self._owned_handle, started_ns)
+                        )
+                        if self._input_gate is not None and not self._input_gate.current(stamp):
+                            self._wait_slice(input_epoch, 0.005)
+                            continue
+                        if self._input_gate is None:
+                            abort_fn = lambda _ge=gui_focus_epoch: (
+                                self._cancel.is_set()
+                                or (self._host_stop is not None and self._host_stop.is_set())
+                                or self._gui_focus_epoch != _ge
+                            )
+                        else:
+                            abort_fn = lambda _s=stamp, _ge=gui_focus_epoch: (
+                                self._cancel.is_set()
+                                or (self._host_stop is not None and self._host_stop.is_set())
+                                or self._gui_focus_epoch != _ge
+                                or not self._input_gate.current(_s)
+                            )
+                    try:
+                        try:
+                            outcome = reader.read_focus(
+                                self._context, gui_focus=gui_focus, should_abort=abort_fn,
+                            )
+                        except TypeError:
+                            outcome = reader.read_focus(self._context, gui_focus=gui_focus)
+                    except ui_read_aborted:
+                        # Newer input or GuiFocus change arrived mid-read: restart immediately with 0ms sleep.
+                        continue
+                    self._host()
+                    keys_held_ui = (
+                        active_ui_mode
+                        and self._input_gate is not None
+                        and bool(self._input_gate.status().get('keys_held'))
+                    )
+                    if outcome is not None:
+                        snapshot, completed_ns = outcome
+                        transient_empty_section = (
+                            getattr(snapshot, 'screen_kind', None) == 'cockpit_panel'
+                            and getattr(snapshot, 'control_name', None) is None
+                            and getattr(snapshot, 'control_class', None) == getattr(snapshot, 'root_class', None)
+                        )
+                        if transient_empty_section:
+                            with self._lock:
+                                if self._gui_focus_epoch != gui_focus_epoch:
+                                    continue
+                                defer_key = (input_epoch, gui_focus_epoch)
+                                if self._empty_defer_key != defer_key:
+                                    self._empty_defer_key = defer_key
+                                    self._empty_defer_count = 0
+                                if (self._settle_retries > 0
+                                        and self._empty_defer_count < self.EMPTY_SECTION_MAX_DEFERS):
+                                    self._settle_retries -= 1
+                                    self._empty_defer_count += 1
+                                    settle_wait = max(self.SETTLE_POLL_SECONDS, 0.025)
+                                    defer_empty = True
+                                else:
+                                    defer_empty = False
+                            if defer_empty:
+                                self._wait_slice(input_epoch, settle_wait, ui_press_epoch=ui_press_epoch)
+                                continue
+                        snap_root_cls = getattr(snapshot, 'root_class', None)
+                        if snap_root_cls != 'Outfitting3App':
+                            with self._lock:
+                                self._outfitting_header_announced = False
+                                self._last_outfitting_header_text = None
+                        _DATASTORE_UI_APPS = (
+                            'Outfitting3App',
+                            'MissionBoardApp',
+                            'StationMenu2App',
+                            'StationServicesApp',
+                            'CockpitExternalPanelApp',
+                            'CockpitLeftPanelApp',
+                            'MapUIApp',
+                            'RolePanel3App',
+                            'CockpitRolePanelApp',
+                            'CodexApp',
+                            'MainMenuApp',
+                            'PowerplayPledgeApp',
+                            'StationContactApp',
+                        )
+                        _POWERPLAY_UI_APPS = ('PowerplayPledgeApp', 'StationContactApp', 'MapUIApp')
+                        if snap_root_cls in _DATASTORE_UI_APPS:
+                            now_root = time.monotonic()
+                            root_fn = getattr(reader, 'read_ui_root_snapshot', None)
+                            outf_fn = getattr(reader, 'read_outfitting_root', None)
+                            with self._lock:
+                                cur_prev_obs = self._prev_announced if self._prev_announced is not None else self._current_snapshot
+                                cur_ui_root_cached = self._last_ui_root_snapshot
+                            same_class_fail_throttled = (
+                                last_ui_root_fail_class == snap_root_cls
+                                and (now_root - last_ui_root_fail_mono) < 0.25
+                            )
+                            pre_refresh = (
+                                (snap_root_cls != last_ui_root_class and not same_class_fail_throttled)
+                                or (cur_ui_root_cached is None and not same_class_fail_throttled)
+                                or self._needs_intra_screen_ui_root_refresh(
+                                    snap_root_cls,
+                                    snapshot,
+                                    cur_prev_obs,
+                                    cur_ui_root_cached,
+                                    elapsed_since_poll=(now_root - last_outfitting_root_poll),
+                                )
+                            )
+                            if pre_refresh and callable(root_fn):
+                                last_outfitting_root_poll = now_root
+                                want_pp = snap_root_cls in _POWERPLAY_UI_APPS
+                                try:
+                                    try:
+                                        rres = root_fn(
+                                            self._context,
+                                            include_outfitting=(snap_root_cls == 'Outfitting3App'),
+                                            include_outfitting_items=False,
+                                            include_mission_board=(snap_root_cls in ('MissionBoardApp', 'StationServicesApp')),
+                                            include_role_panel=(snap_root_cls in ('RolePanel3App', 'CockpitRolePanelApp')),
+                                            include_station_menu=(snap_root_cls in ('StationMenu2App', 'StationServicesApp')),
+                                            include_external_panel=(snap_root_cls in ('CockpitExternalPanelApp', 'CockpitLeftPanelApp')),
+                                            include_map_ui=(snap_root_cls == 'MapUIApp'),
+                                            include_codex=(snap_root_cls == 'CodexApp'),
+                                            include_main_menu=(snap_root_cls == 'MainMenuApp'),
+                                            include_powerplay=want_pp,
+                                            include_player_data=True,
+                                            include_audio_player=False,
+                                            include_extra_contexts=False,
+                                        )
+                                    except TypeError:
+                                        rres = root_fn(self._context)
+                                    if rres is not None:
+                                        rsnap, rns = rres
+                                        last_ui_root_class = snap_root_cls
+                                        last_ui_root_fail_class = None
+                                        last_ui_root_fail_mono = 0.0
+                                        with self._lock:
+                                            self._last_ui_root_snapshot = rsnap
+                                            self._last_ui_root_ns = rns
+                                            self._last_ui_root_class = snap_root_cls
+                                            self._last_ui_root_is_full = False
+                                            self._ui_root_read_seq += 1
+                                            self._ui_root_last_error = None
+                                            if getattr(rsnap, 'outfitting', None) is not None:
+                                                self._last_outfitting_root = rsnap.outfitting
+                                                self._last_outfitting_root_ns = rns
+                                                self._outfitting_root_read_seq += 1
+                                    else:
+                                        last_ui_root_fail_class = snap_root_cls
+                                        last_ui_root_fail_mono = now_root
+                                except Exception as exc:
+                                    last_ui_root_fail_class = snap_root_cls
+                                    last_ui_root_fail_mono = now_root
+                                    err_str = f'{type(exc).__name__}: {exc}'
+                                    with self._lock:
+                                        if self._ui_root_last_error != err_str:
+                                            self._ui_root_last_error = err_str
+                                            self._record('ui_root_error', where='pre_refresh', root_class=snap_root_cls, error=err_str)
+                            elif pre_refresh and snap_root_cls == 'Outfitting3App' and callable(outf_fn):
+                                last_outfitting_root_poll = now_root
+                                try:
+                                    ores = outf_fn(self._context)
+                                    if ores is not None:
+                                        oview, ons = ores
+                                        last_ui_root_class = snap_root_cls
+                                        last_ui_root_fail_class = None
+                                        last_ui_root_fail_mono = 0.0
+                                        with self._lock:
+                                            self._last_outfitting_root = oview
+                                            self._last_outfitting_root_ns = ons
+                                            self._last_ui_root_class = snap_root_cls
+                                            self._outfitting_root_read_seq += 1
+                                    else:
+                                        last_ui_root_fail_class = snap_root_cls
+                                        last_ui_root_fail_mono = now_root
+                                except Exception:
+                                    last_ui_root_fail_class = snap_root_cls
+                                    last_ui_root_fail_mono = now_root
+                        else:
+                            last_ui_root_class = snap_root_cls
+                        changed = self._publish(snapshot, completed_ns, stamp, gui_focus_epoch=gui_focus_epoch)
+                        if not changed and snap_root_cls == 'Outfitting3App':
+                            with self._lock:
+                                hdr_already = self._outfitting_header_announced
+                                cur_ui_root = self._last_ui_root_snapshot
+                                cur_ui_ns = self._last_ui_root_ns
+                            cur_outf = getattr(cur_ui_root, 'outfitting', None) if (not hdr_already and cur_ui_root is not None) else None
+                            if (cur_outf is not None
+                                    and cur_ui_ns is not None
+                                    and abs(completed_ns - cur_ui_ns) <= 3_000_000_000
+                                    and (cur_outf.ship_name or cur_outf.credits_balance > 0)):
+                                try:
+                                    hdr_txt = _root_hub_mod().format_outfitting_header(cur_outf)
+                                except Exception:
+                                    hdr_txt = ''
+                                if hdr_txt and self._publish_async_ui_root_header(
+                                    snapshot, completed_ns, stamp, hdr_txt, gui_focus_epoch=gui_focus_epoch,
+                                ):
+                                    with self._lock:
+                                        if self._gui_focus_epoch == gui_focus_epoch:
+                                            self._outfitting_header_announced = True
+                                            self._last_outfitting_header_text = hdr_txt
+                        with self._lock:
+                            if self._gui_focus_epoch != gui_focus_epoch:
+                                continue
+                            self._absent_streak = 0
+                            self._cockpit_ui_absent_confirmed = False
+                            if changed:
+                                self._settle_retries = 0
+                                delay = self.HELD_SCROLL_POLL_SECONDS if keys_held_ui else self.IDLE_POLL_SECONDS
+                            elif self._transition_confirm_pending:
+                                delay = self.SUBMENU_TRANSITION_POLL_SECONDS
+                            elif self._settle_retries > 0:
+                                # Game may finish animating a W/S focus change across several frames
+                                # after keydown/keyup; re-check quickly before dropping to idle poll.
+                                self._settle_retries -= 1
+                                delay = self.SETTLE_POLL_SECONDS
+                            elif keys_held_ui:
+                                delay = self.HELD_SCROLL_POLL_SECONDS
+                            else:
+                                delay = self.IDLE_POLL_SECONDS
+                        self._wait_slice(input_epoch, delay, ui_press_epoch=ui_press_epoch)
+                    else:
+                        with self._lock:
+                            if self._gui_focus_epoch != gui_focus_epoch:
+                                continue
+                            self._absent_streak += 1
+                            self._cockpit_ui_absent_confirmed = True
+                            # Preserve announcement history across brief 1-2 frame
+                            # animation gaps so we don't repeat panel headers or items.
+                            self._clear_live_locked(keep_history=(self._absent_streak < 3))
+                            if self._absent_streak >= 3:
+                                last_ui_root_class = None
+                                last_ui_root_fail_class = None
+                                last_ui_root_fail_mono = 0.0
+                                self._last_ui_root_class = None
+                            self._reason = 'no_active_ui'
+                            if self._settle_retries > 0:
+                                self._settle_retries -= 1
+                                delay = self.SETTLE_POLL_SECONDS
+                            elif compass_streaming and gui_focus is None:
+                                delay = self.COMPASS_POLL_SECONDS
+                            else:
+                                delay = self.ABSENT_POLL_SECONDS
+                        self._wait_slice(input_epoch, delay, ui_press_epoch=ui_press_epoch)
+                except (_ProviderStopped, _HostVerificationError):
+                    raise
+                except Exception as error:
+                    with self._lock:
+                        self._clear_live_locked(keep_history=True)
+                        self._settle_retries = max(self._settle_retries, 3)
+                        self._reason = 'ui_read_retry'
+                        self._error_type = type(error).__name__
+                        retry_epoch = self._input_epoch_seen
+                    retry_delay = 0.5 if isinstance(error, FileNotFoundError) else 0.008
+                    self._wait_slice(retry_epoch, retry_delay)
+        except _ProviderStopped:
+            pass
+        except Exception as error:
+            cause = (
+                error.__cause__
+                if isinstance(error, _HostVerificationError) and error.__cause__ is not None
+                else error
+            )
+            with self._lock:
+                self._reason = 'ui_provider_unavailable'
+                self._error_type = (
+                    'RuntimeError'
+                    if isinstance(cause, _HostVerificationError)
+                    else type(cause).__name__
+                )
+        finally:
+            if winmm_timer is not None:
+                try:
+                    winmm_timer.timeEndPeriod(1)
+                except Exception:
+                    pass
+            proof = (
+                reader.close()
+                if reader is not None
+                else ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='ui_provider_not_opened')
+            )
+            with self._lock:
+                self._clear_live_locked(keep_history=False)
+                self._proof = proof
+                if self._cancel.is_set() or (self._host_stop is not None and self._host_stop.is_set()):
+                    self._reason = 'stopped'
+

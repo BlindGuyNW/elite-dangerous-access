@@ -1,0 +1,525 @@
+"""ProductWorker session bootstrap and active monitoring cycle startup."""
+from __future__ import annotations
+
+import os
+import threading
+import time
+import uuid
+from dataclasses import asdict
+from pathlib import Path
+
+from native.data_flow import is_native_data_flow_build_supported
+from .. import runtime_common as common
+from ..accessibility import AccessibilityEngine
+from ..assistive_controls import AssistiveController
+from ..dashboard import ShipDashboard
+from ..dashboard_input import DashboardKeyGate
+from ..desktop import Desktop, DesktopCancelled, is_live_horizons_product
+from ..environment import discover_install, journal_directory, read_bindings
+from ..i18n import pick, t
+from ..official_data import CompanionJsonReader, JournalTailer, OfficialClockSync, StatusReader
+from ..official_ingress import OFFICIAL_RECEIPT_CONTRACT
+from ..post_jump_avoidance import PostJumpAvoidanceAssist
+from ..product_provider import ProductContext, ProviderStopProof
+from ..speech_service import SpeechService
+from ..trace import TraceStore
+from ..ui import UIProvider
+from ..windows import processes
+from ..windows_input_observer import WindowsInputObserver
+from .constants import PRODUCT_ACTIVE
+from .lifecycle import _prune_old_sessions
+from .native_data_readers import (
+    HybridEventFlowReader,
+    NativeCompanionFlowReader,
+    NativeStatusFlowReader,
+    seed_clock_sync_from_official_dir,
+)
+
+
+class SessionBootstrapMixin:
+    def bootstrap(self):
+        self.publish()
+        self.install = discover_install(self.config.get('install_root'))
+        self.state['build_id'] = self.install['build_id']
+        self.signature = common.verify_executable(Path(self.install['executable']), self.install['build_id'])
+        if self.install['present_additions']:
+            raise RuntimeError(pick(
+                '설치 폴더에 추가 DLL이 있어 제품 실행을 중단했습니다.',
+                'Unexpected extra DLL found in the install folder; product launch aborted.',
+            ))
+        _prune_old_sessions(self.project / 'runtime' / 'sessions', current_session_id=self.state['session_id'])
+        self.store = TraceStore(self.session, self.install['build_id'], self.state['session_id'], durable=False)
+        self.state['trace_path'] = str(self.store.path)
+        bindings = read_bindings(install_root=Path(self.install['install_root']))
+        self.bindings = bindings
+        common.atomic_json(self.session / 'environment.json', {'install': self.install, 'bindings': bindings})
+        existing = processes('EliteDangerous64.exe')
+        if existing:
+            if not self._attach_existing:
+                raise RuntimeError(pick(
+                    '보유 관리자가 없는 기존 게임에는 연결하지 않습니다. 게임을 종료한 뒤 다시 시작하십시오.',
+                    'Will not attach to an existing game without a retained broker. Close the game and start again.',
+                ))
+            if self.stop.is_set():
+                return
+            self.prepare_output()
+            if self.stop.is_set():
+                return
+            self.attach_running_game(existing)
+            return
+        if not self._auto_launch:
+            if self.stop.is_set():
+                return
+            self.prepare_output()
+            if self.stop.is_set():
+                return
+            self.publish('waiting_for_game')
+            while not self.stop.is_set():
+                found = processes('EliteDangerous64.exe')
+                if found:
+                    self.attach_running_game(found)
+                    return
+                if (time.monotonic() - self._last_publish_mono) >= self.HEARTBEAT_PUBLISH_INTERVAL_S:
+                    self.publish('waiting_for_game', required=False)
+                self.stop.wait(0.5)
+            return
+        if self.stop.is_set():
+            return
+        self.prepare_output()
+        if self.stop.is_set():
+            return
+        desktop = Desktop(self.project)
+        self.publish('launching')
+        self.notice(pick('런처 상태를 확인하고 있습니다.', 'Checking launcher status.'))
+        try:
+            launcher = desktop.launcher(self.install['launcher'], stop=self.stop)
+            if self.stop.is_set():
+                return
+            launcher_state = desktop.call('inspect', launcher, stop=self.stop)
+        except DesktopCancelled:
+            if not self.stop.is_set():
+                raise
+            return  # No Play request exists; run() performs normal output cleanup.
+        self.state['launcher'] = {'identity': launcher, 'observation': launcher_state,
+                                  'observed_at': common.now()}
+        self.record('system', 'launcher_observation', self.state['launcher'])
+        if launcher_state.get('kind') == 'launcher_login_required':
+            self.state['required_user_action'] = 'launcher_login'
+            self.notice(pick(
+                '런처 로그인이 필요합니다. 런처에서 직접 로그인한 뒤 접근성 실행기를 다시 시작하십시오.',
+                'Launcher login required. Log in directly in the launcher, then start the accessibility runner again.',
+            ))
+            self.publish('authentication_required')
+            raise RuntimeError('launcher_authentication_required')
+        product, button = launcher_state.get('product'), launcher_state.get('button')
+        kind = launcher_state.get('kind')
+        if kind == 'launcher_versions_page' or (
+            kind == 'launcher' and isinstance(product, str) and product and not is_live_horizons_product(product)
+        ):
+            self.notice(t(
+                '선택 제품이 {product}입니다. Live Horizons로 자동 전환합니다.',
+                'Selected product is {product}. Switching automatically to Live Horizons.',
+                product=product or 'Odyssey',
+            ))
+            try:
+                switch_result = desktop.ensure_live_horizons(
+                    launcher,
+                    stop=self.stop,
+                    initial_state=launcher_state,
+                    wait_for_play=True,
+                )
+            except DesktopCancelled:
+                if not self.stop.is_set():
+                    raise
+                return
+            raw_obs = switch_result.get('observation') if isinstance(switch_result, dict) else None
+            launcher_state = raw_obs if isinstance(raw_obs, dict) else {}
+            raw_prev = switch_result.get('previous_product') if isinstance(switch_result, dict) else None
+            previous_product = raw_prev if isinstance(raw_prev, str) and raw_prev else product
+            self.state['launcher'] = {'identity': launcher, 'observation': launcher_state,
+                                      'observed_at': common.now()}
+            self.record('system', 'launcher_horizons_switched', {
+                'identity': launcher,
+                'previous_product': previous_product,
+                'observation': launcher_state,
+            })
+            product, button = launcher_state.get('product'), launcher_state.get('button')
+        elif (
+            kind == 'launcher'
+            and is_live_horizons_product(product)
+            and isinstance(button, str)
+            and button.casefold() == 'play'
+            and launcher_state.get('enabled') is False
+        ):
+            try:
+                launcher_state = desktop.wait_for_play_ready(
+                    launcher,
+                    launcher_state,
+                    stop=self.stop,
+                )
+            except DesktopCancelled:
+                if not self.stop.is_set():
+                    raise
+                return
+            self.state['launcher'] = {'identity': launcher, 'observation': launcher_state,
+                                      'observed_at': common.now()}
+            product, button = launcher_state.get('product'), launcher_state.get('button')
+        if (launcher_state.get('kind') != 'launcher' or not isinstance(product, str)
+                or not product or not isinstance(button, str) or not button
+                or type(launcher_state.get('enabled')) is not bool):
+            raise RuntimeError(pick(
+                '런처의 제품·작업 버튼 상태를 확인하지 못했습니다.',
+                'Could not verify launcher product and action button state.',
+            ))
+        self.notice(t(
+            '선택 제품 {product}. 런처 버튼 {button}. {avail}',
+            'Selected product {product}. Launcher button {button}. {avail}',
+            product=product,
+            button=button,
+            avail=pick('사용할 수 있습니다.', 'Available.') if launcher_state['enabled'] else pick('현재 사용할 수 없습니다.', 'Currently unavailable.'),
+        ))
+        if button.casefold() != 'play' or not launcher_state['enabled']:
+            # Preserve the exact accessible label. A missing Play button does
+            # not establish login/update state and never authorizes activation.
+            raise RuntimeError(t(
+                '런처가 게임 실행 준비 상태가 아닙니다. 현재 작업: {button}',
+                'Launcher is not ready to start the game. Current action: {button}',
+                button=button,
+            ))
+        common.verify_executable(Path(self.install['executable']), self.install['build_id'], self.signature)
+        before = processes('EliteDangerous64.exe')
+        if before:
+            raise RuntimeError(pick(
+                'Play 직전에 기존 게임이 나타나 실행하지 않았습니다.',
+                'An existing game appeared just before Play; launch aborted.',
+            ))
+        self.state['launch'] = {'id': uuid.uuid4().hex, 'launcher': launcher,
+                                'requested_at': common.now(), 'requested_filetime': common.current_filetime(),
+                                'preexisting_games': before, 'executable': self.install['executable']}
+        self.publish('launching')
+        # An error after dispatch can still create the process. The caller
+        # performs bounded late-launch ownership observation before releasing.
+        if self.stop.is_set():
+            self.state.pop('launch', None)
+            return
+        response = desktop.call('play', launcher, stop=self.stop)
+        self.record('system', 'launcher_observation', {'identity': launcher, 'observation': response,
+                    'uia_verified': response.get('kind') == 'launcher' and response.get('enabled') is True
+                    and response.get('button', '').casefold() == 'play'
+                    and is_live_horizons_product(response.get('product'))})
+        self.record('input', 'launcher_play_requested', {'launch': self.state['launch'], 'response': response})
+        self.adopt_launched_game()
+
+    def start_cycle(self):
+        self._owner_thread_id = threading.get_ident()
+        if not self.cleanup_proof.complete or self.speech is not None or self.input_observer is not None:
+            raise RuntimeError(pick(
+                '이전 관측의 복원을 확인하기 전에는 재개하지 않습니다.',
+                'Will not resume until restoration of the previous observation cycle is verified.',
+            ))
+        # Clear only the previous, stopped cycle before doing any slow work.
+        # Initial bootstrap already has a live emergency hotkey; its signal
+        # must never be cleared. The marker watcher shares this transition.
+        with self.stop_transition:
+            resuming = self.state['generation'] > 0
+            self.state['generation'] += 1
+            if resuming:
+                self.stop.clear()
+        self.publish('product_starting')
+        if self.stop.is_set():
+            self.pause()
+            return False
+        if self.retained_game()['status'] != 'running':
+            raise RuntimeError(pick(
+                '보유한 게임이 실행 중임을 확인하지 못했습니다.',
+                'Could not confirm that the retained game is still running.',
+            ))
+        common.verify_executable(Path(self.install['executable']), self.install['build_id'], self.signature)
+        if self.stop.is_set():
+            self.pause()
+            return False
+        self.context = ProductContext.current(self.install['build_id'], self.state['session_id'],
+                                              self.state['generation'], self.state['game'])
+        self.acquisition_owner_token = uuid.uuid4().hex
+        if self.provider_factory is not None:
+            self.provider = self.provider_factory()
+        elif os.environ.get('ELITE_ACCESS_LEGACY_MENU_PROVIDER') == '1':
+            from ..current_menu_provider import CurrentMenuProvider
+            self.provider = CurrentMenuProvider(self.project, host_check=self.acquisition_host_check)
+        else:
+            self.provider = UIProvider(self.project, host_check=self.acquisition_host_check)
+        if callable(getattr(self.provider, 'set_verbosity', None)):
+            self.provider.set_verbosity(self._initial_verbosity)
+
+        build_id = self.install.get('build_id') if isinstance(self.install, dict) else None
+        use_native_data_hub = (
+            isinstance(self.provider, UIProvider)
+            and is_native_data_flow_build_supported(build_id)
+        )
+        jdir = journal_directory()
+        self._clock_sync = OfficialClockSync()
+        journal_reader = JournalTailer(jdir)
+        if callable(getattr(journal_reader, 'set_clock_sync', None)):
+            journal_reader.set_clock_sync(self._clock_sync)
+        if use_native_data_hub:
+            # One-shot startup clock-offset calibration from Status.json / newest Journal mtime
+            # so OfficialClockSync is calibrated before the first native RAM sample is emitted.
+            seed_clock_sync_from_official_dir(self._clock_sync, jdir)
+            # Verified build: native RAM Status + Cargo/NavRoute/ModulesInfo (zero disk JSON reads),
+            # paired with HybridEventFlowReader (real-time JournalTailer + always-on RAM Loadout/Missions/Location).
+            exe_path = self.install['executable']
+            hybrid_event_reader = HybridEventFlowReader(
+                journal_reader,
+                self.provider.drain_data_flow_events,
+                executable_path=exe_path,
+                clock_sync=self._clock_sync,
+            )
+            native_status_reader = NativeStatusFlowReader(
+                self.provider.latest_native_status_dict,
+                executable_path=exe_path,
+                clock_sync=self._clock_sync,
+                enrichment_provider=self._native_status_enrichment,
+            )
+            self.readers = [('journal', hybrid_event_reader), ('status', native_status_reader)]
+            self.companion_readers = [
+                ('Cargo', NativeCompanionFlowReader(self._latest_data_flow_snapshot, kind='Cargo')),
+                ('NavRoute', NativeCompanionFlowReader(self._latest_data_flow_snapshot, kind='NavRoute')),
+                ('ModulesInfo', NativeCompanionFlowReader(self._latest_data_flow_snapshot, kind='ModulesInfo')),
+            ]
+        else:
+            status_reader = StatusReader(jdir / 'Status.json')
+            if callable(getattr(status_reader, 'set_clock_sync', None)):
+                status_reader.set_clock_sync(self._clock_sync)
+            self.readers = [('journal', journal_reader),
+                            ('status', status_reader)]
+            self.companion_readers = [
+                ('Cargo', CompanionJsonReader(jdir / 'Cargo.json', expected_event='Cargo')),
+                ('NavRoute', CompanionJsonReader(jdir / 'NavRoute.json', expected_event='NavRoute')),
+                ('ModulesInfo', CompanionJsonReader(jdir / 'ModulesInfo.json', expected_event='ModuleInfo')),
+            ]
+        self._last_journal_poll = 0.0
+        self._last_status_poll = 0.0
+        self._last_native_status_seq = 0
+        self._ship_state_req_fail_until = 0.0
+        self._last_companion_poll = 0.0
+        self._last_dashboard_sync_key = None
+        self._toggle_binding_cache.clear()
+        self._hud_monitor_active = False
+        self._hud_monitor_topic = 'distance'
+        self._hud_monitor_interval_s = 1.25
+        self._sc_monitor_active = False
+        self._sc_monitor_interval_s = 1.0
+        self._awaiting_cockpit_location = False
+        self._last_generic_hud_message = None
+        self._prev_fsd_jump_flag = False
+        self._hyperspace_jump_in_progress = False
+        self._pending_fsd_jump_arrival = None
+        self._current_ship_name = None
+        self._docking_computer_active = False
+        self._near_body_for_escape = False
+        self._fsd_charge_started_mono = None
+        self._fsd_charge_last_true_mono = None
+        self._escape_align_active = False
+        self._escape_align_is_jump = False
+        self._escape_probe_active = False
+        self._manual_beacon_enabled = False
+        self._scoop_auto_beacon_active = False
+        self._scoop_auto_suppressed = False
+        self._latest_radar_target_pos: tuple[float, float, float] | None = None
+        self._latest_radar_target_mono = 0.0
+        self._latest_radar_snap = None
+        self._latest_radar_snap_mono = 0.0
+        self._last_scoop_out_of_cone_snap = None
+        self._last_scoop_out_of_cone_mono = 0.0
+        self._last_compass_was_inactive = False
+        self._last_compass_snap = None
+        self._cached_combat_context_active = False
+        self._cached_supercruise_active = False
+        self._cached_flight_flags = {}
+        self._last_beacon_mode_decision = None
+        self._last_crosshair_locked = False
+        self._cached_engine_target_name = None
+        self._interdiction_auto_beacon_active = False
+        self._interdiction_auto_suppressed = False
+        self._beacon_error_announced = False
+        self._combat_audio_error_announced = False
+        reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
+        if callable(reset_enh):
+            reset_enh(close_soundscape=True)
+        self.flight_monitor.reset()
+        self.ship_computer_monitor.reset()
+        self.attitude_monitor.reset()
+        self.planetary_monitor.reset()
+        if getattr(self, 'combat_tactical_monitor', None) is not None:
+            self.combat_tactical_monitor.reset()
+        self._fuel_burn.reset()
+        self._prev_fuel_main = None
+        self._coalesce_last_mono.clear()
+        self._last_sc_destination_drop = False
+        self._orbital_monitor_active = False
+        self._orbital_hud_live = False
+        self._last_orbital_pitch_deg = None
+        self._orbital_hold_level = False
+        self._last_valid_near_planet_mono = 0.0
+        self._last_orbital_body_name = None
+        self._drain_queue(self._flight_hud_samples)
+        self._drain_queue(self._ship_computer_samples)
+        self._drain_queue(self._orbital_samples)
+        self._drain_queue(self._docking_samples)
+        self._drain_queue(self._combat_survival_samples)
+        self._drain_queue(self._escape_aligned_queue)
+        self._drain_queue(self._post_jump_complete_queue)
+        self._drain_queue(self._post_jump_abort_queue)
+        self.engine = AccessibilityEngine(live=True, expected_build_id=self.install['build_id'],
+                                          expected_session_id=self.state['session_id'])
+        if callable(getattr(self.engine, 'set_official_clock_offset', None)):
+            self.engine.set_official_clock_offset(self._clock_sync.offset_seconds)
+        for source, reader in self.readers:
+            self.engine.bind_official_reader(source, reader.reader_run_id)
+        self.controller = AssistiveController(self.engine, mode='product')
+        self.controller.verbosity = self._initial_verbosity
+        if getattr(self.controller, '_ship_feedback', None) is not None:
+            self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
+        if self.bindings is None and self.install is not None and self.install.get('install_root'):
+            try:
+                self.bindings = read_bindings(install_root=Path(self.install['install_root']))
+            except OSError:
+                self.bindings = None
+        self.dashboard = ShipDashboard(
+            self.engine,
+            bindings=self.bindings,
+            post_jump_avoidance_getter=self._get_post_jump_avoidance_enabled,
+            on_toggle_post_jump_avoidance=self._toggle_post_jump_avoidance,
+            runtime_module_faults_getter=self.ship_computer_monitor.runtime_module_faults,
+            ship_messages_getter=self.ship_computer_monitor.recent_messages,
+            orbital_snapshot_getter=self._latest_orbital_snapshot,
+            ui_root_snapshot_getter=self._latest_ui_root_snapshot,
+            ship_state_snapshot_getter=self._latest_ship_state_snapshot,
+        )
+        self.cleanup_proof = ProviderStopProof(detail='provider_start_pending')
+        toggle_vk, require_alt = self._resolve_toggle_binding('ship')
+        wake_event = getattr(self.provider, 'publication_ready', None)
+        self.dashboard_gate = DashboardKeyGate(wake_event=wake_event, toggle_vk=toggle_vk, require_alt=require_alt)
+        if self._is_managed_ui_provider(self.provider):
+            observer_kwargs = dict(
+                owner_check=self._input_owner_verdict,
+                owner_exit_check=self._input_owner_exit_verdict,
+                stop=self.stop,
+            )
+            if (self.input_observer_factory is WindowsInputObserver
+                    or (isinstance(self.input_observer_factory, type)
+                        and issubclass(self.input_observer_factory, WindowsInputObserver))):
+                observer_kwargs['dashboard_gate'] = self.dashboard_gate
+                if not isinstance(self.provider, UIProvider):
+                    observer_kwargs['_clock_ns'] = time.monotonic_ns
+            self.input_observer = self.input_observer_factory(
+                self.context, self.owned_handle, **observer_kwargs,
+            )
+            self.provider.bind_input_gate(self.input_observer.gate)
+            if wake_event is not None and hasattr(self.input_observer.gate, 'set_keydown_wake'):
+                self.input_observer.gate.set_keydown_wake(wake_event)
+            self.state['input_observer'] = self.input_observer.start()
+            if self.state['input_observer'].get('error'):
+                raise RuntimeError('product_input_observer_start_failed')
+        avoid_clock = (
+            self.input_observer.gate.clock_ns
+            if self.input_observer is not None
+            else time.perf_counter_ns
+        )
+        self.post_jump_avoidance = PostJumpAvoidanceAssist(
+            key_sender=self._send_align_key,
+            human_input_probe=self._flight_input_probe,
+            on_complete=self._on_post_jump_complete,
+            on_abort=self._on_post_jump_abort,
+            bindings=self.bindings,
+            enabled=self._post_jump_avoidance_enabled,
+            seamless_dethrottle_only=bool(getattr(self, '_seamless_post_jump_beacon', True)),
+            clock_ns=avoid_clock,
+        )
+        if jdir is not None and not use_native_data_hub:
+            self._bootstrap_ship_from_latest_journal(jdir)
+        self.state['post_jump_avoidance'] = self.post_jump_avoidance.status()
+        self.provider.start(self.context, owned_handle=self.owned_handle, stop=self.stop)
+        self.state['menus'] = self.provider.status()
+        self.acquisition_revision = 0
+        if self._is_managed_ui_provider(self.provider):
+            self.acquisition = self.acquisition_run_id = None
+            self.state['menu_acquisition'] = {'owner': type(self.provider).__name__,
+                                               'separate_diagnostic_worker': False}
+        else:
+            self.acquisition = self.acquisition_factory(self.project)
+            self.acquisition.start(self.context, owned_handle=self.owned_handle,
+                                   host_check=self.acquisition_host_check, stop=self.stop)
+            self.state['menu_acquisition'] = self.acquisition.status()
+            self.acquisition_run_id = self.state['menu_acquisition']['run_id']
+        self.state['menu_semantics'] = 'unknown'
+        if self.stop.is_set():
+            self.pause()
+            return False
+        self.prepare_output()
+        if self.stop.is_set():
+            self.pause()
+            return False
+        self.state.update(product_running=True, last_error=None, instrumentation_restored=None,
+                          output_requests_stopped=False)
+        if self.transport is not None:
+            self.speech = SpeechService(self.transport, is_current=self.message_is_current,
+                on_message_started=self.message_started, on_message_finished=self.message_finished)
+        self.publish(PRODUCT_ACTIVE)
+        self.record('system', 'product_cycle_started', {'context': asdict(self.context), 'menus': self.state['menus'],
+                    'official_receipt_contract': OFFICIAL_RECEIPT_CONTRACT})
+        self.notice(t(
+            '접근성 실행기를 시작했습니다. {menu_text}',
+            'Accessibility runner started. {menu_text}',
+            menu_text=self.state['menus']['text'],
+        ))
+        return True
+
+    def _native_status_enrichment(self) -> dict[str, object] | None:
+        """Enrich native RAM Status payloads with live Destination and BodyName from RAM hubs."""
+        extra: dict[str, object] = {}
+        ship_snap = self._latest_ship_state_snapshot()
+        df_snap = self._latest_data_flow_snapshot()
+        nav_t = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
+        loc = getattr(df_snap, 'location_route', None) if df_snap is not None else None
+
+        dest_name = ''
+        raw_bid: int | None = None
+        if nav_t is not None and getattr(nav_t, 'has_locked_target', False):
+            raw_tn = getattr(nav_t, 'target_name', '')
+            if isinstance(raw_tn, str) and raw_tn.strip():
+                dest_name = raw_tn.strip()
+            ba = getattr(nav_t, 'body_address', 0)
+            if type(ba) is int and ba > 0:
+                raw_bid = ba
+        if not dest_name and loc is not None:
+            raw_dn = getattr(loc, 'destination_name', '')
+            if isinstance(raw_dn, str) and raw_dn.strip():
+                dest_name = raw_dn.strip()
+        if raw_bid is None and loc is not None:
+            dbid = getattr(loc, 'destination_body_id', None)
+            if type(dbid) is int and dbid > 0:
+                raw_bid = dbid
+
+        if dest_name:
+            dest: dict[str, object] = {'Name': dest_name}
+            if raw_bid is not None:
+                if raw_bid >= (1 << 55):
+                    dest['Body'] = (raw_bid >> 55) & 0x1FF
+                    dest['System'] = raw_bid & ((1 << 55) - 1)
+                elif raw_bid <= 511:
+                    dest['Body'] = raw_bid
+            extra['Destination'] = dest
+
+        body_name = ''
+        if loc is not None:
+            raw_bn = getattr(loc, 'body_name', '')
+            if isinstance(raw_bn, str) and raw_bn.strip():
+                body_name = raw_bn.strip()
+        if not body_name:
+            orb_bn = getattr(self, '_last_orbital_body_name', None)
+            if isinstance(orb_bn, str) and orb_bn.strip():
+                body_name = orb_bn.strip()
+        if body_name:
+            extra['BodyName'] = body_name
+        return extra or None

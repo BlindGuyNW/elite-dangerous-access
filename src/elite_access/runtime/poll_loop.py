@@ -1,0 +1,507 @@
+"""ProductWorker main polling loop, command processing, and recovery maintenance."""
+from __future__ import annotations
+
+import re
+import threading
+import time
+from pathlib import Path
+
+from .. import runtime_common as common
+from ..i18n import pick
+from ..official_data import JournalTailer
+from ..official_ingress import (
+    append_official_sample,
+    official_diagnostic_breaks_continuity,
+    ordered_official_batch,
+)
+from ..product_provider import MenuObservation
+from ..ui import UIProvider
+from .constants import PRODUCT_RECOVERY, PRODUCT_STOPPED
+from .lifecycle import validate_product_command
+
+
+class PollLoopMixin:
+    def _reset_session_runtime_state(
+        self,
+        *,
+        awaiting_cockpit_location: bool,
+        ship_destroyed: bool,
+    ) -> None:
+        """Clear cross-session docking, hyperspace, monitor, beacon, and queue state."""
+        self._awaiting_cockpit_location = awaiting_cockpit_location
+        self._ship_destroyed = ship_destroyed
+        self._docking_computer_active = False
+        self._star_blocks_forward_path = False
+        self.ship_computer_monitor.reset()
+        self.flight_monitor.reset()
+        self.attitude_monitor.reset()
+        self.planetary_monitor.reset()
+        self.docking_monitor.reset()
+        self.combat_survival_monitor.reset()
+        if getattr(self, 'combat_tactical_monitor', None) is not None:
+            self.combat_tactical_monitor.reset()
+        self._last_crosshair_locked = False
+        self._last_beacon_mode_decision = None
+        sb = getattr(self, 'spatial_beacon', None)
+        if sb is not None and hasattr(sb, 'set_combat_state'):
+            sb.set_combat_state(pursuit=False, yield_to_crosshair=False)
+        ca = getattr(self, 'combat_audio', None)
+        if ca is not None:
+            ca.update_crosshair(None)
+            ca.update_hostiles(())
+        self.obstacle_advisor.reset()
+        self.star_avoidance.reset()
+        self._whisper_gate.reset()
+        self._docking_granted_active = False
+        self._docking_pad_number = None
+        self._docking_pad_live = False
+        self._orbital_hud_live = False
+        self._last_orbital_pitch_deg = None
+        self._orbital_hold_level = False
+        self._last_valid_near_planet_mono = 0.0
+        self._last_orbital_body_name = None
+        self._current_approach_body_id = None
+        self._last_generic_hud_message = None
+        self._hyperspace_jump_in_progress = False
+        self._pending_fsd_jump_arrival = None
+        self._near_body_for_escape = False
+        self._drain_queue(self._ship_computer_samples)
+        self._drain_queue(self._orbital_samples)
+        self._drain_queue(self._docking_samples)
+        self._drain_queue(self._combat_survival_samples)
+        self._drain_queue(self._collision_samples)
+        self._drain_queue(self._radar_samples)
+        if self.horizon_beacon is not None:
+            self.horizon_beacon.update_orbital(None)
+        if self.docking_beacon is not None:
+            self.docking_beacon.update_pad(None)
+            self.docking_beacon.set_enabled(False)
+        if self.proximity_beacon is not None:
+            self.proximity_beacon.update_proximity(0, impact=False, suppressed=True)
+        reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
+        if callable(reset_enh):
+            reset_enh(clear_seamless=True)
+        gate = getattr(self, 'dashboard_gate', None)
+        if gate is not None and hasattr(gate, 'configure_boost_guard'):
+            if getattr(gate, '_boost_guard_reason', None) in ('docking', 'docking_pad'):
+                gate.configure_boost_guard(active=False, reason='')
+        if isinstance(self.provider, UIProvider):
+            self.provider.reset_ship_computer_state()
+
+    def poll(self, *, throttle_official: bool = False, _owner_verified: bool = False):
+        self._owner_thread_id = threading.get_ident()
+        if self.stop.is_set() or not self.state['product_running']:
+            return
+        observer = self.input_observer
+        if observer is not None:
+            # The callback only changes the gate and signals. All NVDA cancel
+            # requests stay on the existing queue path, outside the hook.
+            if hasattr(observer.gate, 'keydown_changed') and observer.gate.keydown_changed.is_set():
+                observer.gate.keydown_changed.clear()
+                dash_open = bool(
+                    self.dashboard_gate is not None
+                    and getattr(self.dashboard_gate, 'is_open', False)
+                )
+                ui_focus_active = False
+                if self._is_managed_ui_provider(self.provider):
+                    live_focus_fn = getattr(self.provider, 'has_live_ui_focus_for_cancel', None)
+                    if callable(live_focus_fn):
+                        ui_focus_active = bool(live_focus_fn())
+                    else:
+                        ui_focus_active = bool(getattr(self.provider, 'has_active_ui_context', lambda: False)())
+                if (self.speech is not None
+                        and hasattr(self.speech, 'interrupt_focus')
+                        and (dash_open or ui_focus_active)):
+                    self.speech.interrupt_focus(reason='navigation_keydown')
+            if observer.gate.changed.is_set():
+                observer.gate.changed.clear()
+                self.refresh_speech()
+            self.state['input_observer'] = observer.status()
+        need_owner_check = (
+            not _owner_verified
+            or self._input_exit_transition() is not None
+            or (observer is not None and bool(self.state['input_observer'].get('error')))
+        )
+        if need_owner_check:
+            observed = self.retained_game()
+            if observed['status'] == 'owner_exit_pending':
+                self._publish_input_exit_pending()
+                return
+            if observed['status'] == 'exited':
+                self.pause(reason='game_exited')
+                return
+            if observed['status'] != 'running':
+                raise RuntimeError(pick(
+                    '제품 관측 대상이 더 이상 실행 중이 아닙니다.',
+                    'Product target process is no longer running.',
+                ))
+        # Only the original retained handle can establish exit. The earlier
+        # exit branch does not clear a previously recorded observer failure.
+        if observer is not None and self.state['input_observer'].get('error'):
+            raise RuntimeError('product_input_observer_failed')
+        if common.executable_signature(Path(self.install['executable'])) != self.signature:
+            raise RuntimeError(pick(
+                '제품 관측 중 게임 실행파일이 변경됐습니다.',
+                'Game executable changed during product observation.',
+            ))
+        self.poll_acquisition()
+        self.state['menus'] = self.provider.status()
+        now_mono = time.monotonic()
+        for source, reader in self.readers:
+            if self.stop.is_set():
+                break
+            if throttle_official:
+                if source == 'journal':
+                    if (self._last_journal_poll > 0.0
+                            and now_mono - self._last_journal_poll < self.JOURNAL_POLL_INTERVAL_S):
+                        continue
+                    self._last_journal_poll = now_mono
+                elif source == 'status':
+                    cur_native_seq = (
+                        self.provider.native_status_read_seq()
+                        if isinstance(self.provider, UIProvider)
+                        else self._last_native_status_seq
+                    )
+                    native_advanced = cur_native_seq != self._last_native_status_seq
+                    if (
+                        not native_advanced
+                        and self._last_status_poll > 0.0
+                        and now_mono - self._last_status_poll < self.STATUS_POLL_INTERVAL_S
+                    ):
+                        continue
+                    self._last_status_poll = now_mono
+                    self._last_native_status_seq = cur_native_seq
+            if self._is_managed_ui_provider(self.provider) and (
+                isinstance(reader, JournalTailer)
+                or getattr(reader, 'supports_idle_checkpoint', False)
+            ):
+                samples = reader.poll_samples(idle_checkpoint=self._deliver_waiting_menu)
+            else:
+                samples = reader.poll_samples()
+            batch = ordered_official_batch(samples, reader.drain_diagnostics(), source=source,
+                                            reader_run_id=reader.reader_run_id)
+            official_messages = []
+            for kind, item in batch:
+                if self.stop.is_set():
+                    break
+                if kind == 'diagnostic':
+                    self.record('system', 'reader_diagnostic', {'source': source, **item})
+                    if official_diagnostic_breaks_continuity(source, item.get('code')):
+                        self.engine.invalidate_official_source(source, item['code'])
+                    continue
+                event = append_official_sample(self.record, item, source=source,
+                                               reader_run_id=reader.reader_run_id)
+                if source == 'status' and isinstance(event, dict):
+                    st_payload = event.get('payload') or {}
+                    st_dest = st_payload.get('Destination')
+                    if isinstance(st_dest, dict) and type(st_dest.get('Body')) is int:
+                        self._status_dest_body_id = st_dest['Body']
+                    else:
+                        self._status_dest_body_id = None
+                if source == 'journal' and isinstance(event, dict):
+                    ev_kind = event.get('kind')
+                    ev_payload = event.get('payload') or {}
+                    self._release_fsd_charge_gap_hold(ev_kind)
+                    if ev_kind in ('LoadGame', 'Died', 'Resurrect'):
+                        coalesce = getattr(self, '_coalesce_last_mono', None)
+                        if isinstance(coalesce, dict):
+                            coalesce.clear()
+                    if ev_kind == 'SupercruiseDestinationDrop':
+                        self._last_sc_destination_drop = True
+                    elif ev_kind in ('LoadGame', 'Died', 'Resurrect', 'Docked', 'SupercruiseEntry', 'FSDJump'):
+                        self._last_sc_destination_drop = False
+                    if ev_kind in ('Loadout', 'LoadGame'):
+                        if ev_kind == 'LoadGame':
+                            self._reset_session_runtime_state(
+                                awaiting_cockpit_location=True,
+                                ship_destroyed=False,
+                            )
+                        ship_nm = ev_payload.get('Ship')
+                        if isinstance(ship_nm, str) and ship_nm.strip():
+                            self._current_ship_name = ship_nm.strip()
+                            if self.post_jump_avoidance is not None:
+                                self.post_jump_avoidance.set_ship_name(self._current_ship_name)
+                    elif ev_kind in ('NavRoute', 'NavRouteClear'):
+                        self._last_companion_poll = 0.0
+                        self._poll_companions(time.monotonic())
+                    elif ev_kind == 'DockingGranted':
+                        self._docking_granted_active = True
+                        pad_val = ev_payload.get('LandingPad')
+                        self._docking_pad_number = pad_val if type(pad_val) is int and pad_val > 0 else None
+                    elif ev_kind in ('DockingCancelled', 'DockingTimeout'):
+                        self._docking_granted_active = False
+                        self._docking_pad_number = None
+                        self._docking_pad_live = False
+                        self.docking_monitor.reset()
+                        self._drain_queue(self._docking_samples)
+                        if self.docking_beacon is not None:
+                            self.docking_beacon.update_pad(None)
+                            self.docking_beacon.set_enabled(False)
+                    elif ev_kind in ('Died', 'Resurrect'):
+                        self._reset_session_runtime_state(
+                            awaiting_cockpit_location=False,
+                            ship_destroyed=(ev_kind == 'Died'),
+                        )
+                    elif ev_kind == 'Location':
+                        self._awaiting_cockpit_location = False
+                        self._ship_destroyed = False
+                        self._star_blocks_forward_path = False
+                    elif ev_kind == 'Undocked':
+                        self._awaiting_cockpit_location = False
+                    elif ev_kind == 'Music':
+                        track = str(ev_payload.get('MusicTrack') or '').strip()
+                        self._docking_computer_active = (track == 'DockingComputer')
+                    elif ev_kind in ('HeatWarning', 'HeatDamage'):
+                        if self.post_jump_avoidance is not None:
+                            self.post_jump_avoidance.on_heat_event()
+                    elif ev_kind == 'HullDamage':
+                        self._play_collider_impact(intensity=1.0)
+                    elif ev_kind in ('RepairAll', 'Repair', 'RebootRepair'):
+                        self.ship_computer_monitor.clear_runtime_faults()
+                    elif ev_kind == 'StartJump':
+                        if ev_payload.get('JumpType') == 'Hyperspace':
+                            self._hyperspace_jump_in_progress = True
+                            if self.post_jump_avoidance is not None:
+                                self.post_jump_avoidance.on_hyperspace_start(
+                                    star_class=ev_payload.get('StarClass'),
+                                )
+                        else:
+                            self._hyperspace_jump_in_progress = False
+                    elif ev_kind == 'SupercruiseExit':
+                        self._hyperspace_jump_in_progress = False
+                        self._last_generic_hud_message = None
+                        if self.post_jump_avoidance is not None:
+                            self.post_jump_avoidance.on_supercruise_exit()
+                        locked_drop = bool(getattr(self, '_last_sc_destination_drop', False))
+                        self._last_sc_destination_drop = False
+                        btype = ev_payload.get('BodyType')
+                        if btype == 'Station' and locked_drop:
+                            self.flight_monitor.on_station_drop(
+                                ev_payload.get('Body') or ev_payload.get('StationName')
+                            )
+                        elif btype in ('Star', 'Planet', 'PlanetaryRing'):
+                            self._near_body_for_escape = True
+                            glide_active = self._read_valid_state('flight.glide_mode') is True
+                            recent_imp = bool(self.ship_computer_monitor.recent_impact())
+                            if not locked_drop and not glide_active and (btype == 'Star' or recent_imp):
+                                self._play_collider_impact(intensity=1.0)
+                    elif ev_kind == 'ApproachBody':
+                        self._near_body_for_escape = True
+                        bid = ev_payload.get('BodyID')
+                        self._current_approach_body_id = bid if type(bid) is int else None
+                    elif ev_kind in ('SupercruiseEntry', 'FSDJump', 'Docked', 'LeaveBody'):
+                        self._near_body_for_escape = False
+                        if ev_kind in ('SupercruiseEntry', 'FSDJump', 'Docked'):
+                            self._awaiting_cockpit_location = False
+                            self._hyperspace_jump_in_progress = False
+                            self._docking_computer_active = False
+                            self._star_blocks_forward_path = False
+                            if ev_kind == 'Docked':
+                                self._ship_destroyed = False
+                            self._last_generic_hud_message = None
+                            self.flight_monitor.reset()
+                            self._docking_granted_active = False
+                            self._docking_pad_number = None
+                            self._docking_pad_live = False
+                            self.docking_monitor.reset()
+                            self.combat_survival_monitor.reset()
+                            if getattr(self, 'combat_tactical_monitor', None) is not None:
+                                self.combat_tactical_monitor.reset()
+                            self._last_crosshair_locked = False
+                            self._last_beacon_mode_decision = None
+                            sb_nav = getattr(self, 'spatial_beacon', None)
+                            if sb_nav is not None and hasattr(sb_nav, 'set_combat_state'):
+                                sb_nav.set_combat_state(pursuit=False, yield_to_crosshair=False)
+                            if getattr(self, 'combat_audio', None) is not None:
+                                self.combat_audio.update_crosshair(None)
+                                self.combat_audio.update_hostiles(())
+                            self._whisper_gate.reset()
+                            self._drain_queue(self._docking_samples)
+                            self._drain_queue(self._combat_survival_samples)
+                            if self.docking_beacon is not None:
+                                self.docking_beacon.update_pad(None)
+                                self.docking_beacon.set_enabled(False)
+                            self._reset_enhanced_beacon_state(
+                                clear_seamless=(ev_kind == 'Docked'),
+                                keep_jump_arrival=(ev_kind == 'FSDJump'),
+                            )
+                            if self.proximity_beacon is not None:
+                                self.proximity_beacon.update_proximity(0, impact=False, suppressed=True)
+                            if ev_kind == 'Docked':
+                                self.ship_computer_monitor.clear_runtime_faults()
+                        if ev_kind in ('FSDJump', 'Docked', 'LeaveBody'):
+                            self.attitude_monitor.reset()
+                            self.planetary_monitor.reset()
+                            self._orbital_hud_live = False
+                            self._last_orbital_pitch_deg = None
+                            self._orbital_hold_level = False
+                            self._last_valid_near_planet_mono = 0.0
+                            self._last_orbital_body_name = None
+                            self._current_approach_body_id = None
+                            self._drain_queue(self._orbital_samples)
+                            if self.horizon_beacon is not None:
+                                self.horizon_beacon.update_orbital(None)
+                        if ev_kind == 'FSDJump':
+                            self._last_fsd_jump_arrival_mono = time.monotonic()
+                            self._pending_fsd_jump_arrival = (
+                                ev_payload.get('StarClass'),
+                                self._current_ship_name,
+                            )
+                consumed_msgs = self.controller.consume_official(event, item)
+                if getattr(self.engine, 'last_rejection', None) is None and isinstance(event, dict):
+                    if source == 'status':
+                        official_messages.extend(self._observe_status_fuel(event.get('payload') or {}))
+                    elif source == 'journal':
+                        ev_kind_ok = event.get('kind')
+                        ev_payload_ok = event.get('payload') or {}
+                        if (ev_kind_ok in (
+                                'LoadGame', 'Docked', 'Died', 'Resurrect',
+                                'RefuelAll', 'RefuelPartial', 'FSDJump',
+                            )
+                                or (ev_kind_ok == 'StartJump' and ev_payload_ok.get('JumpType') == 'Hyperspace')):
+                            fuel_burn = getattr(self, '_fuel_burn', None)
+                            if fuel_burn is not None:
+                                fuel_burn.reset()
+                            self._prev_fuel_main = None
+                if (
+                    source == 'status'
+                    and isinstance(self.provider, UIProvider)
+                    and self.provider.is_alive_healthy()
+                ):
+                    st_payload = event.get('payload') if isinstance(event, dict) else getattr(event, 'payload', None)
+                    ev_gui = st_payload.get('GuiFocus') if isinstance(st_payload, dict) else None
+                    if type(ev_gui) is int and ev_gui in (1, 2, 3, 4, 5):
+                        consumed_msgs = [m for m in consumed_msgs if m.key != 'status:gui_focus']
+                official_messages.extend(consumed_msgs)
+            if official_messages:
+                self.deliver(official_messages)
+        if self.stop.is_set():
+            self._drain_current_menu_records()
+            return
+        self._poll_companions(now_mono)
+        self._drain_pending_settings()
+        self._sync_dashboard_context()
+        self._poll_dashboard()
+        self._poll_collision_monitor()
+        self._poll_radar_monitor()
+        self._poll_ship_computer_monitor()
+        self._poll_flight_monitor()
+        self._poll_attitude_monitor()
+        self._poll_docking_monitor()
+        self._poll_combat_survival_monitor()
+        self._poll_combat_tactical_monitor()
+        self._poll_escape_aligned()
+        self._poll_post_jump_complete()
+        self._poll_compass_angle_whisper()
+        if self.stop.is_set():
+            self._drain_current_menu_records()
+            return
+        menu_messages = []
+        for observation in self.provider.poll():
+            if not isinstance(observation, MenuObservation) or observation.context != self.context:
+                raise RuntimeError(pick(
+                    '현재 제품 관측 세대·프로세스와 메뉴 공급자의 자료가 다릅니다.',
+                    'Menu provider data does not match the current product generation or process.',
+                ))
+            observed = self.retained_game()
+            if observed['status'] == 'owner_exit_pending':
+                self._publish_input_exit_pending()
+                return
+            if observed['status'] == 'exited':
+                self.pause(reason='game_exited')
+                return
+            if observed['status'] != 'running':
+                raise RuntimeError(pick(
+                    '메뉴 수신 중 제품 관측 대상의 생존 상태를 확인하지 못했습니다.',
+                    'Could not confirm target process liveness while receiving menu data.',
+                ))
+            if self.stop.is_set():
+                break
+            event = self.record('native', observation.kind, observation.payload, observed_at=observation.received_at)
+            menu_messages.extend(self.controller.consume(event))
+        if self._is_managed_ui_provider(self.provider):
+            menu_messages.extend(self.provider.poll_messages())
+        # Consume the whole menu batch before transport. Each later focus or
+        # lifetime invalidates earlier leases, including a final unknown/exit.
+        self.deliver(menu_messages)
+        self._drain_current_menu_records()
+        self.refresh_speech()
+        # A repeat command describes the observations just received, never a
+        # pre-poll state while newer focus events are already waiting.
+        while not self.stop.is_set() and not self.hotkey_commands.empty():
+            self.deliver(self.command_messages(self.hotkey_commands.get()))
+
+    def process_commands(self):
+        directory = self.session / 'commands'
+        directory.mkdir(exist_ok=True)
+        pending = (file for file in sorted(directory.glob('*.json')) if file.name not in self.handled)
+        for index, file in enumerate(pending):
+            if index >= 256:
+                break
+            self.handled.add(file.name)
+            receipt = {'id': file.stem, 'processed_at': common.now(), 'success': False}
+            command = {}
+            resume_started = False
+            try:
+                if not re.fullmatch('[0-9a-f]{32}', file.stem) or file.stat().st_size > 65536:
+                    raise ValueError(pick(
+                        '제품 명령 파일이 유효하지 않습니다.',
+                        'Invalid product command file.',
+                    ))
+                command = common.read_json(file)
+                if command.get('id') != file.stem:
+                    raise ValueError(pick(
+                        '제품 명령 식별자가 파일과 다릅니다.',
+                        'Product command ID does not match the filename.',
+                    ))
+                validate_product_command(command, self.state)
+                if command['kind'] != 'stop' and self._input_exit_transition() is not None:
+                    raise RuntimeError('product_input_owner_exit_unconfirmed')
+                if command['kind'] == 'stop':
+                    if self.state['phase'] != PRODUCT_STOPPED:
+                        complete = self.pause()
+                        pending = self.state.get('cleanup_pending') is True
+                        receipt.update(success=complete or pending, stop_requested=True,
+                                       cleanup_complete=complete, cleanup_pending=pending)
+                    else:
+                        receipt.update(success=True, stop_requested=True,
+                                       cleanup_complete=True, cleanup_pending=False)
+                elif command['kind'] == 'resume':
+                    if self._exit_on_stop and self.stop.is_set():
+                        raise RuntimeError(pick(
+                            '종료 중인 제품 실행기는 재개할 수 없습니다.',
+                            'Cannot resume a product runner that is exiting on stop.',
+                        ))
+                    resume_started = True
+                    receipt['success'] = self.start_cycle()
+                else:
+                    if self.stop.is_set():
+                        raise RuntimeError(pick(
+                            '중지 요청 뒤에는 제품 안내를 전달하지 않습니다.',
+                            'Will not deliver product announcements after stop was requested.',
+                        ))
+                    self.deliver(self.command_messages(command['command']))
+                    receipt['success'] = True
+            except Exception as error:
+                receipt['error'] = str(error)
+                self.record('system', 'product_command_rejected', receipt)
+                # A partially started provider is also a cleanup obligation.
+                if resume_started:
+                    self.state['last_error'] = str(error)
+                    self.pause(reason='resume_failed')
+            common.atomic_json(self.session / 'receipts' / file.name, receipt, replace_existing=False)
+
+    def maintain_recovery(self):
+        # Disk/trace failures cannot release the original process capability
+        # while a provider or hotkey worker still needs cleanup.
+        while (not self.cleanup_proof.complete or self.hotkeys is not None or self.speech is not None
+                or self.input_observer is not None) and (
+                self.owned_handle is not None or self.provider is not None or self.acquisition is not None
+                or self.hotkeys is not None or self.speech is not None or self.input_observer is not None):
+            try:
+                self.publish(PRODUCT_RECOVERY, required=False)
+                self.process_commands()
+                self.pause(reason='recovery_retry', speech_timeout=.05)
+            except Exception as error:
+                self.state['recovery_control_error'] = type(error).__name__
+            time.sleep(.1)

@@ -1,0 +1,520 @@
+"""Top-level read-only Scaleform UI focus reader (`read_active_ui_focus`)."""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from elite_access.native_client import NativeReadError
+from native.current_menu_probe import BUILD_ID, Limits, identity_key, number
+from native.menu_discovery import DiscoveryPacket
+from native.menu_watch_probe import PacketAnchorChanged
+from native.module_watch import ModuleWatchReads
+from native.scaleform._i18n import _pick
+from native.scaleform.dom import (
+    _collect_named_texts,
+    _collect_structured_texts,
+    _find_visible_child,
+    _read_node_first_text,
+    _read_ref_or_child_node,
+    _read_ref_or_child_text,
+    _safe_from_display,
+)
+from native.scaleform.focus_format import _order_and_clean_texts
+from native.scaleform.focus_manager import _read_focus_via_focus_manager
+from native.scaleform.focus_popups import _read_hud_popup_focused_as3
+from native.scaleform.focus_walk import _walk_focus_tree
+from native.scaleform.labels import (
+    GUI_FOCUS_TO_ROOT,
+    POPUP_LABELS,
+    _control_fallback_label,
+)
+from native.scaleform.memory import (
+    _display_node_with_name,
+    _read_field_fast,
+    _read_reference_fast,
+)
+from native.scaleform.models import UIFocusSnapshot, UIReadAborted, UISessionCache
+from native.scaleform.resources import _finish_packet
+from native.scaleform.root_select import _select_active_root
+from native.scaleform.screens.map_ui import (
+    _read_galaxy_map_labels_overlay,
+    _read_map_selection_fallback,
+)
+from native.scaleform.screens.widgets import _NUMERIC_PROGRESS_RE
+
+
+def _read_dialog_box_focus(
+    graph: DiscoveryPacket,
+    root: dict,
+    start_node: dict | None,
+    cache: UISessionCache | None,
+) -> dict[str, Any] | None:
+    """Read DialogBoxApp._dialogBox title, body, countdown, and focused DialogButton.
+
+    components::DialogButton inherits flash.display::MovieClip (no _isFocused slot);
+    focus is tracked on DialogButtonList._focusInputHandler._focusedItem or _current.
+    """
+    db_obj, db_node = _read_ref_or_child_node(graph, root, start_node, '_dialogBox', cache, max_depth=2)
+    if db_obj is None and db_node is None and start_node is not None:
+        db_node = _find_visible_child(graph, start_node, ('dialogBox', 'DialogBox'), max_depth=2)
+        db_obj = _safe_from_display(graph, db_node)
+    if db_obj is None and db_node is None:
+        return None
+
+    title = _read_ref_or_child_text(graph, db_obj, db_node, 'titleField', cache, max_depth=3)
+    body = _read_ref_or_child_text(graph, db_obj, db_node, 'dialogText', cache, max_depth=3)
+    countdown = _read_ref_or_child_text(graph, db_obj, db_node, 'countdownTime', cache, max_depth=2)
+
+    dbl_obj, dbl_node = _read_ref_or_child_node(graph, db_obj, db_node, 'dialogButtonList', cache, max_depth=3)
+    buttons: list[tuple[dict, dict | None, str]] = []
+    focused_idx: int | None = None
+    if dbl_obj is not None or dbl_node is not None:
+        focused_as3 = (
+            _read_hud_popup_focused_as3(graph, dbl_obj, cache, handler_field='_focusInputHandler')
+            if dbl_obj is not None
+            else None
+        )
+        cur_idx = (
+            _read_field_fast(graph, dbl_obj, '_current', 'int32', cache)
+            if dbl_obj is not None
+            else None
+        )
+        if type(cur_idx) is not int or cur_idx < 0:
+            cur_idx = (
+                _read_field_fast(graph, dbl_obj, '_focusedIndex', 'int32', cache)
+                if dbl_obj is not None
+                else None
+            )
+
+        _cnt_obj, btn_container = _read_ref_or_child_node(graph, dbl_obj, dbl_node, '_content', cache, max_depth=1)
+        if btn_container is None:
+            btn_container = dbl_node
+
+        if btn_container is not None and btn_container.get('kind') == 'container':
+            try:
+                raw_kids = graph.menu.children(btn_container)
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                raw_kids = ()
+            for kid in raw_kids[:12]:
+                if kid.get('kind') != 'container' or kid.get('own_visible') is False:
+                    continue
+                k_obj = _safe_from_display(graph, kid)
+                k_lbl = _read_ref_or_child_text(graph, k_obj, kid, 'labelField', cache, max_depth=2)
+                if not k_lbl:
+                    k_lbl = _read_node_first_text(graph, kid, max_nodes=12)
+                if k_lbl:
+                    buttons.append((kid, k_obj, k_lbl))
+
+        if focused_as3 is not None:
+            for idx, (_knode, kobj, _klbl) in enumerate(buttons):
+                if kobj is not None and kobj.get('as3') == focused_as3:
+                    focused_idx = idx
+                    break
+        if focused_idx is None and type(cur_idx) is int and 0 <= cur_idx < len(buttons):
+            focused_idx = cur_idx
+        if focused_idx is None and len(buttons) == 1:
+            focused_idx = 0
+
+    if focused_idx is not None and 0 <= focused_idx < len(buttons):
+        btn_node, btn_obj, btn_lbl = buttons[focused_idx]
+        texts_list = [btn_lbl]
+        if countdown and countdown != btn_lbl and not _NUMERIC_PROGRESS_RE.match(countdown):
+            texts_list.append(countdown)
+        return {
+            'section_name': None,
+            'section_label': None,
+            'popup_label': title,
+            'control_name': f'dialog_button_{focused_idx}',
+            'control_class': 'components::DialogButton',
+            'texts': tuple(texts_list),
+            'description': body,
+            'focused_index': focused_idx if len(buttons) > 1 else None,
+            'enabled': True,
+            'toggled': None,
+            'expanded': None,
+            'is_text_input': False,
+            'input_value': None,
+        }
+
+    # Indeterminate / buttonless DialogBox (e.g. Loading game or server notice)
+    info_texts = [t for t in (title, countdown) if t and not _NUMERIC_PROGRESS_RE.match(t)]
+    if not info_texts and body:
+        info_texts = [body]
+        body = None
+    if not info_texts:
+        return None
+    return {
+        'section_name': None,
+        'section_label': None,
+        'popup_label': None,
+        'control_name': 'dialogBox',
+        'control_class': 'components::DialogBox',
+        'texts': tuple(info_texts),
+        'description': body,
+        'focused_index': None,
+        'enabled': None,
+        'toggled': None,
+        'expanded': None,
+        'is_text_input': False,
+        'input_value': None,
+    }
+
+
+def _read_active_ui_focus_once(
+    session,
+    *,
+    game: dict,
+    gui_focus: int | None,
+    cache: UISessionCache | None,
+    limits: Limits,
+    should_abort,
+) -> tuple[UIFocusSnapshot | None, bool]:
+    """Execute one bounded UI focus packet; returns (snapshot, retryable_anchor_race)."""
+    io = ModuleWatchReads(session, limits, emit=None)
+    if callable(should_abort):
+        _orig_read = io.read
+        _abort_tick = [0]
+
+        def _check_abort():
+            if should_abort():
+                raise UIReadAborted()
+
+        def _abortable_read(*key):
+            _abort_tick[0] += 1
+            if (_abort_tick[0] & 0xF) == 0 and should_abort():
+                raise UIReadAborted()
+            return _orig_read(*key)
+
+        io.read = _abortable_read
+        io._check_abort = _check_abort
+    io.pending_late_texts = []
+    io.pending_text_validators = []
+
+    if getattr(session, 'supports_fast_packet', False) is True:
+        session.begin(limits.max_requests, math.ceil(limits.max_seconds * 1000), fast=True)
+    else:
+        session.begin(limits.max_requests, math.ceil(limits.max_seconds * 1000))
+    chosen = None
+    hit = None
+    dialog_extra_texts: tuple[str, ...] = ()
+    dialog_extra_desc: str | None = None
+    dialog_structured = False
+    empty_section_fallback: tuple[str, str, tuple[str, ...]] | None = None
+    map_selection_fallback: tuple[str | None, str | None, tuple[str, ...], str | None] | None = None
+    options_dialog_fallback: tuple[str | None, tuple[str, ...]] | None = None
+    screen_text_fallback: tuple[tuple[str, ...], str | None] | None = None
+    resolved_screen_label: str | None = None
+    packet_end = None
+    aborted = False
+    failed = False
+    anchor_raced = False
+    try:
+        chosen = _select_active_root(io, session.module_base, gui_focus=gui_focus, cache=cache)
+        if chosen is not None:
+            _prio, cls, screen_kind, screen_label, graph, chain, root = chosen
+            resolved_screen_label = screen_label
+            map_is_system = False
+            if cls == 'MapUIApp':
+                if gui_focus == 6:
+                    resolved_screen_label = GUI_FOCUS_TO_ROOT[6][1]
+                    map_is_system = False
+                elif gui_focus == 7:
+                    resolved_screen_label = GUI_FOCUS_TO_ROOT[7][1]
+                    map_is_system = True
+                elif gui_focus == 8:
+                    resolved_screen_label = GUI_FOCUS_TO_ROOT[8][1]
+                    map_is_system = True
+            section_seen: list[tuple[dict, str, str]] = []
+            hud_popup_seen: list[dict[str, Any]] = []
+            # Fast O(1) focus lookup via FocusManager.instance._currentFocus (fail-closed).
+            hit = _read_focus_via_focus_manager(
+                graph, chain=chain, root=root, root_class=cls, cache=cache,
+                section_seen=section_seen, hud_popup_seen=hud_popup_seen,
+            )
+            need_start_node = (
+                hit is None
+                or screen_kind == 'dialog'
+                or (cls == 'MapUIApp' and gui_focus not in (6, 7, 8))
+            )
+            start_node = None
+            if need_start_node:
+                content = None
+                for field in ('_content', 'content'):
+                    content = _read_reference_fast(graph, root, field, cache)
+                    if content is not None:
+                        break
+                if content is not None and content['display'] in graph.nodes:
+                    start_node = _display_node_with_name(graph, content['display'], path=[])
+                else:
+                    start_node = _display_node_with_name(graph, number(chain['root']), path=[])
+                    # MapUIApp root has no _content/content slot; its components::Content is root.children[0].
+                    if cls == 'MapUIApp':
+                        try:
+                            rkids = graph.menu.children(start_node)
+                            for rkid in rkids[:4]:
+                                if rkid.get('kind') == 'container' and rkid.get('own_visible') is not False:
+                                    start_node = rkid
+                                    break
+                        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                            raise
+                        except Exception:
+                            pass
+                if cls == 'MapUIApp' and gui_focus not in (6, 7, 8):
+                    try:
+                        c_obj = graph.from_display(start_node['address'], start_node['owner_slot'])
+                        sm_ov = _read_reference_fast(graph, c_obj, 'systemMapOverlay', cache)
+                        map_is_system = bool(sm_ov is not None and sm_ov.get('own_visible') is True)
+                    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                        raise
+                    except Exception:
+                        map_is_system = False
+                    resolved_screen_label = GUI_FOCUS_TO_ROOT[7 if map_is_system else 6][1]
+            if cls == 'DialogBoxApp' and start_node is not None:
+                dlg_hit = _read_dialog_box_focus(graph, root, start_node, cache)
+                if dlg_hit is not None:
+                    hit = dlg_hit
+                    dialog_structured = True
+            if hit is None and start_node is not None:
+                hit = _walk_focus_tree(
+                    graph, start_node, cache=cache, root_class=cls,
+                    section_seen=section_seen, hud_popup_seen=hud_popup_seen,
+                )
+            if hit is None and hud_popup_seen:
+                for hp_entry in hud_popup_seen:
+                    fb_hit = hp_entry.get('fallback_hit')
+                    if fb_hit is not None:
+                        hit = fb_hit
+                        break
+            if hit is None and cls == 'MapUIApp' and start_node is not None:
+                labels_overlay = _read_galaxy_map_labels_overlay(io, session.module_base, cache)
+                if labels_overlay is not None:
+                    map_selection_fallback = _read_map_selection_fallback(
+                        graph, start_node, cache, is_system_map=map_is_system, labels_overlay=labels_overlay,
+                    )
+                else:
+                    map_selection_fallback = _read_map_selection_fallback(
+                        graph, start_node, cache, is_system_map=map_is_system,
+                    )
+            elif hit is None and cls == 'OptionScreen2App' and start_node is not None:
+                start_obj = _safe_from_display(graph, start_node)
+                db_obj, db_node = _read_ref_or_child_node(graph, start_obj, start_node, 'dialogBox', cache, max_depth=2)
+                if db_obj is not None or db_node is not None:
+                    dt = _read_ref_or_child_text(graph, db_obj, db_node, 'title', cache, max_depth=4)
+                    db = _read_ref_or_child_text(graph, db_obj, db_node, 'dialog', cache, max_depth=4)
+                    fb_list = [tok for tok in (db,) if tok]
+                    if not fb_list and dt:
+                        fb_list = [dt]
+                    if fb_list:
+                        options_dialog_fallback = (dt or POPUP_LABELS['dialogBox'], tuple(fb_list))
+            elif hit is None and screen_kind == 'cockpit_panel' and section_seen and not hud_popup_seen:
+                sec_node, sec_name, sec_label = section_seen[-1]
+                sec_texts, _ = _order_and_clean_texts(_collect_named_texts(graph, sec_node, max_nodes=36))
+                empty_section_fallback = (
+                    sec_name, sec_label, sec_texts[:4] if sec_texts else (_pick('항목 없음', 'No items'),),
+                )
+            elif (hit is None
+                  and screen_kind in ('commander_creation', 'dialog_overlay', 'menu')
+                  and start_node is not None):
+                st_texts, st_desc = _collect_structured_texts(graph, start_node, max_nodes=96)
+                clean_st = tuple(
+                    t for t in st_texts if t and not _NUMERIC_PROGRESS_RE.match(t)
+                )[:6]
+                if clean_st:
+                    screen_text_fallback = (clean_st, st_desc)
+            if screen_kind == 'dialog' and not dialog_structured and start_node is not None:
+                d_texts, d_desc = _order_and_clean_texts(_collect_named_texts(graph, start_node, max_nodes=40))
+                dialog_extra_texts = d_texts
+                dialog_extra_desc = d_desc
+    except PacketAnchorChanged:
+        anchor_raced = True
+        if cache is not None:
+            cache.active_root_fast = None
+    except UIReadAborted:
+        aborted = True
+        raise
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        packet_end = _finish_packet(session, discard_only=(aborted or failed or anchor_raced))
+
+    if anchor_raced:
+        return None, True
+
+    if (not isinstance(packet_end, dict)
+            or packet_end.get('validated') is not True
+            or packet_end.get('identity_and_file_verified_at_end') is not True
+            or chosen is None):
+        return None, False
+
+    _prio, cls, screen_kind, screen_label, _graph, _chain, _root = chosen
+    effective_screen_label = resolved_screen_label or screen_label
+    if hit is None:
+        if map_selection_fallback is not None:
+            m_sec_name, m_sec_label, m_texts, m_desc = map_selection_fallback
+            return UIFocusSnapshot(
+                screen_kind=screen_kind,
+                root_class=cls,
+                screen_label=effective_screen_label,
+                section_name=m_sec_name,
+                section_label=m_sec_label,
+                popup_label=None,
+                control_name='map_selection',
+                control_class=cls,
+                texts=m_texts,
+                description=m_desc,
+                gui_focus=gui_focus,
+                validated=True,
+                elapsed_ms=packet_end.get('elapsed_ms', 0),
+                request_count=io.count,
+            ), False
+        if options_dialog_fallback is not None:
+            od_popup, od_texts = options_dialog_fallback
+            return UIFocusSnapshot(
+                screen_kind=screen_kind,
+                root_class=cls,
+                screen_label=effective_screen_label,
+                section_name=None,
+                section_label=None,
+                popup_label=od_popup,
+                control_name='dialogBox',
+                control_class='frontend.components::DialogBox',
+                texts=od_texts,
+                gui_focus=None,
+                validated=True,
+                elapsed_ms=packet_end.get('elapsed_ms', 0),
+                request_count=io.count,
+            ), False
+        if screen_kind == 'dialog' and (dialog_extra_texts or dialog_extra_desc):
+            status_texts = tuple(
+                t for t in dialog_extra_texts if not _NUMERIC_PROGRESS_RE.match(t)
+            )
+            if not status_texts and dialog_extra_desc:
+                status_texts = (dialog_extra_desc,)
+                dialog_extra_desc = None
+            if not status_texts:
+                return None, False
+            return UIFocusSnapshot(
+                screen_kind=screen_kind,
+                root_class=cls,
+                screen_label=effective_screen_label,
+                section_name=None,
+                section_label=None,
+                popup_label=None,
+                control_name=None,
+                control_class=cls,
+                texts=status_texts,
+                description=dialog_extra_desc,
+                gui_focus=gui_focus if screen_kind in ('cockpit_panel', 'station_service', 'map_ui', 'codex') else None,
+                validated=True,
+                elapsed_ms=packet_end.get('elapsed_ms', 0),
+                request_count=io.count,
+            ), False
+        if empty_section_fallback is not None:
+            sec_name, sec_label, fb_texts = empty_section_fallback
+            return UIFocusSnapshot(
+                screen_kind=screen_kind,
+                root_class=cls,
+                screen_label=effective_screen_label,
+                section_name=sec_name,
+                section_label=sec_label,
+                popup_label=None,
+                control_name=None,
+                control_class=cls,
+                texts=fb_texts,
+                gui_focus=gui_focus,
+                validated=True,
+                elapsed_ms=packet_end.get('elapsed_ms', 0),
+                request_count=io.count,
+            ), False
+        if screen_text_fallback is not None:
+            fb_texts, fb_desc = screen_text_fallback
+            return UIFocusSnapshot(
+                screen_kind=screen_kind,
+                root_class=cls,
+                screen_label=effective_screen_label,
+                section_name=None,
+                section_label=None,
+                popup_label=None,
+                control_name=None,
+                control_class=cls,
+                texts=fb_texts,
+                description=fb_desc,
+                gui_focus=None,
+                validated=True,
+                elapsed_ms=packet_end.get('elapsed_ms', 0),
+                request_count=io.count,
+            ), False
+        return None, False
+
+    texts = hit['texts']
+    if screen_kind == 'dialog' and dialog_extra_texts:
+        merged = list(texts)
+        for dt in dialog_extra_texts:
+            if dt not in merged:
+                merged.append(dt)
+        texts = tuple(merged)
+
+    is_ti = bool(hit.get('is_text_input', False))
+    if not is_ti and not texts and _control_fallback_label(
+        hit.get('control_name'), root_class=cls, section_name=hit.get('section_name'),
+    ) is None:
+        return None, False
+
+    return UIFocusSnapshot(
+        screen_kind=screen_kind,
+        root_class=cls,
+        screen_label=effective_screen_label,
+        section_name=hit['section_name'],
+        section_label=hit['section_label'],
+        popup_label=hit['popup_label'],
+        control_name=hit['control_name'],
+        control_class=hit['control_class'],
+        texts=texts,
+        description=hit['description'],
+        focused_index=hit['focused_index'],
+        enabled=hit['enabled'],
+        toggled=hit['toggled'],
+        expanded=hit['expanded'],
+        gui_focus=gui_focus if screen_kind in ('cockpit_panel', 'station_service', 'map_ui', 'codex') else None,
+        validated=True,
+        elapsed_ms=packet_end.get('elapsed_ms', 0),
+        request_count=io.count,
+        is_text_input=is_ti,
+        input_value=hit.get('input_value'),
+        is_editing=bool(hit.get('is_editing', False)),
+        slot_id=hit.get('slot_id'),
+    ), False
+
+
+def read_active_ui_focus(
+    session,
+    *,
+    game: dict,
+    gui_focus: int | None = None,
+    cache: UISessionCache | None = None,
+    limits: Limits | None = None,
+    should_abort=None,
+) -> UIFocusSnapshot | None:
+    """Read the active focused UI element across all supported Scaleform roots in one packet."""
+    if identity_key(session.game) != identity_key(game) or session.build_id != BUILD_ID:
+        raise ValueError('scaleform_ui_handler_identity_mismatch')
+
+    if cache is not None and cache.module_base != session.module_base:
+        cache.clear(session.module_base)
+
+    limits = limits or Limits(
+        max_requests=8000, max_seconds=3.0, max_nodes=2048, max_depth=32, max_children=256,
+    )
+    for _attempt in range(2):
+        snap, raced = _read_active_ui_focus_once(
+            session, game=game, gui_focus=gui_focus, cache=cache,
+            limits=limits, should_abort=should_abort,
+        )
+        if not raced:
+            return snap
+        if callable(should_abort) and should_abort():
+            raise UIReadAborted()
+    return None

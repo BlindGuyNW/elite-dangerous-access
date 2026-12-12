@@ -1,0 +1,241 @@
+{
+  "schema": 1,
+  "kind": "scenegraph_research_contract",
+  "build_id": "ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63",
+  "source": "native",
+  "product_eligible": false,
+  "runtime_semantics": null,
+  "status": "instruction_derived_candidates_with_runtime_getter_targets",
+  "offsets": {
+    "as3_display": 136,
+    "display_parent": 56,
+    "display_visible_flags": 106,
+    "display_extra": 112,
+    "extra_name_node": 16,
+    "string_data": 0,
+    "string_byte_count": 32,
+    "container_children": 216,
+    "container_count": 224,
+    "child_stride": 16,
+    "textfield_view": 224,
+    "view_document": 16,
+    "document_paragraphs": 24,
+    "document_count": 32,
+    "paragraph_stride": 8,
+    "paragraph_data": 0,
+    "paragraph_units": 8
+  },
+  "default_limits": {
+    "nodes": 128,
+    "depth": 8,
+    "children": 128,
+    "paragraphs": 128,
+    "name_bytes": 4096,
+    "text_units": 32768,
+    "total_bytes": 262144,
+    "reads": 4096
+  },
+  "maximum_single_read_bytes": 4096,
+  "reader": {
+    "arguments": [
+      "address",
+      "size",
+      "owner_slot",
+      "expected_owner",
+      "span"
+    ],
+    "returns": "exact bytes or exception",
+    "requirements": [
+      "exact process identity and build validation",
+      "owner-slot equality before and after read",
+      "two equal native reads",
+      "read lies within expected_owner plus span",
+      "maximum 4096 bytes per native read"
+    ],
+    "parser_final_reread": true,
+    "atomic_snapshot_proven": false
+  },
+  "unknown_product_fields": [
+    "role",
+    "focused",
+    "selected",
+    "enabled",
+    "visible",
+    "generation",
+    "lifetime"
+  ],
+  "types": {
+    "classification": "explicit caller hint or caller vtable-RVA map; never inferred from +0xe0",
+    "container_count": {
+      "storage_bytes": 8,
+      "numChildren_return_bytes": 4,
+      "child_record_bytes": 16
+    },
+    "text_field": {
+      "document_count_storage_bytes": 8,
+      "initial_loop_bound": "signed low 32 bits",
+      "later_loop_comparison": "64 bits",
+      "paragraph_count_policy": "small nonnegative values agreeing in both widths",
+      "paragraph_length_unit": "UTF-16 code units",
+      "encoding": "utf-16-le strict",
+      "trailing_nul": "remove at most one per paragraph",
+      "join": "in stored order without inserted separator"
+    },
+    "name": {
+      "node_length_bytes": 4,
+      "length_unit": "bytes",
+      "decode_policy": "utf-8 strict; invalid or embedded NUL becomes unknown",
+      "lazy_creation": "never invoke; absent extra becomes unknown"
+    }
+  },
+  "getter_targets": [
+    {
+      "name": "parent",
+      "slot_rva": "0x5f1aa70",
+      "function_rva": "0x470f20",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1aa70.jsonl"
+    },
+    {
+      "name": "numChildren",
+      "slot_rva": "0x5f1ad20",
+      "function_rva": "0x479a20",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1ad20.jsonl"
+    },
+    {
+      "name": "getChildAt",
+      "slot_rva": "0x5f1ada0",
+      "function_rva": "0x479fc0",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1ada0.jsonl"
+    },
+    {
+      "name": "getChildByName",
+      "slot_rva": "0x5f1adb0",
+      "function_rva": "0x47a0d0",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1adb0.jsonl"
+    },
+    {
+      "name": "htmlText",
+      "slot_rva": "0x5f1bf00",
+      "function_rva": "0x49fb00",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1bf00.jsonl"
+    },
+    {
+      "name": "accessibilityProperties",
+      "slot_rva": "0x5f1a920",
+      "function_rva": "0x4704d0",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1a920.jsonl"
+    },
+    {
+      "name": "name",
+      "slot_rva": "0x5f1aa30",
+      "function_rva": "0x470d80",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1aa30.jsonl"
+    },
+    {
+      "name": "text",
+      "slot_rva": "0x5f1c0a0",
+      "function_rva": "0x4a0270",
+      "this_adjustment": 0,
+      "evidence": "runtime/pilot/getter-slot-0x05f1c0a0.jsonl"
+    }
+  ],
+  "static_evidence": [
+    "native/source-map/2026-11-03-current-build/display-metadata-rows.json",
+    "native/source-map/2026-11-03-current-build/display-type-descriptors.json",
+    "native/source-map/2026-11-03-display-getters/member-metadata.json",
+    "native/source-map/2026-11-03-display-getters/candidate-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/layout-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/children-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/names-text-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/string-storage-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/paragraph-text-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/textfield-native-create-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/textfield-native-constructor-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/textfield-bridge-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/textfield-instance-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/visibility-metadata.json",
+    "native/source-map/2026-11-03-display-getters/visible-getter-disassembly.txt",
+    "native/source-map/2026-11-03-display-getters/visible-vtable-targets.json",
+    "native/source-map/2026-11-03-display-getters/visible-native-method-disassembly.txt"
+  ],
+  "unimplemented": [
+    "AccessibilityImplementation.get_accName",
+    "AccessibilityImplementation.get_accRole",
+    "DisplayObject.accessibilityPropertiesGet",
+    "DisplayObject.accessibilityPropertiesSet"
+  ],
+  "provenance_limit": "Function slot observations do not prove current display owner, class, focus or object lifetime.",
+  "partial_results": {
+    "after_final_reread_only": true,
+    "soft_boundaries": [
+      "depth_limit",
+      "node_limit",
+      "unknown_display_type"
+    ],
+    "unread_children": "addresses only; parent/name/type never claimed",
+    "complete_scope": "requested scenegraph traversal only, not semantic or product completeness",
+    "hard_failures": [
+      "owner_changed",
+      "parent_mismatch",
+      "incomplete_read",
+      "invalid_count",
+      "invalid_encoding",
+      "read_budget_exceeded"
+    ]
+  },
+  "vtable_type_candidates": {
+    "0x04def008": {
+      "kind": "container",
+      "basis": "root-observed tree shape plus container getter layout",
+      "evidence": "runtime/pilot/mainmenu-display-root-fields.jsonl"
+    },
+    "0x05800b60": {
+      "kind": "text_field",
+      "basis": "same creation branch constructs native display and flash.text.TextField bridge",
+      "display_constructor_rva": "0x04b05f30",
+      "vptr_store_rva": "0x04b05f8c",
+      "bridge_constructor_rva": "0x003bd2b0",
+      "bridge_offset": 328,
+      "bridge_vtable_rva": "0x04df4be8",
+      "class_name_getter_rva": "0x003d4970",
+      "as3_instance_vtable_rva": "0x04e1c100",
+      "live_object_type_verified": false
+    }
+  },
+  "visibility_candidate": {
+    "display_offset": 106,
+    "read_bytes": 2,
+    "mask": 16384,
+    "shift": 14,
+    "meaning": "own DisplayObject.visible property only",
+    "ancestor_visibility_required": true,
+    "effective_visibility_verified": false,
+    "selected_or_enabled_equivalence": false,
+    "thunk_rva": "0x004907a0",
+    "slot_rva": "0x05f1abe0",
+    "actual_target_rva": "0x00471ca0",
+    "display_virtual_slot": 472,
+    "native_method_rva": "0x002a1d50",
+    "slot_evidence": "runtime/sessions/20261103T112510Z-e7b33a44/captures/5c80780ea04c412ba02f12e52db94344/native.jsonl",
+    "parser_fields": {
+      "own_visible": "nullable boolean from observed bit for known container/TextField vtables",
+      "own_visible_provenance": "field address, raw word, bit mask, AS3/native getter RVAs and observed marker",
+      "visible_within_snapshot": "three-valued conjunction from snapshot root to this node; not whole-screen visibility",
+      "outside_snapshot_ancestors": "unknown",
+      "active_movie": "unknown"
+    },
+    "known_vtables": [
+      "0x04def008",
+      "0x05800b60"
+    ],
+    "missing_observation": "Offline adapter may raise MissingObservationError for absent optional visibility data; result remains null. Live reader failure is still fatal.",
+    "product_visible_field": null
+  }
+}

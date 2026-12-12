@@ -1,0 +1,372 @@
+"""Verified Cobra Ship Entity build pool tables, struct offsets, and low-level decoders."""
+from __future__ import annotations
+
+import math
+import re
+import struct
+
+from elite_access.native_client import NativeReadError
+from native.datastore_bridge import _is_plausible_user_ptr, _packet_invalidated
+from native.menu_watch_probe import PacketAnchorChanged
+from native.ui_root import CobraComponentPoolSpec
+
+
+# Verified 1-hop Cobra `.data` component pools hanging off the Player Ship Entity,
+# Player Cockpit Entity, and active Location Entity (Odyssey 4.4.2.1 build ed5a8f8c...).
+KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...]] = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': (
+        # Player Ship core physics, collision & docking
+        CobraComponentPoolSpec('ShipPhysicsComponent', 0x5FAAE10, vtable_rva=0x5317808),
+        CobraComponentPoolSpec('CollisionWarning', 0x5FA6FD0, vtable_rva=0x5337868),
+        CobraComponentPoolSpec('ShipDockingComponent', 0x5FAA2A0, vtable_rva=0x5315BF8),
+        CobraComponentPoolSpec('ShipControl', 0x5FA5F90, vtable_rva=0x53142C8),
+        CobraComponentPoolSpec('EngineSystem', 0x5FA7FC0, vtable_rva=0x533AA10),
+        CobraComponentPoolSpec('ShipMassComponent', 0x5FAA960, vtable_rva=0x5317188),
+        CobraComponentPoolSpec('ShipStateComponent', 0x5FAB400, vtable_rva=0x5318B90),
+        CobraComponentPoolSpec('SpaceShip', 0x5FAB5E0, vtable_rva=0x532A0A0),
+        # Fuel, heat, cargo, defence & survival
+        CobraComponentPoolSpec('FuelManager', 0x5FD01E0, vtable_rva=0x550E778),
+        CobraComponentPoolSpec('VesselHeatComponent', 0x5FAA860, vtable_rva=0x532DA08),
+        CobraComponentPoolSpec('CargoBuckets', 0x5FA49D0, vtable_rva=0x530B728),
+        CobraComponentPoolSpec('DefenceSystem', 0x5FA7A20, vtable_rva=0x53387D8),
+        CobraComponentPoolSpec('ShipPersonalisationComponent', 0x5FAAF30, vtable_rva=0x5317D78),
+        CobraComponentPoolSpec('ScanWarning', 0x5FA9CD0, vtable_rva=0x5329758),
+        CobraComponentPoolSpec('CausticDamageManager', 0x5FCF8C0, vtable_rva=0x550CB20),
+        CobraComponentPoolSpec('ShipNightVision', 0x5FAAA50, vtable_rva=0x5317480),
+        CobraComponentPoolSpec('FuelScoopModuleComponent', 0x5FA80B0, vtable_rva=0x533B3C0),
+        # FSD, targeting, assists & planetary landing
+        CobraComponentPoolSpec('ShipHyperdriveComponent', 0x5F2F040, vtable_rva=0x5316CC8),
+        CobraComponentPoolSpec('DockingComputer', 0x5F47EF0, vtable_rva=0x5165118),
+        CobraComponentPoolSpec('AutoCruise', 0x5F47C20, vtable_rva=0x51646D0),
+        CobraComponentPoolSpec('TargettingSystem', 0x5FABD60, vtable_rva=0x532B5F0),
+        CobraComponentPoolSpec('LocationTargetingSystem', 0x5FA8B00, vtable_rva=0x533FEC8),
+        CobraComponentPoolSpec('VesselAltitudeComponent', 0x5FAB120, vtable_rva=0x532D3F8),
+        CobraComponentPoolSpec('TerrainLandingEvaluationComponent', 0x5FC3800, vtable_rva=0x537E1D8),
+        CobraComponentPoolSpec('ShipDockingOffencesComponent', 0x5FAA3B0, vtable_rva=0x53161B0),
+        # Player Cockpit entity components
+        CobraComponentPoolSpec('ExternalToolsDataStore', 0x5FACE40, vtable_rva=0x533AEF0),
+        CobraComponentPoolSpec('CockpitOrbitalHudComponent', 0x5FB8990, vtable_rva=0x5352858),
+        CobraComponentPoolSpec('CockpitInterdictionComponent', 0x5FB85D0, vtable_rva=0x5351D40),
+        CobraComponentPoolSpec('CockpitGunsightComponent', 0x5FB8120, vtable_rva=0x5351798),
+        CobraComponentPoolSpec('CockpitDataComponent', 0x5FA6E30, vtable_rva=0x5336728),
+    ),
+    'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': (
+        # Player Ship core physics, collision & docking
+        CobraComponentPoolSpec('ShipPhysicsComponent', 0x60710A0, vtable_rva=0x53CA100),
+        CobraComponentPoolSpec('CollisionWarning', 0x606D260, vtable_rva=0x53EA7D0),
+        CobraComponentPoolSpec('ShipDockingComponent', 0x6070620, vtable_rva=0x53C84F8),
+        CobraComponentPoolSpec('ShipControl', 0x606C220, vtable_rva=0x53C6BD8),
+        CobraComponentPoolSpec('EngineSystem', 0x606E250, vtable_rva=0x53ED990),
+        CobraComponentPoolSpec('ShipMassComponent', 0x6070CE0, vtable_rva=0x53C9A98),
+        CobraComponentPoolSpec('ShipStateComponent', 0x6071690, vtable_rva=0x53CB4B0),
+        CobraComponentPoolSpec('SpaceShip', 0x6071870, vtable_rva=0x53DCE58),
+        # Fuel, heat, cargo, defence & survival
+        CobraComponentPoolSpec('FuelManager', 0x6096DF0, vtable_rva=0x55C5AC0),
+        CobraComponentPoolSpec('VesselHeatComponent', 0x6070BE0, vtable_rva=0x53E0B30),
+        CobraComponentPoolSpec('CargoBuckets', 0x606AC40, vtable_rva=0x53BDF30),
+        CobraComponentPoolSpec('DefenceSystem', 0x606DCB0, vtable_rva=0x53EB748),
+        CobraComponentPoolSpec('ShipPersonalisationComponent', 0x60711C0, vtable_rva=0x53CA6A0),
+        CobraComponentPoolSpec('ScanWarning', 0x6070050, vtable_rva=0x53DC4F8),
+        CobraComponentPoolSpec('CausticDamageManager', 0x60965C0, vtable_rva=0x55C40E0),
+        CobraComponentPoolSpec('ShipNightVision', 0x6070DD0, vtable_rva=0x53C9D90),
+        CobraComponentPoolSpec('FuelScoopModuleComponent', 0x606E340, vtable_rva=0x53EE350),
+        # FSD, targeting, assists & planetary landing
+        CobraComponentPoolSpec('ShipHyperdriveComponent', 0x5FF4700, vtable_rva=0x53C95D8),
+        CobraComponentPoolSpec('DockingComputer', 0x600DA80, vtable_rva=0x5215070),
+        CobraComponentPoolSpec('AutoCruise', 0x600D7B0, vtable_rva=0x5214608),
+        CobraComponentPoolSpec('TargettingSystem', 0x6071FF0, vtable_rva=0x53DE3A8),
+        CobraComponentPoolSpec('LocationTargetingSystem', 0x606ED90, vtable_rva=0x53F2E68),
+        CobraComponentPoolSpec('VesselAltitudeComponent', 0x60713B0, vtable_rva=0x53E0270),
+        CobraComponentPoolSpec('TerrainLandingEvaluationComponent', 0x608A400, vtable_rva=0x5432C60),
+        CobraComponentPoolSpec('ShipDockingOffencesComponent', 0x6070730, vtable_rva=0x53C8AB0),
+        # Player Cockpit entity components
+        CobraComponentPoolSpec('ExternalToolsDataStore', 0x60730D0, vtable_rva=0x53EDE80),
+        CobraComponentPoolSpec('CockpitOrbitalHudComponent', 0x607F1C0, vtable_rva=0x5405EE8),
+        CobraComponentPoolSpec('CockpitInterdictionComponent', 0x607EE00, vtable_rva=0x54053D0),
+        CobraComponentPoolSpec('CockpitGunsightComponent', 0x607E950, vtable_rva=0x5404E28),
+        CobraComponentPoolSpec('CockpitDataComponent', 0x606D0C0, vtable_rva=0x53E9660),
+    ),
+}
+
+# Verified component domain-interface offset (+0x58 on Cobra ship components)
+_COMP_ENTITY_OFFSET = 0x38
+_SUB_OFF = 0x58
+
+# Verified build-bound sub-interface vtable RVAs & field offsets (ed5a8f8c...)
+_FUEL_MAIN_CAP_OFF = _SUB_OFF + 0x110
+_FUEL_MAIN_CUR_OFF = _SUB_OFF + 0x130
+_FUEL_RES_CAP_OFF = _SUB_OFF + 0x150
+_FUEL_RES_CUR_OFF = _SUB_OFF + 0x170
+_FUEL_BURN_F64_OFF = _SUB_OFF + 0x1E8
+
+_HEAT_RATIO_OFF = 0x188
+_HEAT_MGR_PTR_OFF = 0xC8
+_HEAT_MGR_CUR_OFF = 0x138
+_HEAT_MGR_MAX_OFF = 0x158
+_HEAT_MGR_VT_BY_BUILD = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x550F3E8,
+    'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x55C6730,
+}
+
+_CARGO_CAP_OFF = _SUB_OFF + 0x288
+_CARGO_USED_OFF = _SUB_OFF + 0x28C
+_CARGO_MASS_OFF = _SUB_OFF + 0x298
+
+_PHYS_BODY_PTR_OFF = _SUB_OFF + 0x408
+_PHYS_BODY_MAT_OFF = 0x90
+_PHYS_BODY_MASS_OFF = 0x164
+_PHYS_BODY_VEL_OFF = 0x1E0
+_PHYS_BODY_ANG_OFF = 0x1F0
+
+_FSD_STATE_OFF = _SUB_OFF + 0x700
+_FSD_CHARGE_ELAPSED_OFF = _SUB_OFF + 0x748
+_FSD_CHARGE_DURATION_OFF = _SUB_OFF + 0x758
+_FSD_COOLDOWN_ELAPSED_OFF = _SUB_OFF + 0x75C
+_FSD_COOLDOWN_DURATION_OFF = _SUB_OFF + 0x764
+
+_DC_ACTIVE_ID_OFF = _SUB_OFF + 0x360
+_DC_PHASE_OFF = _SUB_OFF + 0x364
+_DC_AUTO_DOCK_OFF = _SUB_OFF + 0x373
+_DC_AUTO_LAUNCH_OFF = _SUB_OFF + 0x377
+
+_AUTOCRUISE_STATE_OFF = _SUB_OFF + 0x1E0
+_SCAN_LIST_HEAD_OFF = _SUB_OFF + 0x2F0
+
+_TARGET_HAS_OFF = _SUB_OFF + 0x310
+_TARGET_RESOLVED_OFF = _SUB_OFF + 0x311
+_TARGET_ACTIVE_OFF = _SUB_OFF + 0x3C8
+_TARGET_SUB_PTR_OFF = _SUB_OFF + 0x3D8
+
+_ALT_VALUE_OFF = _SUB_OFF + 0x3C8
+_ALT_VALID_OFF = _SUB_OFF + 0x3D8
+
+_NIGHT_VISION_OFF = _SUB_OFF + 0x149
+
+_ENG_SPEED_RATIO_OFF = _SUB_OFF + 0x638
+_ENG_THROTTLE_RATIO_OFF = _SUB_OFF + 0x644
+_ENG_SPEED_MS_OFF = _SUB_OFF + 0x648
+_SPEED_OF_LIGHT_M_S = 299_792_458.0
+
+# Verified DefenceSystem (0x5FA7A20) & ShipPersonalisationComponent (0x5FAAF30) offsets
+_DEFENCE_SHIELD_RATIO_OFF = 0x638
+_DEFENCE_SHIELD_MAX_MJ_OFF = 0x658
+_DEFENCE_ARCHETYPE_PTR_OFF = 0x680
+_DEFENCE_HULL_MAX_F32_OFF = 0x688
+_DEFENCE_HULL_RATIO_OFF = 0x698
+_DEFENCE_READ_SIZE = 0x6B0
+_ARCHETYPE_SHIP_ID_OFF = 0x08
+_ARCHETYPE_SHIP_TOKEN_OFF = 0x98
+_PERSONALISATION_SHIP_NAME_OFF = 0x480
+_PERSONALISATION_SHIP_IDENT_OFF = 0x498
+_PERSONALISATION_READ_SIZE = 0x4B0
+
+# Verified LocationTargetingSystem (+0x58) & CockpitHUD (CockpitDataComponent sub-object) offsets
+_LTS_MAP_COUNT_OFF = _SUB_OFF + 0x2C0
+_LTS_MAP_CAP_OFF = _SUB_OFF + 0x2C8
+_LTS_MAP_BUF_OFF = _SUB_OFF + 0x2D0
+_LTS_LOCKED_ID_OFF = _SUB_OFF + 0x38C
+_LT_BODY_ADDR_OFF = 0x20
+_LT_RADIUS_F64_OFF = 0xD0
+_LT_ID_OFF = 0x17C
+_LT_TYPE_OFF = 0x184
+
+_COCKPIT_HUD_VT_BY_BUILD = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x531FE28,
+    'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x53D2B08,
+}
+_COCKPIT_INFO_CTRL_VT_BY_BUILD = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x5320DB0,
+    'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x53D3E50,
+}
+_INFO_BRIDGE_VT_BY_BUILD = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x55E8790,
+    'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x56A13F0,
+}
+_INFO_CTRL_READ_SIZE = 0x1F0
+_INFO_BRIDGE_PTR_OFF = 0x158
+_INFO_BRIDGE_RES_PTR_OFF = 0x08
+_INFO_NAV_ALERT_OFF = 0x160
+_INFO_PROX_ALERT_OFF = 0x164
+_INFO_MISSILE_ALERT_OFF = 0x168
+_INFO_TORPEDO_ALERT_OFF = 0x16C
+_INFO_LIMPET_ALERT_OFF = 0x170
+_INFO_HEAT_ALERT_OFF = 0x174
+_INFO_FLIGHT_ALERT_OFF = 0x17C
+_INFO_LIFE_SUPPORT_ALARM_OFF = 0x184
+_INFO_LIFE_SUPPORT_FAILURE_S_OFF = 0x188
+_INFO_LEAVING_SCENARIO_OFF = 0x198
+_INFO_DANGER_VISIBLE_OFF = 0x19C
+_INFO_MSG_LIST_HEAD_OFF = 0x1C8
+_INFO_MSG_MAX_PENDING = 8
+_SHIP_COMPUTER_HISTORY_MAX = 30
+_RE_SC_LEADING_PROMPT = re.compile(r'^[>\s]+')
+_RE_SC_SPACES = re.compile(r'\s+')
+_NATIVE_SC_ALERT_TTL_S = 3.0
+_HUD_LTS_PTR_OFF = 0x270
+_HUD_TARGET_NAME_OFF = 0xC68
+_HUD_TARGET_SYSTEM_OFF = 0xC70
+_HUD_TARGET_DIST_STR_OFF = 0xC90
+_HUD_TARGET_TYPE_TOKEN_OFF = 0xCA0
+_HUD_COMPASS_MODE_OFF = 0x1084
+_HUD_CRUISE_DIST_MIN_OFF = 0x10E8
+_HUD_CRUISE_DIST_MAX_OFF = 0x1108
+_HUD_CRUISE_SPEED_MAX_OFF = 0x1128
+_HUD_CRUISE_DIST_OFF = 0x1168
+_HUD_CRUISE_SPEED_OFF = 0x1188
+_HUD_SAFE_DISENGAGE_OFF = 0x1208
+_HUD_CRUISE_APPROACH_OFF = 0x1228
+_HUD_READ_SIZE = 0x1240
+
+_RE_SYSTEM_NAME_TOKEN = re.compile(r'^\$LOCATION_system_name:#name=([^;]+);?$')
+_RE_DISTANCE_TOKEN = re.compile(r'^\$DISTANCE:#value=([+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?);?$')
+
+COMPASS_MODE_NAMES: dict[int, str] = {
+    1: 'hidden',
+    2: 'docked_exit',
+    3: 'landing_pad',
+    5: 'planetary',
+    6: 'planetary_surface',
+    7: 'sticky_target',
+    8: 'nav_destination',
+    9: 'targeted_ship',
+}
+
+LOCATION_TARGET_TYPE_NAMES: dict[int, str] = {
+    0: 'star_system',
+    1: 'star',
+    2: 'planet',
+    4: 'station_or_belt',
+    6: 'outpost_or_port',
+    8: 'starport',
+    25: 'surface_or_signal',
+}
+
+_SLAB_SIZE_HDR_OFFSET = 0x48
+_MIN_SLAB_SCAN_BYTES = 0x1000
+_MAX_SLAB_SCAN_BYTES = 0x10000
+
+# Live-verified FSD state codes across normal space -> charge -> hyperspace -> supercruise -> cooldown -> drop
+FSD_STATE_NAMES: dict[int, str] = {
+    0: 'supercruise',
+    1: 'cooldown',
+    2: 'normal_space',
+    3: 'charging',
+    4: 'hyperspace',
+    5: 'dropping',
+}
+
+
+def decode_cobra_xor_float(buf: bytes, offset: int) -> float | None:
+    """Decode a Cobra 64-bit XOR-masked float (``(raw >> 32) ^ (raw & 0xFFFFFFFF)``).
+
+    Returns ``None`` on bounds error or non-finite values.
+    """
+    if offset < 0 or offset + 8 > len(buf):
+        return None
+    raw = struct.unpack_from('<Q', buf, offset)[0]
+    bits = ((raw >> 32) ^ (raw & 0xFFFFFFFF)) & 0xFFFFFFFF
+    val = struct.unpack('<f', struct.pack('<I', bits))[0]
+    return float(val) if math.isfinite(val) else None
+
+
+def decode_cobra_xor_bool(buf: bytes, offset: int) -> bool | None:
+    """Decode a Cobra 16-bit/32-bit XOR-masked bool (``((raw >> 8) ^ raw) & 0xFF``)."""
+    if offset < 0 or offset + 2 > len(buf):
+        return None
+    raw = struct.unpack_from('<H', buf, offset)[0]
+    return bool(((raw >> 8) ^ raw) & 0xFF)
+
+
+def _rethrow_if_packet_dead(session, exc: Exception) -> None:
+    if isinstance(exc, PacketAnchorChanged) and _packet_invalidated(session):
+        raise exc
+    if isinstance(exc, NativeReadError) and getattr(session, 'connection_failed', False):
+        raise exc
+
+
+def _read_cobra_ref_string(session, slot_addr: int, ptr: int, *, max_len: int = 128) -> str:
+    """Read a Cobra ref-counted UTF-8 string (len@+0x00, cap@+0x08, ref@+0x10, utf8@+0x14)."""
+    if not _is_plausible_user_ptr(ptr):
+        return ''
+    try:
+        raw = session.read(ptr, 0x14 + max_len, slot_addr, ptr, 0x40 + max_len)
+        if len(raw) < 0x14:
+            return ''
+        slen, cap = struct.unpack_from('<QQ', raw, 0)
+        if 0 < slen <= max_len and slen <= cap <= 8192 and 0x14 + slen <= len(raw):
+            return raw[0x14:0x14 + slen].decode('utf-8', 'replace').strip()
+    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+        _rethrow_if_packet_dead(session, exc)
+    return ''
+
+
+def _parse_system_name_token(raw: str) -> str:
+    if not raw:
+        return ''
+    m = _RE_SYSTEM_NAME_TOKEN.match(raw.strip())
+    return m.group(1).strip() if m else raw.strip()
+
+
+def _parse_distance_token_m(raw: str) -> float | None:
+    if not raw:
+        return None
+    m = _RE_DISTANCE_TOKEN.match(raw.strip())
+    if not m:
+        return None
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return None
+    return _clean_float(val, min_v=0.0, max_v=1e18)
+
+
+def format_nav_distance(distance_m: float | None, *, lang: str | None = None) -> str:
+    """Format a navigation distance in meters into concise m / km / Mm / Ls."""
+    if distance_m is None or not math.isfinite(distance_m) or distance_m < 0.0:
+        return ''
+    if distance_m >= 0.1 * _SPEED_OF_LIGHT_M_S:
+        ls = distance_m / _SPEED_OF_LIGHT_M_S
+        return f'{ls:,.0f} Ls' if ls >= 100.0 else f'{ls:.1f} Ls'
+    if distance_m >= 1_000_000.0:
+        mm = distance_m / 1_000_000.0
+        return f'{mm:.1f} Mm' if mm < 100.0 else f'{mm:,.0f} Mm'
+    if distance_m >= 1_000.0:
+        km = distance_m / 1_000.0
+        return f'{km:.1f} km' if km < 100.0 else f'{km:,.0f} km'
+    return f'{int(round(distance_m))} m'
+
+
+def _clean_float(val: float, *, min_v: float | None = None, max_v: float | None = None) -> float | None:
+    if not math.isfinite(val):
+        return None
+    if min_v is not None and val < min_v:
+        return None
+    if max_v is not None and val > max_v:
+        return None
+    return float(val)
+
+
+def _axes_to_euler_deg(
+    right: tuple[float, float, float],
+    up: tuple[float, float, float],
+    fwd: tuple[float, float, float],
+) -> tuple[float, float, float]:
+    """Derive local frame (pitch_deg, roll_deg, yaw_deg) from orthonormal basis axes."""
+    fy = max(-1.0, min(1.0, float(fwd[1])))
+    pitch = math.degrees(math.asin(fy))
+    roll = math.degrees(math.atan2(float(right[1]), float(up[1])))
+    yaw = math.degrees(math.atan2(float(fwd[0]), float(fwd[2]))) % 360.0
+    return (round(pitch, 2), round(roll, 2), round(yaw, 2))
+
+
+def _clean_opt_float(value: float | None, *, min_v: float = -1e15, max_v: float = 1e15) -> float | None:
+    if value is None:
+        return None
+    return _clean_float(value, min_v=min_v, max_v=max_v)
+
+
+def _spec_map_for_build(build_id: str | None) -> dict[str, CobraComponentPoolSpec]:
+    if not isinstance(build_id, str):
+        return {}
+    specs = KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD.get(build_id, ())
+    return {spec.name: spec for spec in specs}

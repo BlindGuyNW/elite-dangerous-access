@@ -1,0 +1,765 @@
+"""Focused Scaleform display-node extraction and per-screen context enrichment."""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from elite_access.native_client import NativeReadError
+from native.menu_discovery import DiscoveryPacket
+from native.menu_watch_probe import PacketAnchorChanged
+from native.scaleform._i18n import _pick, _t
+from native.scaleform.dom import (
+    _MODULE_CLASS_RE, _TABULAR_CONTAINER_CLASSES, _collect_named_texts,
+    _collect_structured_texts, _find_ancestor, _find_icon_labels,
+    _label_from_slot_metadata, _safe_from_display,
+)
+from native.scaleform.focus_format import (
+    _clean_text_token, _order_and_clean_texts, _resolve_section_or_popup,
+)
+from native.scaleform.focus_list import _resolve_scrolling_list_index
+from native.scaleform.labels import (
+    POPUP_LABELS, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
+    _control_fallback_label, _short_class_name,
+)
+from native.scaleform.memory import _read_field_fast, _read_fields_fast, _read_string_field_fast
+from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens.avatar_commander import (
+    _AVATAR_EDITOR_ROOTS, _COMMANDER_CREATION_ROOTS,
+    _peek_avatar_editor_context, _peek_commander_creation_context,
+)
+from native.scaleform.screens.cockpit_panels import (
+    _peek_dialog_panel_shim, _peek_help_popup_context, _peek_internal_panel_context,
+    _peek_landing_popup_context, _peek_role_panel_screen_title,
+)
+from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
+from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
+from native.scaleform.screens.map_ui import _peek_map_ui_context
+from native.scaleform.screens.missions_and_codex import (
+    _MISSION_DETAILS_CLASSES, _collect_mission_details_texts,
+    _peek_codex_context, _peek_livery_context, _peek_mission_board_context,
+)
+from native.scaleform.screens.options_controls import _peek_options_context
+from native.scaleform.screens.outfitting import (
+    _peek_shop_item_details, _peek_slots_screen_state, _resolve_outfitting_section_context,
+)
+from native.scaleform.screens.outfitting_helpers import (
+    _BARE_AMOUNT_RE, _format_outfitting_compatibility, _is_zero_transfer_time,
+    _peek_outfitting_group_label, _peek_outfitting_popup_context,
+    _read_outfitting_group_or_category_texts,
+)
+from native.scaleform.screens.station_services import (
+    _STATION_CONTACT_POPUP_CLASSES, _peek_ship_services_status, _peek_ship_shop_context,
+    _peek_station_contact_context, _peek_station_menu_context, _peek_trade_cargo_context,
+)
+from native.scaleform.screens.text_input import _extract_text_input_context, _is_text_input_control
+from native.scaleform.screens.widgets import (
+    _LOCATION_BTN_TO_LABEL, _SLIDER_CLASSES, _peek_location_panel_button_label,
+    _peek_subpanel_active_title, _peek_subpanel_empty_notice,
+    _read_numeric_stepper_texts, _read_slider_texts,
+)
+
+
+def _extract_focused_node_hit(
+    graph: DiscoveryPacket,
+    node: dict,
+    obj: dict,
+    cls: str | None,
+    *,
+    cache: UISessionCache | None = None,
+    root_class: str | None = None,
+    section_name: str | None = None,
+    section_label: str | None = None,
+    popup_label: str | None = None,
+    focused_index: int | None = None,
+    ancestors: tuple[tuple[dict, str | None], ...] = (),
+) -> dict[str, Any] | None:
+    """Extract formatted texts, context, and control state from an already-focused node."""
+    addr = node['address']
+    node_name = node.get('name')
+    short_cls = _short_class_name(cls)
+    is_text_input = _is_text_input_control(graph, node, obj, cls, cache)
+    # In MapUIApp (GMNameSearchComponent / Bookmark popups), entering keyboard edit mode may move focus
+    # onto the inner InputFieldSkin or TextField child inside searchField/nameField; promote it back so
+    # control_name/class stay stable across editing transitions and _hasResults hints apply cleanly.
+    if root_class == 'MapUIApp' and node_name not in ('searchField', 'nameField'):
+        ti_anc = _find_ancestor(
+            ancestors,
+            classes=('InputField', 'SearchInputField', 'PixelLimitInputField', 'PixelLimitInputfield'),
+            names=('searchField', 'nameField'),
+        )
+        if ti_anc is not None:
+            ti_node, ti_cls = ti_anc
+            ti_obj = _safe_from_display(graph, ti_node)
+            if ti_obj is not None:
+                node = ti_node
+                obj = ti_obj
+                cls = ti_cls or cls
+                addr = node['address']
+                node_name = node.get('name')
+                short_cls = _short_class_name(cls)
+                is_text_input = True
+    input_value: str | None = None
+    is_editing = False
+    extra_toggled: bool | None = None
+    extra_expanded: bool | None = None
+
+    if is_text_input:
+        texts, description, input_value, is_editing = _extract_text_input_context(
+            graph, node, obj, cls, ancestors, cache, root_class=root_class,
+        )
+    elif short_cls == 'MissionCategoryItem':
+        # Avoid recursing into MissionCategoryItem's animated background/icon subtrees.
+        named_texts: list[tuple[str, str]] = []
+        try:
+            for ch in graph.menu.children(node)[:8]:
+                if ch.get('kind') == 'text' and ch.get('own_visible') is not False:
+                    val = graph.menu.text(ch)
+                    if isinstance(val, str) and val.strip():
+                        named_texts.append((ch.get('name') or '', val))
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            pass
+        # Prepend the active category header and empty notice from MissionManagementNew.
+        for anc_node, anc_cls in reversed(ancestors):
+            if _short_class_name(anc_cls) in ('MissionManagementNew', 'MissionPanel'):
+                try:
+                    for sib in graph.menu.children(anc_node)[:24]:
+                        if sib.get('kind') != 'text' or sib.get('own_visible') is False:
+                            continue
+                        sname = sib.get('name') or ''
+                        if sname in ('header', 'noMissions'):
+                            val = graph.menu.text(sib)
+                            if isinstance(val, str) and val.strip():
+                                named_texts.append((sname, val))
+                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                    raise
+                except Exception:
+                    pass
+                break
+        texts, description = _order_and_clean_texts(named_texts)
+    elif short_cls in _STEPPER_CLASSES:
+        step_texts = _read_numeric_stepper_texts(graph, node, obj, cache)
+        if step_texts:
+            texts, description = step_texts, None
+        else:
+            named_texts = _collect_named_texts(graph, node, max_nodes=48)
+            texts, description = _order_and_clean_texts(named_texts)
+    elif short_cls in _SLIDER_CLASSES:
+        slider_texts = _read_slider_texts(graph, node, obj, ancestors, cache)
+        if slider_texts:
+            texts, description = slider_texts, None
+        else:
+            named_texts = _collect_named_texts(graph, node, max_nodes=48)
+            texts, description = _order_and_clean_texts(named_texts)
+    elif short_cls in _TABULAR_CONTAINER_CLASSES:
+        texts, description = _collect_structured_texts(graph, node, max_nodes=160)
+    else:
+        named_texts = _collect_named_texts(graph, node, max_nodes=48)
+        texts, description = _order_and_clean_texts(named_texts)
+
+    if short_cls in ('ComboBox', 'ComboBoxItemRenderer') and not texts:
+        prompt_raw = (
+            _read_string_field_fast(graph, obj, '_defaultPrompt', cache)
+            or _read_string_field_fast(graph, obj, 'core.components:ComboBox::_defaultPrompt', cache)
+        )
+        prompt_txt = _clean_text_token(prompt_raw)
+        if prompt_txt:
+            texts = (prompt_txt,)
+
+    # Fix 1a-outfitting: Outfitting3App ShopItem / ButtonWithDescription / ShopGroupButton / ShopCategoryItem / ItemSlot / SortOnComboBox / Popups.
+    outfitting_slot_enabled: bool | None = None
+    outfitting_slot_id: int | None = None
+    outfitting_slots_state: dict[str, Any] | None = None
+    outfitting_slot_in_equip_mode = False
+    outfitting_slot_known_normal_mode = False
+    if short_cls == 'ShopItem' and texts:
+        if len(texts) >= 2 and re.fullmatch(r'\d+[A-Za-z]', texts[-1]):
+            texts = (texts[-1],) + texts[:-1]
+        mod_cls_txt = texts[0] if texts and _MODULE_CLASS_RE.match(texts[0]) else None
+        expected_shop_name = next(
+            (tok for tok in texts if not _MODULE_CLASS_RE.match(tok)),
+            None,
+        )
+        details = _peek_shop_item_details(
+            graph, ancestors, cache=cache, include_slot_info=True,
+            expected_item_name=expected_shop_name,
+        )
+        cost_txt = details.get('cost')
+        is_merc_item = _read_field_fast(graph, obj, '_isMercCoinsActive', 'boolean', cache)
+        if cost_txt and is_merc_item is True and _BARE_AMOUNT_RE.match(cost_txt.strip()):
+            cost_txt = _t('{} 머크 코인', '{} Merc Coins', cost_txt.strip())
+        if cost_txt and cost_txt not in texts:
+            texts = texts + (cost_txt,)
+        compat_tags = _format_outfitting_compatibility(
+            mod_cls_txt,
+            slot_size=details.get('slot_size'),
+            cost_text=(None if is_merc_item is True else details.get('cost')),
+            credits_text=details.get('credits'),
+            cost_desc=details.get('cost_desc'),
+        )
+        for tag in compat_tags:
+            if tag not in texts:
+                texts = texts + (tag,)
+        slot_unavail = details.get('slot_unavailable')
+        if slot_unavail:
+            already_incompat = any(
+                ('장착 불가' in t or 'Too large' in t or slot_unavail.lower() in t.lower())
+                for t in texts
+            )
+            if not already_incompat:
+                texts = texts + (slot_unavail,)
+        elif details.get('slot_availability'):
+            sa_txt = details['slot_availability']
+            if sa_txt not in texts:
+                texts = texts + (sa_txt,)
+        stored_here_tok = any(t.strip().lower() == 'stored here' for t in texts)
+        tr_time_val = details.get('transfer_time')
+        redundant_local_storage = stored_here_tok and _is_zero_transfer_time(tr_time_val)
+        if details.get('storage_system') and not redundant_local_storage:
+            loc_tag = _t('보관 위치 {}', 'Stored at {}', details['storage_system'])
+            if loc_tag not in texts:
+                texts = texts + (loc_tag,)
+        if tr_time_val and not redundant_local_storage:
+            tt_tag = _t('이송 {}', 'Transfer {}', tr_time_val)
+            if tt_tag not in texts:
+                texts = texts + (tt_tag,)
+        desc_chunks: list[str] = []
+        if details.get('stats'):
+            desc_chunks.append(_pick('스펙: ', 'Specs: ') + ', '.join(details['stats']))
+        if details.get('extra'):
+            desc_chunks.append(details['extra'])
+        elif details.get('item_desc'):
+            desc_chunks.append(details['item_desc'])
+        if description and description not in desc_chunks:
+            desc_chunks.append(description)
+        if desc_chunks:
+            description = '. '.join(desc_chunks)
+    elif short_cls == 'ButtonWithDescription' and len(texts) == 2:
+        sub_txt, title_txt = texts[0], texts[1]
+        if len(sub_txt) > 24 and not description:
+            texts = (title_txt,)
+            description = sub_txt
+        else:
+            texts = (title_txt, sub_txt)
+    elif short_cls in ('ShopGroupButton', 'ShopCategoryItem'):
+        texts = _read_outfitting_group_or_category_texts(graph, node, obj, short_cls, texts, cache)
+    elif root_class == 'Outfitting3App' and (short_cls == 'SortOnComboBox' or node_name == 'sortOnComboBox'):
+        sort_lbl = 'Sort'
+        combo_lbl = _pick('콤보상자', 'Combo box')
+        prefix_toks = tuple(p for p in (sort_lbl, combo_lbl) if p not in texts)
+        if prefix_toks:
+            texts = prefix_toks + texts
+    elif short_cls == 'ItemSlot':
+        if len(texts) >= 2 and texts[0] == 'Class' and texts[1].isdigit():
+            texts = (f'Class {texts[1]}',) + texts[2:]
+        if root_class == 'Outfitting3App':
+            slot_fields = _read_fields_fast(
+                graph, obj,
+                (
+                    ('_slotID', 'int32'),
+                    ('_slotSize', 'int32'),
+                    ('_slotEnabled', 'boolean'),
+                    ('_itemID', 'int32'),
+                    ('_itemCategoryID', 'int32'),
+                    ('_equipItemID', 'int32'),
+                    ('_equipItemCategoryID', 'int32'),
+                ),
+                cache,
+            )
+            slot_id_raw = slot_fields.get('_slotID')
+            if type(slot_id_raw) is int and slot_id_raw >= 0:
+                outfitting_slot_id = slot_id_raw
+            slot_name_raw = _clean_text_token(_read_string_field_fast(graph, obj, '_slotName', cache))
+            slot_size_raw = slot_fields.get('_slotSize')
+            slot_enabled_raw = slot_fields.get('_slotEnabled')
+            slot_disabled_raw = _clean_text_token(_read_string_field_fast(graph, obj, '_slotDisabledText', cache))
+            slot_item_id = slot_fields.get('_itemID')
+            slot_equip_item_id = slot_fields.get('_equipItemID')
+            slot_equip_cat_id = slot_fields.get('_equipItemCategoryID')
+            outfitting_slot_in_equip_mode = (
+                (type(slot_equip_item_id) is int and slot_equip_item_id >= 0)
+                or (type(slot_equip_cat_id) is int and slot_equip_cat_id >= 0)
+            )
+            outfitting_slot_known_normal_mode = (
+                type(slot_equip_item_id) is int and slot_equip_item_id < 0
+                and type(slot_equip_cat_id) is int and slot_equip_cat_id < 0
+            )
+
+            if outfitting_slot_in_equip_mode:
+                # In Equip-module ("Select slot") mode, Outfitting3App overwrites the focused
+                # ItemSlot tile's TextFields with a preview of the INCOMING module. Read the
+                # real slot state from _itemID and visible SlotsScreen.itemDetails instead.
+                slot_is_empty = type(slot_item_id) is int and slot_item_id < 0
+                outfitting_slots_state = _peek_slots_screen_state(
+                    graph, ancestors, cache, need_item_title=(not slot_is_empty),
+                )
+                cur_mod_title = (
+                    None if slot_is_empty else outfitting_slots_state.get('current_item_title')
+                )
+                eq_action = outfitting_slots_state.get('equip_action_text')
+                eq_disabled = outfitting_slots_state.get('equip_disabled_text')
+
+                slot_cls_tok = (
+                    f'Class {slot_size_raw}'
+                    if (type(slot_size_raw) is int and slot_size_raw > 0)
+                    else next((t for t in texts if re.fullmatch(r'Class\s+\d+', t, re.IGNORECASE)), None)
+                )
+                rebuilt: list[str] = []
+                if slot_name_raw and (not cur_mod_title or slot_name_raw.lower() not in cur_mod_title.lower()):
+                    rebuilt.append(slot_name_raw)
+                if slot_cls_tok:
+                    rebuilt.append(slot_cls_tok)
+                if slot_is_empty:
+                    rebuilt.append(_pick('비어 있음', 'Empty'))
+                    if slot_enabled_raw is False:
+                        rebuilt.append(slot_disabled_raw or eq_disabled or _pick('장착 불가', 'Incompatible'))
+                    else:
+                        rebuilt.append(_pick('장착 가능', 'Install here'))
+                    if slot_enabled_raw is not False and not description and eq_action:
+                        description = eq_action
+                else:
+                    if cur_mod_title:
+                        rebuilt.append(_t('현재 {}', 'Current {}', cur_mod_title))
+                    else:
+                        rebuilt.append(_pick('점유됨', 'Occupied'))
+                    if slot_enabled_raw is False:
+                        rebuilt.append(slot_disabled_raw or eq_disabled or _pick('장착 불가', 'Incompatible'))
+                    else:
+                        rebuilt.append(_pick('교체', 'Replace'))
+                    if not description:
+                        s_chunks: list[str] = []
+                        if cur_mod_title:
+                            slot_details = _peek_shop_item_details(
+                                graph, ancestors, cache=cache, include_slot_info=False,
+                                expected_item_name=None, only_panel='itemDetails',
+                            )
+                            if slot_details.get('stats'):
+                                s_chunks.append(_pick('스펙: ', 'Specs: ') + ', '.join(slot_details['stats']))
+                            if slot_details.get('extra'):
+                                s_chunks.append(slot_details['extra'])
+                            elif slot_details.get('item_desc'):
+                                s_chunks.append(slot_details['item_desc'])
+                        if slot_enabled_raw is not False and eq_action and eq_action not in s_chunks:
+                            s_chunks.append(eq_action)
+                        if s_chunks:
+                            description = '. '.join(s_chunks)
+                texts = tuple(rebuilt)
+            else:
+                slot_is_empty_normal = type(slot_item_id) is int and slot_item_id < 0
+                if slot_is_empty_normal and len(texts) >= 2:
+                    cleaned_empty = tuple(t for t in texts if t.strip().lower() != 'browse')
+                    if cleaned_empty:
+                        texts = cleaned_empty
+                if type(slot_size_raw) is int and slot_size_raw > 0:
+                    has_cls_tok = any(re.fullmatch(r'Class\s+\d+', t, re.IGNORECASE) for t in texts)
+                    if not has_cls_tok:
+                        texts = (f'Class {slot_size_raw}',) + texts
+                prepended_slot_name = False
+                if slot_name_raw:
+                    sn_low = slot_name_raw.lower()
+                    if not any(sn_low in t.lower() for t in texts):
+                        texts = (slot_name_raw,) + texts
+                        prepended_slot_name = True
+                if slot_is_empty_normal and not any(
+                    ('empty' in t.lower() or '비어' in t) for t in texts
+                ):
+                    texts = texts + (_pick('비어 있음', 'Empty'),)
+                if slot_enabled_raw is False:
+                    if slot_disabled_raw:
+                        if not any(slot_disabled_raw.lower() in t.lower() for t in texts):
+                            texts = texts + (slot_disabled_raw,)
+                    else:
+                        outfitting_slot_enabled = False
+                if not description and not slot_is_empty_normal:
+                    expected_slot_mod = next(
+                        (
+                            tok for tok in texts
+                            if not re.fullmatch(r'Class\s+\d+', tok, re.IGNORECASE)
+                            and not _MODULE_CLASS_RE.match(tok)
+                            and (not prepended_slot_name or tok != slot_name_raw)
+                            and tok != slot_disabled_raw
+                        ),
+                        None,
+                    )
+                    slot_details = _peek_shop_item_details(
+                        graph, ancestors, cache=cache, include_slot_info=False,
+                        expected_item_name=expected_slot_mod,
+                    )
+                    s_chunks = []
+                    if slot_details.get('stats'):
+                        s_chunks.append(_pick('스펙: ', 'Specs: ') + ', '.join(slot_details['stats']))
+                    if slot_details.get('extra'):
+                        s_chunks.append(slot_details['extra'])
+                    elif slot_details.get('item_desc'):
+                        s_chunks.append(slot_details['item_desc'])
+                    if s_chunks:
+                        description = '. '.join(s_chunks)
+
+    if root_class == 'Outfitting3App':
+        texts, description = _peek_outfitting_popup_context(
+            graph, node, short_cls, ancestors, texts, description, cache,
+        )
+        if popup_label is not None and node_name == 'sellButton' and any(
+            'required module' in t.lower() for t in texts
+        ):
+            outfitting_slot_enabled = False
+        if not texts:
+            og_texts = _peek_outfitting_group_label(graph, ancestors, cache)
+            if og_texts:
+                texts = og_texts
+        if section_name is None and popup_label is None:
+            o_sec_name, o_sec_label = _resolve_outfitting_section_context(
+                graph, ancestors, short_cls, node_name, cache,
+                slots_state=outfitting_slots_state,
+                force_equip_mode=outfitting_slot_in_equip_mode,
+                known_normal_mode=outfitting_slot_known_normal_mode,
+            )
+            if o_sec_name and o_sec_label:
+                section_name, section_label = o_sec_name, o_sec_label
+
+    # Fix 1a-map: MapUIApp (Galaxy Map / System Map / Orrery) icon buttons, search controls, drawers, sliders, and popups.
+    if root_class == 'MapUIApp':
+        if node_name == 'nextButton' and not texts:
+            texts = ('Next search result',)
+        elif node_name == 'searchField' and not texts:
+            texts = (_pick('검색창 비어 있음', 'Search field empty'),)
+        elif short_cls in ('LHSMenuButton', 'RHSMenuButton') and (not texts or all(t.isdigit() for t in texts)):
+            btn_toggled = _read_field_fast(graph, obj, '_toggled', 'boolean', cache)
+            m_texts, m_desc = _peek_map_button_details(
+                graph, ancestors, short_cls, btn_toggled, cache, btn_obj=obj,
+            )
+            if m_texts:
+                badge_nums = tuple(t for t in texts if t.isdigit() and t not in m_texts)
+                texts = m_texts + badge_nums
+                if not description and m_desc:
+                    description = m_desc
+        elif not texts and short_cls in ('VBox', 'Box', 'ScrollPane'):
+            rhs_texts, rhs_desc = _peek_map_rhs_summary(graph, ancestors)
+            if rhs_texts:
+                texts = rhs_texts
+                if not description and rhs_desc:
+                    description = rhs_desc
+        section_label, popup_label, texts, description = _peek_map_ui_context(
+            graph, node, obj, short_cls, ancestors, section_label, popup_label, texts, description, cache,
+        )
+
+    # Stage 2 root-scoped AS3-verified extractors.
+    if root_class == 'LiveryApp':
+        texts, description = _peek_livery_context(
+            graph, node, short_cls, ancestors, texts, description, cache,
+        )
+    elif root_class == 'CodexApp':
+        section_label, texts, description = _peek_codex_context(
+            graph, node, short_cls, ancestors, section_label, texts, description, cache,
+        )
+    elif root_class == 'StationContactApp':
+        section_label, texts, description = _peek_station_contact_context(
+            graph, node, short_cls, ancestors, section_label, texts, description, cache,
+        )
+    elif root_class == 'MissionBoardApp':
+        texts, description = _peek_mission_board_context(
+            graph, node, short_cls, ancestors, texts, description, cache,
+        )
+    elif root_class == 'TradeCargoMenu2App':
+        texts, description = _peek_trade_cargo_context(
+            graph, node, short_cls, ancestors, texts, description, cache,
+        )
+        if section_name is None and popup_label is None:
+            if node_name == 'paneContents':
+                section_name = 'market_commodity_info'
+                section_label = 'Commodity Details'
+            elif short_cls == 'MarketItem':
+                section_name = 'market_commodity_list'
+                section_label = 'Commodities'
+    elif root_class == 'ShipShop2App':
+        texts, description = _peek_ship_shop_context(
+            graph, node, short_cls, ancestors, texts, description, cache,
+        )
+    elif root_class == 'OptionScreen2App':
+        popup_label, texts, description = _peek_options_context(
+            graph, node, short_cls, ancestors, popup_label, texts, description, cache,
+        )
+    elif root_class == 'StationMenu2App':
+        if (
+            short_cls in _STATION_CONTACT_POPUP_CLASSES
+            or node_name == 'contactsPopup'
+            or _find_ancestor(
+                ancestors,
+                classes=_STATION_CONTACT_POPUP_CLASSES,
+                names=('contactsPopup',),
+            ) is not None
+        ):
+            section_label, texts, description = _peek_station_contact_context(
+                graph, node, short_cls, ancestors, section_label, texts, description, cache,
+            )
+        popup_label, texts, description = _peek_station_menu_context(
+            graph, node, ancestors, popup_label, texts, description, cache,
+        )
+    elif root_class == 'HelpPopupApp':
+        section_label, popup_label, texts, description = _peek_help_popup_context(
+            graph, node, ancestors, section_label, popup_label, texts, description, cache,
+        )
+    elif root_class == 'LandingPopupApp':
+        section_label, popup_label, texts, description = _peek_landing_popup_context(
+            graph, node, ancestors, section_label, popup_label, texts, description, cache,
+        )
+    elif root_class == 'CockpitInternalPanelApp':
+        popup_label, texts, description = _peek_internal_panel_context(
+            graph, node, short_cls, ancestors, popup_label, texts, description, cache,
+        )
+    elif root_class in _AVATAR_EDITOR_ROOTS:
+        (
+            section_name, section_label, popup_label, texts, description,
+            extra_toggled, extra_expanded,
+        ) = _peek_avatar_editor_context(
+            graph, node, obj, short_cls, ancestors,
+            section_name, section_label, popup_label, texts, description, cache,
+            is_text_input=is_text_input, input_value=input_value,
+        )
+    elif root_class in _COMMANDER_CREATION_ROOTS:
+        popup_label, texts, description = _peek_commander_creation_context(
+            graph, node, short_cls, ancestors, popup_label, texts, description, cache,
+        )
+    elif root_class == 'DeathInsuranceMenu2App':
+        section_label, popup_label, texts, description = _peek_death_insurance_context(
+            graph, node, short_cls, ancestors, section_label, popup_label, texts, description, cache,
+        )
+
+    # ComboBox / ComboBoxItemRenderer: surface _menuVisible as expanded/collapsed state.
+    if short_cls in ('ComboBox', 'ComboBoxItemRenderer'):
+        if extra_expanded is None:
+            mv = _read_field_fast(graph, obj, '_menuVisible', 'boolean', cache)
+            if mv is None:
+                mv = _read_field_fast(graph, obj, 'core.components:ComboBox::_menuVisible', 'boolean', cache)
+            if isinstance(mv, bool):
+                extra_expanded = mv
+        if not texts:
+            prompt_raw = (
+                _read_string_field_fast(graph, obj, '_defaultPrompt', cache)
+                or _read_string_field_fast(graph, obj, 'core.components:ComboBox::_defaultPrompt', cache)
+            )
+            prompt_txt = _clean_text_token(prompt_raw)
+            if prompt_txt:
+                texts = (prompt_txt,)
+
+    # Fix 1a-chat: ChatWindowApp DialogPanelShim icon buttons ('Back'/'Delete') + full message body.
+    if short_cls == 'DialogPanelButton' and not texts:
+        dp_texts, dp_desc = _peek_dialog_panel_shim(graph, ancestors)
+        if dp_texts:
+            texts = dp_texts
+        if not description and dp_desc:
+            description = dp_desc
+
+    # Fix 1a0: Starport Services bottom-right Ship Services icon buttons (DSStationButton)
+    # display their active label ('Outfitting', 'Livery', 'Advanced Maintenance', 'Remote Workshop')
+    # and status notice ('Unavailable', etc.) in StatusPanel.buttonNameLabel / notificationLabel.
+    if not texts and short_cls == 'DSStationButton':
+        svc_heading, svc_notice = _peek_ship_services_status(graph, ancestors, cache)
+        if svc_heading:
+            texts = (svc_heading, svc_notice) if svc_notice else (svc_heading,)
+
+    # Live game-string peeks BEFORE hardcoded CONTROL_FALLBACK_LABELS / ICON_CLASS_LABELS:
+    # 1) LocationPanelNew sibling labels (filtersLabel/galaxymapLabel/systemmapLabel/planetmapLabel).
+    if not texts and node_name in _LOCATION_BTN_TO_LABEL:
+        loc_lbl = _peek_location_panel_button_label(graph, ancestors, node_name, cache)
+        if loc_lbl:
+            texts = (loc_lbl,)
+
+    # 2) RolePanel3App VerticalTab sibling screenTitleLabel (wins over RP_* icon fallbacks).
+    if not texts and root_class == 'RolePanel3App' and short_cls == 'VerticalTab':
+        rp_title = _peek_role_panel_screen_title(graph, ancestors)
+        if rp_title:
+            texts = (rp_title,)
+
+    # 3) SubPanelContainer (ShipPanel / StatusPanel) active viewStack child titleField/title.
+    if not texts and root_class in (None, 'CockpitInternalPanelApp'):
+        sp_title = _peek_subpanel_active_title(graph, ancestors, cache)
+        if sp_title:
+            empty_notice = _peek_subpanel_empty_notice(graph, ancestors)
+            texts = (sp_title, empty_notice) if empty_notice else (sp_title,)
+
+    has_ctrl_fallback = _control_fallback_label(
+        node_name, root_class=root_class, section_name=section_name,
+    ) is not None
+
+    # Fix 1a1: AS3 string_node metadata (_icon / _groupName), e.g. Outfitting3App ItemSlotGroupButton.
+    if not texts and not has_ctrl_fallback:
+        slot_label = _label_from_slot_metadata(graph, obj, cache)
+        if slot_label:
+            texts = (slot_label,)
+
+    # Fix 1a: Single-pass BFS for exact and generic *Icon Flash asset classes.
+    generic_icon_label: str | None = None
+    if not texts and not has_ctrl_fallback:
+        exact_icon, generic_icon_label = _find_icon_labels(graph, node, cache)
+        if exact_icon:
+            empty_notice = _peek_subpanel_empty_notice(graph, ancestors)
+            texts = (exact_icon, empty_notice) if empty_notice else (exact_icon,)
+
+    # Fix 1c0: MissionBoardApp scrollable MissionDetailsPanel / PassengerMissionDetailsPanel briefing Box ->
+    # collect objective, location, time left, and reward from enclosing details panel BEFORE generic
+    # sibling-label fallback (Fix 1b) so a single sibling labelField never truncates the briefing.
+    # Also attach concise mission briefing as description on the initial 'Close' button
+    # of CockpitExternalPanelApp's MissionDetailsPanel so opening a mission reads its details.
+    if (not texts and not has_ctrl_fallback) or (
+        root_class == 'CockpitExternalPanelApp'
+        and not description
+        and texts
+        and texts[0].lower() == 'close'
+    ):
+        for anc_node, anc_cls in reversed(ancestors):
+            if _short_class_name(anc_cls) in _MISSION_DETAILS_CLASSES:
+                md_texts, md_desc = _collect_mission_details_texts(graph, anc_node, cache)
+                if not texts and md_texts:
+                    texts = md_texts
+                    if not description and md_desc:
+                        description = md_desc
+                elif texts and (md_texts or md_desc):
+                    briefing_parts = list(md_texts)
+                    if md_desc:
+                        briefing_parts.append(md_desc)
+                    description = ', '.join(briefing_parts)
+                break
+
+    # Fix 1b: IconButton / IconOnlyButton with dynamic sibling label (e.g. Elite4CockpitServicesPanelApp
+    # iconButtonLabel -> 'Go to hangar'/'Refuel', InfoPopup buttonsLabel -> 'Lock destination').
+    if not texts and not has_ctrl_fallback:
+        for anc_node, anc_cls in reversed(ancestors):
+            if anc_node.get('kind') == 'container':
+                try:
+                    sib_children = graph.menu.children(anc_node)
+                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                    raise
+                except Exception:
+                    sib_children = ()
+                for sib in sib_children[:24]:
+                    if sib['address'] == addr or sib.get('own_visible') is False:
+                        continue
+                    sib_name = (sib.get('name') or '').lower()
+                    if 'label' in sib_name and 'back' not in sib_name:
+                        sib_texts, sib_desc = _order_and_clean_texts(
+                            _collect_named_texts(graph, sib, max_nodes=32)
+                        )
+                        if sib_texts:
+                            texts = sib_texts
+                            if not description and sib_desc:
+                                description = sib_desc
+                            break
+                if texts:
+                    if popup_label is None:
+                        for _pnode, pcls in reversed(ancestors):
+                            pshort = _short_class_name(pcls)
+                            if pshort in POPUP_LABELS or 'Popup' in pshort or 'Dialog' in pshort:
+                                popup_label = POPUP_LABELS.get(pshort, POPUP_LABELS['InfoPopup'])
+                                break
+                    break
+            anc_short = _short_class_name(anc_cls)
+            if anc_short in POPUP_LABELS or 'Popup' in anc_short or 'Dialog' in anc_short:
+                anc_texts, anc_desc = _order_and_clean_texts(_collect_named_texts(graph, anc_node, max_nodes=96))
+                if anc_texts:
+                    texts = anc_texts
+                    if not description and anc_desc:
+                        description = anc_desc
+                    if popup_label is None:
+                        popup_label = POPUP_LABELS.get(anc_short, POPUP_LABELS['InfoPopup'])
+                    break
+
+    # Fix 1b2: Generic *Icon class name fallback from the single-pass BFS above (e.g. PlayPauseIcon -> 'Play Pause').
+    if not texts and generic_icon_label:
+        texts = (generic_icon_label,)
+
+    # Fix 1c: Summary / non-interactive container focus (e.g. SummaryPanel focused VBox) ->
+    # collect visible summary texts from the enclosing section panel using row-preserving DFS.
+    # Never replace an icon-only MapUIApp LHSMenuButton/RHSMenuButton with '항목 없음' while its tooltip fades in.
+    if (
+        not texts
+        and not has_ctrl_fallback
+        and section_label is not None
+        and short_cls not in ('LHSMenuButton', 'RHSMenuButton')
+    ):
+        for anc_node, anc_cls in reversed(ancestors):
+            sec_lbl, _ = _resolve_section_or_popup(anc_node.get('name'), anc_cls, root_class=root_class)
+            if sec_lbl is not None and _short_class_name(anc_cls) not in _MISSION_DETAILS_CLASSES:
+                sec_texts, sec_desc = _collect_structured_texts(graph, anc_node, max_nodes=120)
+                if sec_texts:
+                    texts = sec_texts[:12]
+                    if not description and sec_desc:
+                        description = sec_desc
+                else:
+                    texts = (_pick('항목 없음', 'No items'),)
+                break
+
+    # Fix 2: Sub-control inside a row (e.g. PowerListPriority inside PowerListRow) -> prepend row label.
+    if ancestors and node_name in ('priority', 'active', 'toggle', 'checkbox'):
+        for anc_node, anc_cls in reversed(ancestors[-3:]):
+            anc_short = _short_class_name(anc_cls)
+            if any(h in anc_short for h in _ROW_CLASS_HINTS):
+                row_texts, _ = _order_and_clean_texts(_collect_named_texts(graph, anc_node, max_nodes=32))
+                merged: list[str] = []
+                for rt in row_texts:
+                    if rt not in texts and rt not in merged:
+                        merged.append(rt)
+                if node_name == 'priority' and texts:
+                    merged.append(_t('우선순위 {}', 'Priority {}', texts[0]))
+                else:
+                    merged.extend(t for t in texts if t not in merged)
+                if merged:
+                    texts = tuple(merged)
+                break
+
+    if focused_index is None and ancestors:
+        focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
+
+    if is_text_input or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
+        state_specs: tuple[tuple[str, str], ...] = (
+            ('_enabled', 'boolean'),
+            ('_selectable', 'boolean'),
+            ('_toggleable', 'boolean'),
+            ('_toggled', 'boolean'),
+            ('_expanded', 'boolean'),
+        ) if (root_class == 'StationMenu2App' and 'Button' in short_cls) else (
+            ('_enabled', 'boolean'),
+            ('_toggleable', 'boolean'),
+            ('_toggled', 'boolean'),
+            ('_expanded', 'boolean'),
+        )
+        states = _read_fields_fast(graph, obj, state_specs, cache)
+        enabled = states.get('_enabled')
+        if outfitting_slot_enabled is False:
+            enabled = False
+        if root_class == 'StationMenu2App' and 'Button' in short_cls:
+            selectable = states.get('_selectable')
+            has_unavail_text = any(t.strip().rstrip('.!').lower() == 'unavailable' for t in texts)
+            if selectable is False or (selectable is None and has_unavail_text):
+                enabled = False
+            if enabled is False and has_unavail_text and len(texts) >= 2:
+                filtered = tuple(t for t in texts if t.strip().rstrip('.!').lower() != 'unavailable')
+                if filtered:
+                    texts = filtered
+        toggleable = states.get('_toggleable')
+        toggled_raw = states.get('_toggled')
+        toggled = toggled_raw if (toggleable is True or toggled_raw is True) else None
+        if extra_toggled is not None:
+            toggled = extra_toggled
+        expanded = states.get('_expanded')
+        if extra_expanded is not None:
+            expanded = extra_expanded
+        return {
+            'section_name': section_name,
+            'section_label': section_label,
+            'popup_label': popup_label,
+            'control_name': node_name,
+            'control_class': cls,
+            'texts': texts,
+            'description': description,
+            'focused_index': focused_index,
+            'enabled': enabled,
+            'toggled': toggled,
+            'expanded': expanded,
+            'is_text_input': is_text_input,
+            'input_value': input_value,
+            'is_editing': is_editing,
+            'slot_id': outfitting_slot_id,
+        }
+    return None

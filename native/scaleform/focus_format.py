@@ -1,0 +1,355 @@
+"""Focus text sanitization, semantic ordering, and bilingual speech formatting."""
+from __future__ import annotations
+
+import html
+import re
+from typing import Any
+
+from native.frontier_tokens import clean_frontier_text
+from native.scaleform._i18n import _ordinal_text, _pick, _t
+from native.scaleform.labels import (
+    POPUP_LABELS,
+    SECTION_LABELS,
+    _FRONTIER_CONN_STATUS,
+    _STEPPER_CLASSES,
+    _control_fallback_label,
+    _short_class_name,
+)
+from native.scaleform.models import UIFocusSnapshot
+
+
+def _resolve_section_or_popup_with_keys(
+    node_name: str | None,
+    cls_name: str | None,
+    *,
+    root_class: str | None = None,
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Resolve (section_key, section_label, popup_key, popup_label) dynamically."""
+    short_cls = _short_class_name(cls_name)
+    if root_class == 'ChatWindowApp':
+        if node_name == 'dialogPanel' or short_cls == 'DialogPanelShim':
+            return None, None, 'DialogPanelShim', POPUP_LABELS['DialogPanelShim']
+        if node_name == 'optionsPanel' or short_cls == 'OptionsPanel':
+            return 'optionsPanel', 'Comms Options', None, None
+    for key in (node_name, short_cls):
+        if key and key in POPUP_LABELS:
+            return None, None, key, POPUP_LABELS[key]
+    if root_class == 'StationMenu2App' and (node_name == 'statusPanel' or short_cls == 'StatusPanel'):
+        return None, None, None, None
+    for key in (node_name, short_cls):
+        if key and key in SECTION_LABELS:
+            return key, SECTION_LABELS[key], None, None
+    return None, None, None, None
+
+
+def _resolve_section_or_popup(
+    node_name: str | None,
+    cls_name: str | None,
+    *,
+    root_class: str | None = None,
+) -> tuple[str | None, str | None]:
+    _sk, sec_lbl, _pk, pop_lbl = _resolve_section_or_popup_with_keys(
+        node_name, cls_name, root_class=root_class,
+    )
+    return sec_lbl, pop_lbl
+
+
+def _looks_like_description_sentence(text: str) -> bool:
+    if len(text) >= 48:
+        return True
+    return len(text) >= 28 and ' ' in text and text.endswith(('.', '!', '?'))
+
+
+def _text_priority(field_name: str, text: str) -> int:
+    low = (field_name or '').lower()
+    if any(k in low for k in (
+        'desc', 'body', 'detail', 'tooltip', 'summary', 'blurb', 'copy',
+        'help', 'hint', 'caption', 'flavor', 'flavour', 'lore',
+    )):
+        return 3
+    # Keep button/row titles (labelField, e.g. inbox subject lines) ahead of date/distance
+    # unless they are full multi-clause sentences ending in punctuation or very long.
+    if low == 'labelfield' and len(text) < 80 and not text.endswith(('.', '!', '?')):
+        return 0
+    if _looks_like_description_sentence(text):
+        return 3
+    if low.startswith(('date', 'time')) or any(k in low for k in ('dist', 'secondary', 'sub', 'unit', 'timestamp')):
+        return 2
+    if any(k in low for k in ('title', 'header', 'name', 'label')):
+        return 0
+    if any(k in low for k in ('val', 'primary', 'key', 'status', 'info', 'priority')):
+        return 1
+    return 1
+
+
+_SCALEFORM_BREAK_HTML_RE = re.compile(
+    r'<(?:br\s*/?|/?(?:p|li|div)(?:\s+[^<>]*)?)>',
+    re.IGNORECASE,
+)
+_SCALEFORM_INLINE_HTML_RE = re.compile(
+    r'</?(?:font|b|i|u|a|img|span|textformat|tab|strong|em)(?:\s+[^<>]*)?/?>',
+    re.IGNORECASE,
+)
+def _sanitize_scaleform_text(raw: Any, *, drop_symbols: bool = True) -> str | None:
+    """Strip Scaleform HTML markup and unresolved Frontier localization expressions."""
+    if not isinstance(raw, str) or '\0' in raw:
+        return None
+    text = raw
+    if '<' in text:
+        text = _SCALEFORM_BREAK_HTML_RE.sub(' ', text)
+        text = _SCALEFORM_INLINE_HTML_RE.sub('', text)
+    if '&' in text:
+        text = html.unescape(text)
+    norm = clean_frontier_text(text.replace('\r\n', '\n').replace('\r', '\n'))
+    if not norm or norm.startswith('$'):
+        return None
+    if drop_symbols and norm in {'<', '>', '|', '•', '·'}:
+        return None
+    return norm
+
+
+def _clean_text_token(raw: Any) -> str | None:
+    return _sanitize_scaleform_text(raw, drop_symbols=True)
+
+
+def _order_and_clean_texts(named_texts: list[tuple[str, str]]) -> tuple[tuple[str, ...], str | None]:
+    """Order texts semantically (name/label before distance/value) and separate long descriptions."""
+    indexed: list[tuple[int, int, str, str]] = []
+    for idx, (fname, raw) in enumerate(named_texts):
+        norm = _sanitize_scaleform_text(raw, drop_symbols=True)
+        if not norm:
+            continue
+        indexed.append((_text_priority(fname, norm), idx, fname, norm))
+
+    indexed.sort(key=lambda item: (item[0], item[1]))
+    primary: list[str] = []
+    desc_parts: list[str] = []
+    seen: set[str] = set()
+    for prio, _idx, _fname, norm in indexed:
+        if norm in seen:
+            continue
+        seen.add(norm)
+        if prio == 3 and (primary or _looks_like_description_sentence(norm)):
+            desc_parts.append(norm)
+        else:
+            primary.append(norm)
+
+    description = ' '.join(desc_parts) if desc_parts else None
+    if not primary and description:
+        return (description,), None
+    return tuple(primary), description
+
+
+# Bilingual permanent-ship-loss guard token prepended to DeathInsuranceMenu2App focus texts.
+_REBUY_LOSS_WARNINGS = frozenset({
+    '경고: 기존 함선 영구 손실 위험',
+    'Warning: permanent loss of current ship',
+})
+
+
+def format_ui_focus(obs: UIFocusSnapshot, *,
+                    prev_obs: UIFocusSnapshot | None = None,
+                    full: bool = False,
+                    verbosity: str = 'normal') -> str:
+    """Format a verified UIFocusSnapshot into concise, natural NVDA speech."""
+    parts: list[str] = []
+    same_root = (
+        prev_obs is not None
+        and prev_obs.root_class == obs.root_class
+        and prev_obs.screen_label == obs.screen_label
+    )
+    same_section = same_root and prev_obs.section_name == obs.section_name
+    same_popup = same_root and prev_obs.popup_label == obs.popup_label
+
+    # Concise live-typing echo when staying inside the same focused text input control:
+    # speak the updated value (or 'Empty') plus any newly appearing validation warnings
+    # without repeating the screen header, prompt, or role on every keystroke.
+    is_ti = bool(getattr(obs, 'is_text_input', False))
+    same_text_input = (
+        not full
+        and is_ti
+        and prev_obs is not None
+        and bool(getattr(prev_obs, 'is_text_input', False))
+        and same_root
+        and same_section
+        and same_popup
+        and prev_obs.control_name == obs.control_name
+        and prev_obs.control_class == obs.control_class
+    )
+    if same_text_input:
+        empty_tok = _pick('비어 있음', 'Empty')
+        cur_val = obs.input_value if isinstance(obs.input_value, str) and obs.input_value.strip() else None
+        prev_val = prev_obs.input_value if isinstance(prev_obs.input_value, str) and prev_obs.input_value.strip() else None
+        cur_editing = bool(getattr(obs, 'is_editing', False))
+        prev_editing = bool(getattr(prev_obs, 'is_editing', False))
+        prev_texts = set(prev_obs.texts)
+        val_display = cur_val or empty_tok
+        if cur_editing and not prev_editing:
+            parts.append(_pick('편집 중', 'Editing'))
+            if cur_val != prev_val:
+                parts.append(val_display)
+        elif not cur_editing and prev_editing:
+            parts.append(_pick('편집 종료', 'Editing finished'))
+            parts.append(val_display)
+        elif cur_val != prev_val:
+            parts.append(val_display)
+        for tok in obs.texts:
+            if tok and tok not in prev_texts and tok != val_display and tok != empty_tok:
+                parts.append(tok)
+        if obs.description and obs.description != prev_obs.description:
+            parts.append(obs.description)
+        if not parts:
+            parts.append(val_display)
+        return ', '.join(part for part in parts if part)
+
+    if full or not same_root:
+        if obs.screen_label:
+            parts.append(obs.screen_label)
+        if obs.section_label:
+            parts.append(obs.section_label)
+        if obs.popup_label:
+            parts.append(obs.popup_label)
+    elif not same_popup:
+        if obs.popup_label:
+            parts.append(obs.popup_label)
+        elif obs.section_label:
+            parts.append(obs.section_label)
+    elif not same_section and obs.section_label:
+        parts.append(obs.section_label)
+
+    # Rebuy/Redeploy: the permanent-ship-loss warning and the shared charges description are
+    # spoken on screen entry; while arrowing between buttons of the same screen, read only the
+    # focused control (full repeat still re-reads everything).
+    rebuy_repeat = (
+        not full
+        and obs.root_class == 'DeathInsuranceMenu2App'
+        and same_root
+        and same_popup
+        and prev_obs is not None
+    )
+    shown_texts = obs.texts
+    if rebuy_repeat and obs.texts and prev_obs.texts and obs.texts[0] == prev_obs.texts[0] \
+            and obs.texts[0] in _REBUY_LOSS_WARNINGS:
+        shown_texts = obs.texts[1:]
+
+    if is_ti:
+        role_tok = _pick('텍스트 입력창', 'Text input')
+        edit_tok = _pick('편집 중', 'Editing') if bool(getattr(obs, 'is_editing', False)) else None
+        empty_tok = _pick('비어 있음', 'Empty')
+        cur_val = obs.input_value if isinstance(obs.input_value, str) and obs.input_value.strip() else None
+        val_display = cur_val or empty_tok
+        if obs.texts:
+            first_tok = obs.texts[0]
+            first_is_value = (
+                first_tok == val_display
+                or first_tok == empty_tok
+                or (cur_val is None and first_tok in ('검색창 비어 있음', 'Search field empty'))
+            )
+            if first_is_value:
+                parts.append(role_tok)
+                if edit_tok:
+                    parts.append(edit_tok)
+                parts.extend(obs.texts)
+            else:
+                parts.append(first_tok)
+                parts.append(role_tok)
+                if edit_tok:
+                    parts.append(edit_tok)
+                parts.extend(obs.texts[1:])
+        else:
+            parts.append(role_tok)
+            if edit_tok:
+                parts.append(edit_tok)
+            parts.append(val_display)
+    elif shown_texts:
+        parts.extend(shown_texts)
+    else:
+        fb_lbl = _control_fallback_label(
+            obs.control_name, root_class=obs.root_class, section_name=obs.section_name,
+        )
+        if fb_lbl:
+            parts.append(fb_lbl)
+
+    if obs.expanded is not None:
+        parts.append(_pick('펼쳐짐', 'expanded') if obs.expanded else _pick('접힘', 'collapsed'))
+    if obs.toggled is True:
+        parts.append(_pick('선택됨', 'selected'))
+    if obs.enabled is False:
+        parts.append(_pick('사용할 수 없음', 'unavailable'))
+    if type(obs.focused_index) is int and obs.focused_index >= 0:
+        parts.append(_ordinal_text(obs.focused_index + 1))
+
+    # TradeCargoMenu2App BuySellPopup stockStepper: while stepping quantity (0 -> 1 -> ... -> N),
+    # omit the unchanged commodity title on subsequent ticks so counting stays responsive.
+    if (
+        not full
+        and obs.root_class == 'TradeCargoMenu2App'
+        and obs.popup_label is not None
+        and same_root
+        and same_popup
+        and prev_obs is not None
+        and prev_obs.control_name == obs.control_name
+        and _short_class_name(obs.control_class) in _STEPPER_CLASSES
+        and obs.texts
+        and prev_obs.texts
+        and obs.texts[0] == prev_obs.texts[0]
+        and len(obs.texts) >= 2
+        and parts
+        and parts[0] == obs.texts[0]
+    ):
+        parts.pop(0)
+
+    if obs.description:
+        skip_same_dialog_body = (
+            not full
+            and (obs.screen_kind == 'dialog' or rebuy_repeat)
+            and same_root
+            and same_popup
+            and prev_obs is not None
+            and prev_obs.description == obs.description
+        )
+        skip_outfitting_stat_wall = (
+            not full
+            and verbosity != 'verbose'
+            and obs.root_class == 'Outfitting3App'
+            and _short_class_name(obs.control_class) in ('ShopItem', 'ItemSlot')
+        )
+        skip_same_station_popup_body = (
+            not full
+            and obs.root_class in ('Outfitting3App', 'TradeCargoMenu2App')
+            and obs.popup_label is not None
+            and same_root
+            and same_popup
+            and prev_obs is not None
+            and prev_obs.description == obs.description
+        )
+        is_market_concise = (
+            not full
+            and verbosity != 'verbose'
+            and obs.root_class == 'TradeCargoMenu2App'
+            and (
+                _short_class_name(obs.control_class) == 'MarketItem'
+                or obs.control_name == 'paneContents'
+            )
+        )
+        if is_market_concise:
+            if _short_class_name(obs.control_class) == 'MarketItem':
+                for clause in (c.strip() for c in re.split(r',\s+', obs.description)):
+                    if not clause or len(clause) > 64:
+                        continue
+                    cl = clause.lower()
+                    if any(k in cl for k in (
+                        'mission', 'illicit', 'prohibited', 'stolen', 'illegal',
+                        'profit', 'rare', '임무', '불법', '도난', '수익',
+                    )):
+                        if clause not in parts:
+                            parts.append(clause)
+        elif not skip_same_dialog_body and not skip_outfitting_stat_wall and not skip_same_station_popup_body:
+            desc = obs.description
+            if _FRONTIER_CONN_STATUS in desc:
+                parts.append(_FRONTIER_CONN_STATUS)
+                desc = desc.replace(_FRONTIER_CONN_STATUS, '').strip()
+            if desc:
+                parts.append(_t('설명: {}', 'Description: {}', desc))
+
+    return ', '.join(part for part in parts if part)

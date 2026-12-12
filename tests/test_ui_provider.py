@@ -1,0 +1,2614 @@
+"""Unit tests for the unified UIProvider."""
+from __future__ import annotations
+
+from pathlib import Path
+import threading
+import time
+import unittest
+
+from elite_access.i18n import use_language
+from elite_access.menu_acquisition import HostContextProof
+from elite_access.product_provider import ProductContext, ProviderStopProof
+from elite_access.ui import UIProvider
+from native.scaleform.models import UIFocusSnapshot
+
+
+CONTEXT = ProductContext('a' * 64, 'unified-ui-test', 1, 11, 123456, 'C:/synthetic/Game.exe')
+CLOSED = ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+
+class _FakeReader:
+    def __init__(self, items):
+        self.items = list(items)
+        self.idx = 0
+
+    def read_focus(self, context, *, gui_focus):
+        if not self.items:
+            return None
+        cur = self.items[min(self.idx, len(self.items) - 1)]
+        if self.idx < len(self.items) - 1:
+            self.idx += 1
+        return (None if cur is None else (cur, time.monotonic_ns()))
+
+    def close(self):
+        return CLOSED
+
+
+class UIProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(use_language('ko'))
+
+    def test_publishes_main_menu_then_cockpit_and_pauses_for_dashboard(self):
+        s0 = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='메인 메뉴',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='continue', control_class='HomeButton', texts=('Continue',),
+        )
+        s1 = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='메인 메뉴',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='options', control_class='HomeButton', texts=('Options',),
+        )
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _FakeReader([s0, s1]),
+        )
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(2.0))
+            m0 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m0], ['메인 메뉴, Continue'])
+            self.assertTrue(provider.message_is_current(m0[0]))
+            provider.message_started(m0[0])
+            provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+            provider.publication_ready.clear()
+            self.assertTrue(provider.publication_ready.wait(2.0))
+            m1 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m1], ['Options'])
+            provider.message_started(m1[0])
+
+            rep = provider.repeat_messages()
+            self.assertEqual([m.text for m in rep], ['메인 메뉴, Options'])
+            self.assertTrue(provider.message_is_current(rep[0]))
+
+            # Opening '/' dashboard invalidates active UI message immediately.
+            provider.set_gui_focus(None, paused_for_dashboard=True)
+            self.assertFalse(provider.message_is_current(rep[0]))
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_transient_none_does_not_repeat_item_or_header(self):
+        s0 = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitInternalPanelApp', screen_label='내부 패널',
+            section_name='HomePanel', section_label='홈', popup_label=None,
+            control_name='squadrons', control_class='ButtonWithNotification', texts=('Squadrons',),
+            gui_focus=1,
+        )
+        s1 = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitInternalPanelApp', screen_label='내부 패널',
+            section_name='HomePanel', section_label='홈', popup_label=None,
+            control_name='holome', control_class='ButtonWithNotification', texts=('Holo-Me',),
+            gui_focus=1,
+        )
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _FakeReader([s0, None, s0, s1]),
+        )
+        provider.IDLE_POLL_SECONDS = 0.02
+        provider.ABSENT_POLL_SECONDS = 0.02
+        provider.set_gui_focus(1)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(2.0))
+            m0 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m0], ['내부 패널, 홈, Squadrons'])
+            provider.message_started(m0[0])
+            provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+            provider.publication_ready.clear()
+            self.assertTrue(provider.publication_ready.wait(2.0))
+            m1 = provider.poll_messages(verified_only=True)
+            # Transient None did NOT repeat Squadrons or repeat '내부 패널, 홈'.
+            self.assertEqual([m.text for m in m1], ['Holo-Me'])
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_on_demand_hud_telemetry_request_works_even_while_paused_for_dashboard(self):
+        from native.scaleform.models import HudTelemetrySnapshot
+
+        hud_snap = HudTelemetrySnapshot(
+            speed_text='142',
+            throttle_desired=0.7,
+            heat_text='38%',
+            shield_text='100%',
+            hull_text='100%',
+            target_name='Coelho Station',
+            target_distance='4.15km',
+            validated=True,
+        )
+
+        class _HudReader(_FakeReader):
+            def read_hud(self, context):
+                return hud_snap, time.monotonic_ns()
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _HudReader([]),
+        )
+        provider.set_gui_focus(None, paused_for_dashboard=True)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            got = provider.request_hud_snapshot(timeout=1.5)
+            self.assertEqual(got, hud_snap)
+            self.assertEqual(provider.latest_hud_snapshot(), hud_snap)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_session_pruning_keeps_recent_sessions_bounded(self):
+        import os
+        import tempfile
+        from elite_access.runtime import _prune_old_sessions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for idx in range(15):
+                d = root / f'sess-{idx:02d}'
+                d.mkdir()
+                (d / 'observations.jsonl').write_text('x', encoding='utf-8')
+                t = 1_700_000_000 + idx * 10
+                os.utime(d, (t, t))
+            _prune_old_sessions(root, current_session_id='sess-14', keep_latest=5)
+            remaining = sorted(p.name for p in root.iterdir() if p.is_dir())
+            self.assertEqual(remaining, ['sess-10', 'sess-11', 'sess-12', 'sess-13', 'sess-14'])
+
+    def test_compass_streaming_continues_while_steering_keys_are_held(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.scaleform.models import CompassSnapshot
+
+        compass_snap = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.25, 0.968, 0.0), azimuth_deg=14.5, elevation_deg=0.0,
+            off_axis_deg=14.5, aligned=False, validated=True,
+        )
+        received = []
+        done = threading.Event()
+
+        class _CompassReader(_FakeReader):
+            def read_compass(self, context):
+                return compass_snap, time.monotonic_ns()
+
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+        # Hold steering key 'I' down -> can_observe() is False, is_foreground_active() is True
+        gate.event(ord('I'), True)
+        self.assertFalse(gate.can_observe())
+        self.assertTrue(gate.is_foreground_active())
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _CompassReader([]),
+        )
+        provider.COMPASS_POLL_SECONDS = 0.015
+        provider.bind_input_gate(gate)
+
+        def _on_compass(snap):
+            received.append(snap)
+            if len(received) >= 3:
+                done.set()
+
+        provider.set_compass_streaming(True, callback=_on_compass)
+
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            self.assertTrue(done.wait(1.5), 'compass must keep streaming while steering keys are held')
+            self.assertGreaterEqual(len(received), 3)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_mid_read_abort_restarts_immediately_and_settle_retries_catch_late_focus(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.scaleform.models import UIReadAborted
+
+        s_old = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='nav', section_label='내비게이션', popup_label=None,
+            control_name=None, control_class='LocationRow', texts=('Nav Beacon',), focused_index=0,
+        )
+        s_new = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='nav', section_label='내비게이션', popup_label=None,
+            control_name=None, control_class='LocationRow', texts=('Coelho Station',), focused_index=1,
+        )
+
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+
+        calls = {'count': 0, 'aborted': 0}
+        first_published = threading.Event()
+
+        class _RapidNavReader(_FakeReader):
+            def read_focus(self, context, *, gui_focus, should_abort=None):
+                calls['count'] += 1
+                n = calls['count']
+                if n == 1:
+                    return s_old, time.monotonic_ns()
+                if n == 2:
+                    # Simulate a new key arriving mid-read -> should_abort triggers UIReadAborted.
+                    gate.event(ord('S'), True)
+                    gate.event(ord('S'), False)
+                    if callable(should_abort) and should_abort():
+                        calls['aborted'] += 1
+                        raise UIReadAborted()
+                    return s_old, time.monotonic_ns()
+                if n in (3, 4, 5):
+                    # Simulate 3 frames of Scaleform scroll animation still showing old focus.
+                    return s_old, time.monotonic_ns()
+                # Frame 4 after keyup: focus settles on new item!
+                return s_new, time.monotonic_ns()
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _RapidNavReader([]),
+        )
+        provider.IDLE_POLL_SECONDS = 0.2
+        provider.SETTLE_POLL_SECONDS = 0.01
+        provider.bind_input_gate(gate)
+        provider.set_gui_focus(2)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            m0 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m0], ['외부 패널, 내비게이션, Nav Beacon, 1번째'])
+            provider.message_started(m0[0])
+            provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+            first_published.set()
+
+            # Trigger rapid key tap (triggers call #2 -> UIReadAborted -> calls #3..#6 settle -> Coelho Station)
+            provider.publication_ready.clear()
+            gate.event(ord('S'), True)
+            gate.event(ord('S'), False)
+            self.assertTrue(provider.publication_ready.wait(1.5), 'settled focus after abort must publish quickly')
+            m1 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m1], ['Coelho Station, 2번째'])
+            self.assertGreaterEqual(calls['aborted'], 1)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_transient_none_uses_settle_retries_instead_of_absent_stall(self):
+        from elite_access.input_observation import InputEpochGate
+
+        s0 = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='메인 메뉴',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='continue', control_class='HomeButton', texts=('Continue',),
+        )
+        s1 = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='메인 메뉴',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='options', control_class='HomeButton', texts=('Options',),
+        )
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+
+        class _TransientNoneReader(_FakeReader):
+            def __init__(self):
+                super().__init__([])
+                self.phase = 0
+
+            def read_focus(self, context, *, gui_focus, should_abort=None):
+                self.phase += 1
+                if self.phase == 1:
+                    return s0, time.monotonic_ns()
+                if self.phase in (2, 3):
+                    return None
+                return s1, time.monotonic_ns()
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _TransientNoneReader(),
+        )
+        provider.IDLE_POLL_SECONDS = 2.0
+        provider.ABSENT_POLL_SECONDS = 5.0
+        provider.SETTLE_POLL_SECONDS = 0.01
+        provider.bind_input_gate(gate)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            m0 = provider.poll_messages(verified_only=True)
+            provider.message_started(m0[0])
+            provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+            provider.publication_ready.clear()
+            t0 = time.monotonic()
+            gate.event(ord('S'), True)
+            gate.event(ord('S'), False)
+            # Must retry at SETTLE_POLL_SECONDS (0.01s), NOT ABSENT_POLL_SECONDS (5.0s).
+            self.assertTrue(provider.publication_ready.wait(1.0), 'transient None after keypress must not stall at ABSENT_POLL_SECONDS')
+            self.assertLess(time.monotonic() - t0, 1.0)
+            m1 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m1], ['Options'])
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_hud_cache_isolates_topics_and_hud_monitor_uses_single_attempt(self):
+        from native.scaleform.models import HudTelemetrySnapshot
+
+        speed_snap = HudTelemetrySnapshot(speed_text='120', validated=True)
+        all_snap = HudTelemetrySnapshot(
+            speed_text='125', target_name='Coelho Station', target_distance='2.0km', validated=True,
+        )
+        seen_calls = []
+
+        class _TopicHudReader(_FakeReader):
+            def read_hud(self, context, *, topic='all', max_attempts=3):
+                seen_calls.append((topic, max_attempts))
+                if topic == 'speed':
+                    return speed_snap, time.monotonic_ns()
+                if topic == 'distance':
+                    return None
+                return all_snap, time.monotonic_ns()
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _TopicHudReader([]),
+        )
+        provider.set_gui_focus(None, paused_for_dashboard=True)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            self.assertEqual(provider.request_hud_snapshot(topic='speed', timeout=1.5), speed_snap)
+            # Distance read returns None: must NOT return the cached 'speed' snapshot!
+            self.assertIsNone(provider.request_hud_snapshot(topic='distance', timeout=1.5))
+            self.assertEqual(provider.latest_hud_snapshot(topic='speed'), speed_snap)
+            self.assertIsNone(provider.latest_hud_snapshot(topic='distance'))
+            # 'all' snapshot is a valid superset fallback for narrower topics.
+            self.assertEqual(provider.request_hud_snapshot(topic='all', timeout=1.5), all_snap)
+            self.assertEqual(provider.latest_hud_snapshot(topic='distance'), all_snap)
+
+            # Background hud_monitor should call read_hud with max_attempts=1.
+            provider.set_gui_focus(None, paused_for_dashboard=False)
+            provider.set_hud_monitoring(True, callback=lambda _s: None, interval_s=0.5)
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                if ('distance', 1) in seen_calls:
+                    break
+                time.sleep(0.01)
+            self.assertIn(('distance', 1), seen_calls)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_failed_speech_restores_announced_sig_for_retry(self):
+        s0 = UIFocusSnapshot(
+            screen_kind='main_menu', root_class='MainMenuApp', screen_label='메인 메뉴',
+            section_name=None, section_label=None, popup_label=None,
+            control_name='continue', control_class='HomeButton', texts=('Continue',),
+        )
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _FakeReader([s0]),
+        )
+        provider.IDLE_POLL_SECONDS = 0.02
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            m0 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m0], ['메인 메뉴, Continue'])
+            provider.message_started(m0[0])
+            # Simulate transient NVDA failure -> _announced_sig must NOT stay stuck!
+            provider.message_finished(m0[0], {'outcome': 'failed', 'status_code': 1}, False)
+
+            provider.publication_ready.clear()
+            self.assertTrue(provider.publication_ready.wait(1.5), 'failed item must be re-emitted on next poll')
+            m1 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m1], ['메인 메뉴, Continue'])
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_held_key_repeats_do_not_wake_host_check_until_release(self):
+        from elite_access.input_observation import InputEpochGate
+
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+        host_calls = []
+
+        def host_check(ctx, _h):
+            host_calls.append(time.monotonic())
+            return HostContextProof(ctx, 'tok', True, True)
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=host_check,
+            _reader_factory=lambda _proj: _FakeReader([]),
+        )
+        provider.bind_input_gate(gate)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            gate.event(ord('I'), True)
+            time.sleep(0.05)
+            before = len(host_calls)
+            # Fire 30 OS auto-repeat KEY_DOWN events while 'I' stays held.
+            for _ in range(30):
+                gate.event(ord('I'), True)
+                time.sleep(0.002)
+            delta = len(host_calls) - before
+            # Should not wake _host() on every repeat (at most 1-2 periodic ticks).
+            self.assertLessEqual(delta, 3)
+        finally:
+            gate.event(ord('I'), False)
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_latest_hud_snapshot_returns_newer_all_over_older_narrow_topic(self):
+        from native.scaleform.models import HudTelemetrySnapshot
+
+        older_speed = HudTelemetrySnapshot(speed_text='100', validated=True)
+        newer_all = HudTelemetrySnapshot(speed_text='150', target_name='Coelho Station', validated=True)
+        newer_speed = HudTelemetrySnapshot(speed_text='180', validated=True)
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _FakeReader([]),
+        )
+        now = time.monotonic_ns()
+        with provider._lock:
+            provider._hud_cache['speed'] = (older_speed, now - 500_000_000)
+            provider._hud_cache['all'] = (newer_all, now - 100_000_000)
+        # Newer 'all' snapshot must win over older narrow 'speed' snapshot.
+        self.assertEqual(provider.latest_hud_snapshot(topic='speed'), newer_all)
+
+        # Conversely, a newer narrow 'speed' snapshot wins over an older 'all' snapshot.
+        with provider._lock:
+            provider._hud_cache['speed'] = (newer_speed, now - 50_000_000)
+        self.assertEqual(provider.latest_hud_snapshot(topic='speed'), newer_speed)
+
+    def test_compass_streaming_wakes_immediately_on_foreground_even_without_neutral(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.scaleform.models import CompassSnapshot
+
+        compass_snap = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.1, 0.995, 0.0), azimuth_deg=5.7, elevation_deg=0.0,
+            off_axis_deg=5.7, aligned=False, validated=True,
+        )
+        got = threading.Event()
+
+        class _CmpReader(_FakeReader):
+            def read_compass(self, context):
+                return compass_snap, time.monotonic_ns()
+
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(False)
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _CmpReader([]),
+        )
+        provider.bind_input_gate(gate)
+        provider.set_compass_streaming(True, callback=lambda _s: got.set())
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            time.sleep(0.03)
+            self.assertFalse(got.is_set())
+            # Foreground becomes active WITHOUT neutral armed (e.g. steering key already held) ->
+            # can_observe() is False, is_foreground_active() is True, compass must resume immediately!
+            t0 = time.monotonic()
+            gate.foreground(True, neutral=False)
+            self.assertFalse(gate.can_observe())
+            self.assertTrue(gate.is_foreground_active())
+            self.assertTrue(got.wait(0.5))
+            self.assertLess(time.monotonic() - t0, 0.12)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_ship_computer_monitoring_tracks_log_index_and_on_demand_request(self):
+        from native.scaleform.models import ShipComputerSnapshot
+
+        seen_indices: list[int | None] = []
+        delivered: list[ShipComputerSnapshot] = []
+        got = threading.Event()
+
+        class _SCReader(_FakeReader):
+            def __init__(self):
+                super().__init__([])
+                self.n = 0
+
+            def read_ship_computer(self, context, *, last_log_index=None, max_attempts=2):
+                seen_indices.append(last_log_index)
+                self.n += 1
+                idx = 10 + self.n
+                snap = ShipComputerSnapshot(
+                    log_last_index=idx,
+                    new_log_entries=(f'msg-{self.n}',),
+                    validated=True,
+                )
+                return snap, time.monotonic_ns()
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _SCReader(),
+        )
+        provider.IDLE_POLL_SECONDS = 0.02
+        provider.ABSENT_POLL_SECONDS = 0.02
+
+        def _on_sc(snap):
+            delivered.append(snap)
+            if len(delivered) >= 2:
+                got.set()
+
+        provider.set_ship_computer_monitoring(True, callback=_on_sc, interval_s=0.4)
+        # Override floor for fast deterministic test
+        with provider._lock:
+            provider._sc_monitor_interval_s = 0.02
+
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            self.assertTrue(got.wait(1.5))
+            self.assertIsNone(seen_indices[0])
+            self.assertEqual(seen_indices[1], 11)
+            snap_req = provider.request_ship_computer_snapshot(timeout=0.5)
+            self.assertIsNotNone(snap_req)
+            self.assertGreaterEqual(snap_req.log_last_index, 12)
+            # On-demand read also routed through FIFO callback so no alerts are dropped.
+            self.assertIn(snap_req, delivered)
+            provider.reset_ship_computer_state()
+            self.assertIsNone(provider._sc_last_log_index)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_set_gui_focus_accepts_panels_maps_orrery_and_codex(self):
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: None,
+        )
+        for focus in range(1, 12):
+            provider.set_gui_focus(focus)
+            self.assertEqual(provider._gui_focus, focus)
+        for cleared in (0, None, -1, 12, 99):
+            provider.set_gui_focus(cleared)
+            self.assertIsNone(provider._gui_focus)
+
+    def test_status_text_resolves_ko_and_en_dynamically(self):
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: None,
+        )
+        with use_language('ko'):
+            self.assertIn('통합 Scaleform UI 핸들러', provider.status()['text'])
+        with use_language('en'):
+            self.assertIn('Unified Scaleform UI handler', provider.status()['text'])
+
+    def test_orbital_monitoring_and_on_demand_request(self):
+        from native.scaleform.models import OrbitalHudSnapshot
+
+        delivered = []
+        calls = []
+
+        class _OrbitalReader:
+            def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                return None
+
+            def read_orbital(self, context, *, fast_attitude=False, max_attempts=2):
+                calls.append((fast_attitude, max_attempts))
+                snap = OrbitalHudSnapshot(
+                    active=True,
+                    pitch_deg=-10.5,
+                    roll_deg=176.7,
+                    heading_deg=40.0,
+                    altitude_text=None if fast_attitude else '165m',
+                    gravity_g=None if fast_attitude else 0.41,
+                    validated=True,
+                )
+                return snap, time.monotonic_ns()
+
+            def close(self):
+                return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _OrbitalReader(),
+        )
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            provider.set_orbital_monitoring(True, callback=delivered.append, interval_s=0.08)
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and len(delivered) < 2:
+                time.sleep(0.02)
+            self.assertGreaterEqual(len(delivered), 2)
+            # First periodic read is full (fast_attitude=False), subsequent fast reads use fast_attitude=True
+            self.assertEqual(calls[0][0], False)
+            self.assertTrue(any(fast for fast, _ in calls[1:]))
+
+            full_req = provider.request_orbital_snapshot(timeout=0.6)
+            self.assertIsNotNone(full_req)
+            self.assertEqual(full_req.altitude_text, '165m')
+            self.assertEqual(full_req.gravity_g, 0.41)
+            self.assertIs(provider.latest_orbital_snapshot(full_only=True), full_req)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_docking_monitoring_and_on_demand_request(self):
+        from native.docking_bridge import DockingPadSnapshot
+
+        delivered = []
+        calls = []
+
+        class _DockingReader:
+            def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                return None
+
+            def read_docking_pad(self, context, *, read_component_when_inactive=False):
+                calls.append(read_component_when_inactive)
+                snap = DockingPadSnapshot(
+                    mode=2,
+                    active=True,
+                    docked_native=False,
+                    phase=5,
+                    is_aligned=True,
+                    orient_error=0.05,
+                    aux_metric=0.0,
+                    pad_x=0.4,
+                    pad_y=3.2,
+                    pad_z=-0.8,
+                    pad_w=0.0,
+                    ctrl_addr=0x200000,
+                    comp_addr=0x300000,
+                )
+                return snap, time.monotonic_ns()
+
+            def close(self):
+                return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _DockingReader(),
+        )
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            provider.set_docking_monitoring(True, callback=delivered.append, interval_s=0.08)
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and len(delivered) < 2:
+                time.sleep(0.02)
+            self.assertGreaterEqual(len(delivered), 2)
+            req = provider.request_docking_snapshot(timeout=0.6)
+            self.assertIsNotNone(req)
+            self.assertTrue(req.active)
+            self.assertTrue(req.is_aligned)
+            self.assertIs(provider.latest_docking_snapshot(), req)
+            self.assertIn(True, calls)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_combat_and_survival_monitoring_and_on_demand_requests(self):
+        from native.scaleform.models import (
+            CombatHudSnapshot,
+            SurvivalHudSnapshot,
+            ToastNotification,
+            WeaponSlotSnapshot,
+        )
+
+        delivered = []
+
+        class _CSReader:
+            def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                return None
+
+            def read_combat_hud(self, context):
+                snap = CombatHudSnapshot(
+                    hardpoints=(
+                        WeaponSlotSnapshot(
+                            name='Pulse Laser',
+                            side='lhs',
+                            is_utility=False,
+                            status_code=6,
+                            status_name='STATUS_OUTOFRANGE',
+                            status_text='OUT OF RANGE',
+                            blocked_by_ui_mode=False,
+                            analysis_mode=False,
+                            tracking=False,
+                        ),
+                    ),
+                    analysis_mode=False,
+                    validated=True,
+                )
+                return snap, time.monotonic_ns()
+
+            def read_survival_hud(self, context):
+                snap = SurvivalHudSnapshot(
+                    interdiction_active=True,
+                    interdiction_escape_progress=0.72,
+                    interdiction_tether_progress=0.35,
+                    notifications=(ToastNotification(label='Bounty', description='10,000 Cr', colour=0, colour_name='ORANGE', show_legal_icon=False),),
+                    validated=True,
+                )
+                return snap, time.monotonic_ns()
+
+            def close(self):
+                return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _CSReader(),
+        )
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            provider.set_combat_survival_monitoring(True, callback=lambda c, s: delivered.append((c, s)), interval_s=0.25)
+            c_req = provider.request_combat_snapshot(timeout=0.6)
+            s_req = provider.request_survival_snapshot(timeout=0.6)
+            self.assertIsNotNone(c_req)
+            self.assertIsNotNone(s_req)
+            self.assertEqual(len(c_req.weapons), 1)
+            self.assertTrue(s_req.interdiction_active)
+            self.assertIs(provider.latest_combat_snapshot(), c_req)
+            self.assertIs(provider.latest_survival_snapshot(), s_req)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_fullscreen_gui_focus_none_menu_pauses_cockpit_monitors_and_stays_fast(self):
+        """Regression: DeathInsuranceMenu2App reports Status.json GuiFocus=0 (gui_focus=None).
+        Cockpit monitors (like collision/radar/hud) MUST pause while a full-screen UI menu
+        is active so they cannot stall menu focus navigation or hijack active_ui_mode."""
+        from elite_access.input_observation import InputEpochGate
+
+        s_redeploy = UIFocusSnapshot(
+            screen_kind='insurance_menu', root_class='DeathInsuranceMenu2App', screen_label='보험 재배포 화면',
+            section_name='loadout', section_label=None, popup_label=None,
+            control_name='redeploy', control_class='Button', texts=('REDEPLOY',), focused_index=0,
+        )
+        s_free = UIFocusSnapshot(
+            screen_kind='insurance_menu', root_class='DeathInsuranceMenu2App', screen_label='보험 재배포 화면',
+            section_name='loadout', section_label=None, popup_label=None,
+            control_name='free_sidewinder', control_class='Button', texts=('FREE SIDEWINDER',), focused_index=1,
+        )
+
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+
+        counters = {'collision': 0, 'radar': 0, 'hud': 0, 'focus': 0}
+        step = {'idx': 0}
+
+        class _RedeployReader(_FakeReader):
+            def read_focus(self, context, *, gui_focus, should_abort=None):
+                counters['focus'] += 1
+                snap = s_redeploy if step['idx'] == 0 else s_free
+                return snap, time.monotonic_ns()
+
+            def read_collision_spatial(self, context):
+                counters['collision'] += 1
+                time.sleep(0.5)  # Simulate slow vtable re-scan if mistakenly called!
+                return None
+
+            def read_radar(self, context):
+                counters['radar'] += 1
+                return None
+
+            def read_hud(self, context, *, topic='all', max_attempts=3):
+                counters['hud'] += 1
+                return None
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _RedeployReader([]),
+        )
+        provider.IDLE_POLL_SECONDS = 1.5
+        provider.SETTLE_POLL_SECONDS = 0.01
+        provider.bind_input_gate(gate)
+        # GuiFocus=0 -> gui_focus=None, with cockpit monitors still enabled!
+        provider.set_gui_focus(None)
+        provider.set_collision_monitoring(True, callback=lambda _s: None, interval_s=0.05)
+        provider.set_radar_monitoring(True, callback=lambda _s: None, interval_s=0.05)
+        provider.set_hud_monitoring(True, callback=lambda _s: None, interval_s=0.05)
+
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            m0 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m0], ['보험 재배포 화면, REDEPLOY, 1번째'])
+            provider.message_started(m0[0])
+            provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+
+            col_after_open = counters['collision']
+            radar_after_open = counters['radar']
+            hud_after_open = counters['hud']
+
+            # Move focus with a keypress -> must NOT wait 1.5s IDLE_POLL or trigger slow collision/radar/hud scans!
+            provider.publication_ready.clear()
+            step['idx'] = 1
+            t0 = time.monotonic()
+            gate.event(ord('S'), True)
+            gate.event(ord('S'), False)
+            self.assertTrue(provider.publication_ready.wait(0.8), 'redeploy menu navigation must stay fast (<0.8s)')
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.5)
+            m1 = provider.poll_messages(verified_only=True)
+            self.assertEqual([m.text for m in m1], ['FREE SIDEWINDER, 2번째'])
+            self.assertEqual(counters['collision'], col_after_open)
+            self.assertEqual(counters['radar'], radar_after_open)
+            self.assertEqual(counters['hud'], hud_after_open)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_docked_panel_close_and_starport_services_exit_avoid_stale_and_duplicate_readouts_ko_en(self):
+        from elite_access.i18n import use_language
+
+        for lang, station_lbl, internal_lbl, expected_station_prefix in (
+            ('ko', '정거장 메뉴', '내부 패널', '정거장 메뉴, Starport services'),
+            ('en', 'Station Menu', 'Internal panel', 'Station Menu, Starport services'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                internal_snap = UIFocusSnapshot(
+                    screen_kind='cockpit_panel', root_class='CockpitInternalPanelApp', screen_label=internal_lbl,
+                    section_name='HomePanel', section_label='홈' if lang == 'ko' else 'Home', popup_label=None,
+                    control_name='squadrons', control_class='ButtonWithNotification', texts=('Squadrons',),
+                    gui_focus=1,
+                )
+                station_snap = UIFocusSnapshot(
+                    screen_kind='station_menu', root_class='Elite4CockpitServicesPanelApp', screen_label=station_lbl,
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name='starportServices', control_class='Button',
+                    texts=('Starport services',), focused_index=0, gui_focus=None,
+                )
+                services_snap = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='StationServicesApp',
+                    screen_label='정거장 서비스' if lang == 'ko' else 'Station Services',
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name='missionBoard', control_class='Button',
+                    texts=('Mission Board',), focused_index=0, gui_focus=5,
+                )
+
+                # --- Scenario A: Closing Internal Panel (1 -> 0) mid-read drops stale panel ---
+                in_flight_entered = threading.Event()
+                release_in_flight = threading.Event()
+                calls_a = {'n': 0}
+
+                class _RaceCloseReader:
+                    def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                        calls_a['n'] += 1
+                        if calls_a['n'] == 1:
+                            return internal_snap, time.monotonic_ns()
+                        if gui_focus == 1:
+                            in_flight_entered.set()
+                            release_in_flight.wait(1.0)
+                            # Even if reader finishes without checking should_abort, _publish must drop it.
+                            return internal_snap, time.monotonic_ns()
+                        return station_snap, time.monotonic_ns()
+
+                    def close(self):
+                        return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+                provider_a = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _RaceCloseReader(),
+                )
+                provider_a.IDLE_POLL_SECONDS = 0.02
+                provider_a.SETTLE_POLL_SECONDS = 0.01
+                provider_a.set_gui_focus(1)
+                stop_a = threading.Event()
+                provider_a.start(CONTEXT, owned_handle=object(), stop=stop_a)
+                try:
+                    self.assertTrue(provider_a.publication_ready.wait(1.5))
+                    m_open = provider_a.poll_messages(verified_only=True)
+                    self.assertEqual(len(m_open), 1)
+                    self.assertIn('Squadrons', m_open[0].text)
+                    provider_a.message_started(m_open[0])
+                    provider_a.message_finished(m_open[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    provider_a.publication_ready.clear()
+
+                    # Wait until a second gui_focus=1 read is in flight, then close panel (GuiFocus -> 0).
+                    self.assertTrue(in_flight_entered.wait(1.5))
+                    provider_a.set_gui_focus(0)
+                    release_in_flight.set()
+
+                    self.assertTrue(provider_a.publication_ready.wait(1.5))
+                    m_after = provider_a.poll_messages(verified_only=True)
+                    self.assertEqual(len(m_after), 1)
+                    self.assertNotIn('Squadrons', m_after[0].text)
+                    self.assertTrue(m_after[0].text.startswith(expected_station_prefix), m_after[0].text)
+                finally:
+                    release_in_flight.set()
+                    stop_a.set()
+                    self.assertTrue(provider_a.stop().complete)
+
+                # --- Scenario B: Backspace exit from Starport Services (5 -> 0) never duplicates Station Menu ---
+                stage = {'screen': 'services'}
+                post_zero_polled = threading.Event()
+
+                class _BackspaceExitReader:
+                    def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                        if stage['screen'] == 'services':
+                            return services_snap, time.monotonic_ns()
+                        if gui_focus is None:
+                            post_zero_polled.set()
+                        return station_snap, time.monotonic_ns()
+
+                    def close(self):
+                        return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+                provider_b = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _BackspaceExitReader(),
+                )
+                provider_b.IDLE_POLL_SECONDS = 0.02
+                provider_b.SETTLE_POLL_SECONDS = 0.01
+                provider_b.set_gui_focus(5)
+                stop_b = threading.Event()
+                provider_b.start(CONTEXT, owned_handle=object(), stop=stop_b)
+                try:
+                    self.assertTrue(provider_b.publication_ready.wait(1.5))
+                    m_svc = provider_b.poll_messages(verified_only=True)
+                    self.assertEqual(len(m_svc), 1)
+                    self.assertIn('Mission Board', m_svc[0].text)
+                    provider_b.message_started(m_svc[0])
+                    provider_b.message_finished(m_svc[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    provider_b.publication_ready.clear()
+
+                    # Scaleform closes Starport Services -> Station Menu appears BEFORE Status.json updates GuiFocus=0.
+                    stage['screen'] = 'station'
+                    self.assertTrue(provider_b.publication_ready.wait(1.5))
+                    m_st1 = provider_b.poll_messages(verified_only=True)
+                    self.assertEqual(len(m_st1), 1)
+                    self.assertTrue(m_st1[0].text.startswith(expected_station_prefix), m_st1[0].text)
+                    provider_b.message_started(m_st1[0])
+                    provider_b.message_finished(m_st1[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    provider_b.publication_ready.clear()
+
+                    # Delayed Status.json catches up with GuiFocus=0 -> must NOT duplicate Station Menu!
+                    provider_b.set_gui_focus(0)
+                    self.assertTrue(post_zero_polled.wait(1.5))
+                    time.sleep(0.06)
+                    self.assertEqual(provider_b.poll_messages(verified_only=True), [])
+                finally:
+                    stop_b.set()
+                    self.assertTrue(provider_b.stop().complete)
+
+    def test_defers_transient_cockpit_empty_section_fallback_until_settled(self):
+        from elite_access.input_observation import InputEpochGate
+
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+
+        initial_item = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='MissionManagementNew', section_label='Transactions', popup_label=None,
+            control_name='missionRow', control_class='ListItem', texts=('No outstanding missions',),
+            focused_index=0, gui_focus=2,
+        )
+        transient_empty = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='MissionManagementNew', section_label='Transactions', popup_label=None,
+            control_name=None, control_class='CockpitExternalPanelApp', texts=('항목 없음',),
+            gui_focus=2,
+        )
+        real_nav_item = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='LocationPanelNew', section_label='내비게이션', popup_label=None,
+            control_name='navRow0', control_class='ListItem', texts=('Orna', '959Ls'),
+            focused_index=0, gui_focus=2,
+        )
+        state = {'phase': 0, 'empty_polls': 0}
+
+        class _TabSwitchReader:
+            def read_focus(self, context, *, gui_focus, should_abort=None):
+                if state['phase'] == 0:
+                    return (initial_item, time.monotonic_ns())
+                if state['empty_polls'] < 2:
+                    state['empty_polls'] += 1
+                    return (transient_empty, time.monotonic_ns())
+                return (real_nav_item, time.monotonic_ns())
+
+            def close(self):
+                return CLOSED
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _TabSwitchReader(),
+        )
+        provider.IDLE_POLL_SECONDS = 0.05
+        provider.SETTLE_POLL_SECONDS = 0.005
+        provider.bind_input_gate(gate)
+        provider.set_gui_focus(2)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            m0 = provider.poll_messages(verified_only=True)
+            self.assertEqual(len(m0), 1)
+            provider.message_started(m0[0])
+            provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+            provider.publication_ready.clear()
+
+            # Simulate Q tab switch: first 2 polls return transient empty_section_fallback, 3rd returns real nav item.
+            state['phase'] = 1
+            gate.event(ord('Q'), True)
+            gate.event(ord('Q'), False)
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            m1 = provider.poll_messages(verified_only=True)
+            self.assertEqual(len(m1), 1)
+            self.assertIn('Orna', m1[0].text)
+            self.assertNotIn('항목 없음', m1[0].text)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_genuinely_empty_cockpit_tab_is_announced_after_bounded_deferral(self):
+        from elite_access.input_observation import InputEpochGate
+
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+        initial_item = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='LocationPanelNew', section_label='내비게이션', popup_label=None,
+            control_name='navRow0', control_class='ListItem', texts=('Orna', '959Ls'),
+            focused_index=0, gui_focus=2,
+        )
+        empty_tab = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='MissionManagementNew', section_label='Transactions', popup_label=None,
+            control_name=None, control_class='CockpitExternalPanelApp', texts=('항목 없음',),
+            gui_focus=2,
+        )
+        state = {'phase': 0, 'empty_reads': 0}
+
+        class _EmptyTabReader:
+            def read_focus(self, context, *, gui_focus, should_abort=None):
+                if state['phase'] == 0:
+                    return (initial_item, time.monotonic_ns())
+                state['empty_reads'] += 1
+                return (empty_tab, time.monotonic_ns())
+
+            def close(self):
+                return CLOSED
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _EmptyTabReader(),
+        )
+        provider.IDLE_POLL_SECONDS = 0.05
+        provider.SETTLE_POLL_SECONDS = 0.005
+        provider.bind_input_gate(gate)
+        provider.set_gui_focus(2)
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            m0 = provider.poll_messages(verified_only=True)
+            provider.message_started(m0[0])
+            provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+            provider.publication_ready.clear()
+
+            state['phase'] = 1
+            started = time.monotonic()
+            gate.event(ord('E'), True)
+            gate.event(ord('E'), False)
+            self.assertTrue(provider.publication_ready.wait(1.5))
+            elapsed = time.monotonic() - started
+            m1 = provider.poll_messages(verified_only=True)
+            self.assertEqual(len(m1), 1)
+            self.assertIn('항목 없음', m1[0].text)
+            # Bounded deferral: at most EMPTY_SECTION_MAX_DEFERS extra reads before announcing.
+            self.assertLessEqual(state['empty_reads'], provider.EMPTY_SECTION_MAX_DEFERS + 1)
+            self.assertLess(elapsed, 0.6)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_orbital_request_fast_fallback_does_not_clobber_last_full_orbital_snapshot(self):
+        from native.scaleform.models import OrbitalHudSnapshot
+
+        full_snap = OrbitalHudSnapshot(
+            active=True, pitch_deg=-35.0, roll_deg=0.5, heading_deg=180.0,
+            altitude_text='42.0km', gravity_g=0.41, validated=True,
+        )
+        fast_fallback_snap = OrbitalHudSnapshot(
+            active=True, pitch_deg=-33.0, roll_deg=1.0, heading_deg=181.0,
+            validated=True,
+        )
+        seq = [full_snap, fast_fallback_snap]
+
+        class _OrbitalFallbackReader:
+            def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                return None
+
+            def read_orbital(self, context, *, fast_attitude=False, max_attempts=2):
+                snap = seq.pop(0) if seq else fast_fallback_snap
+                return snap, time.monotonic_ns()
+
+            def close(self):
+                return CLOSED
+
+        provider = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _OrbitalFallbackReader(),
+        )
+        stop = threading.Event()
+        provider.start(CONTEXT, owned_handle=object(), stop=stop)
+        try:
+            got_full = provider.request_orbital_snapshot(timeout=1.5)
+            self.assertEqual(got_full, full_snap)
+            self.assertEqual(provider.latest_orbital_snapshot(full_only=True), full_snap)
+
+            # Second request returns a fast-attitude fallback snapshot (no altitude_text/gravity_g):
+            # request_orbital_snapshot returns the fresh fast snapshot, while full_only cache keeps full_snap!
+            got_fast = provider.request_orbital_snapshot(timeout=1.5)
+            self.assertEqual(got_fast, fast_fallback_snap)
+            self.assertEqual(provider.latest_orbital_snapshot(full_only=False), fast_fallback_snap)
+            self.assertEqual(provider.latest_orbital_snapshot(full_only=True), full_snap)
+        finally:
+            stop.set()
+            self.assertTrue(provider.stop().complete)
+
+    def test_main_menu_submenu_transition_suppresses_transient_clear_save_and_srv_controls(self):
+        # Regression for Issue #31: entering Options -> Controls (and backing out) emits a 1-frame
+        # transient HMenuGlowButton at focused_index=0 ('Clear save' / 'SRV controls') during HMenu
+        # teardown before settling on the destination submenu's item 0. Must never announce the
+        # transient while keeping normal index-changing Left/Right arrowing instant.
+        for lang, screen_lbl in (('ko', '메인 메뉴'), ('en', 'Main menu')):
+            with self.subTest(lang=lang), use_language(lang):
+                controls = UIFocusSnapshot(
+                    screen_kind='main_menu', root_class='MainMenuApp', screen_label=screen_lbl,
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='components::HMenuGlowButton',
+                    texts=('Controls',),
+                    description='Change your control profile or create your own custom key bindings.',
+                    focused_index=0, enabled=True,
+                )
+                clear_save = UIFocusSnapshot(
+                    screen_kind='main_menu', root_class='MainMenuApp', screen_label=screen_lbl,
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='components::HMenuGlowButton',
+                    texts=('Clear save',),
+                    description='CMDR SHELDON IM will be deleted. All progress will be lost.',
+                    focused_index=0, enabled=True,
+                )
+                general_loading = UIFocusSnapshot(
+                    screen_kind='main_menu', root_class='MainMenuApp', screen_label=screen_lbl,
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='components::HMenuGlowButton',
+                    texts=('Preset: Loading... General controls', 'General controls'),
+                    focused_index=0, enabled=True,
+                )
+                general_ready = UIFocusSnapshot(
+                    screen_kind='main_menu', root_class='MainMenuApp', screen_label=screen_lbl,
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='components::HMenuGlowButton',
+                    texts=('Preset: EliteAccessKeyboard General controls', 'General controls'),
+                    focused_index=0, enabled=True,
+                )
+                srv_transient = UIFocusSnapshot(
+                    screen_kind='main_menu', root_class='MainMenuApp', screen_label=screen_lbl,
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='components::HMenuGlowButton',
+                    texts=('Preset: EliteAccessKeyboard SRV controls', 'SRV controls'),
+                    focused_index=0, enabled=True,
+                )
+                graphics = UIFocusSnapshot(
+                    screen_kind='main_menu', root_class='MainMenuApp', screen_label=screen_lbl,
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='components::HMenuGlowButton',
+                    texts=('Graphics',),
+                    description='Adjust a variety of display, quality and camera settings.',
+                    focused_index=1, enabled=True,
+                )
+
+                # Sequence: Controls -> 1-frame Clear save -> settled General controls (loading)
+                # -> immediate General controls (ready, overlapping label) -> 1-frame SRV controls
+                # -> settled Controls -> instant Right-arrow Graphics (focused_index 0 -> 1).
+                stage = {'seq': [controls], 'idx': 0}
+
+                class _TransitionReader:
+                    def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                        seq = stage['seq']
+                        cur = seq[min(stage['idx'], len(seq) - 1)]
+                        if stage['idx'] < len(seq) - 1:
+                            stage['idx'] += 1
+                        return cur, time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                provider = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _TransitionReader(),
+                )
+                provider.IDLE_POLL_SECONDS = 0.02
+                provider.SETTLE_POLL_SECONDS = 0.005
+                provider.SUBMENU_TRANSITION_CONFIRM_S = 0.05
+                provider.SUBMENU_TRANSITION_POLL_SECONDS = 0.01
+                stop = threading.Event()
+                provider.start(CONTEXT, owned_handle=object(), stop=stop)
+                try:
+                    # 1. Initial Controls announcement.
+                    self.assertTrue(provider.publication_ready.wait(1.5))
+                    m0 = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(m0), 1)
+                    self.assertIn('Controls', m0[0].text)
+                    provider.message_started(m0[0])
+                    provider.message_finished(m0[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    provider.publication_ready.clear()
+
+                    # 2. Enter Controls: 1-frame 'Clear save' transient followed by settled 'General controls'.
+                    stage['seq'] = [clear_save, general_loading]
+                    stage['idx'] = 0
+                    self.assertTrue(provider.publication_ready.wait(1.5))
+                    m1 = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(m1), 1)
+                    self.assertIn('General controls', m1[0].text)
+                    self.assertNotIn('Clear save', m1[0].text)
+                    provider.message_started(m1[0])
+                    provider.message_finished(m1[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    provider.publication_ready.clear()
+
+                    # 3. Preset finishes loading (overlapping 'General controls' text) -> publishes without false block.
+                    stage['seq'] = [general_ready]
+                    stage['idx'] = 0
+                    self.assertTrue(provider.publication_ready.wait(1.5))
+                    m2 = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(m2), 1)
+                    self.assertIn('EliteAccessKeyboard', m2[0].text)
+                    provider.message_started(m2[0])
+                    provider.message_finished(m2[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    provider.publication_ready.clear()
+
+                    # 4. Back out to Options: 1-frame 'SRV controls' transient followed by settled 'Controls'.
+                    stage['seq'] = [srv_transient, controls]
+                    stage['idx'] = 0
+                    self.assertTrue(provider.publication_ready.wait(1.5))
+                    m3 = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(m3), 1)
+                    self.assertIn('Controls', m3[0].text)
+                    self.assertNotIn('SRV controls', m3[0].text)
+                    provider.message_started(m3[0])
+                    provider.message_finished(m3[0], {'outcome': 'completed', 'status_code': 0}, True)
+                    provider.publication_ready.clear()
+
+                    # 5. Normal Right arrow (focused_index 0 -> 1): immediate publication (no confirm delay).
+                    provider.SUBMENU_TRANSITION_CONFIRM_S = 5.0
+                    stage['seq'] = [graphics]
+                    stage['idx'] = 0
+                    self.assertTrue(provider.publication_ready.wait(1.0))
+                    m4 = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(m4), 1)
+                    self.assertIn('Graphics', m4[0].text)
+
+                    # Confirm no 'Clear save' or 'SRV controls' record was ever emitted.
+                    all_texts = [rec.get('text', '') for rec in provider.drain_records()]
+                    self.assertFalse(any('Clear save' in t for t in all_texts), all_texts)
+                    self.assertFalse(any('SRV controls' in t for t in all_texts), all_texts)
+                finally:
+                    stop.set()
+                    self.assertTrue(provider.stop().complete)
+
+    def test_read_combat_hud_retries_anchor_change_and_falls_back_to_ring_only(self):
+        from unittest.mock import patch
+        from elite_access.ui import collector_loader, reader as ui_reader
+
+        class _FakeAnchorError(Exception):
+            pass
+
+        calls = []
+        sentinel = object()
+
+        class _FakeHandler:
+            PacketAnchorChanged = _FakeAnchorError
+
+            @staticmethod
+            def read_combat_hud(session, *, game, cache, include_target_sights=True):
+                calls.append(include_target_sights)
+                if include_target_sights:
+                    raise _FakeAnchorError('volatile_target_sights')
+                return sentinel
+
+        reader = ui_reader._DefaultScaleformReader(Path('C:/synthetic'))
+        with patch.object(collector_loader, '_scaleform_handler', return_value=_FakeHandler), \
+             patch.object(reader, '_ensure_session', return_value=(object(), object())):
+            res = reader.read_combat_hud(CONTEXT, max_attempts=2)
+
+        self.assertIsNotNone(res)
+        self.assertIs(res[0], sentinel)
+        self.assertEqual(calls, [True, True, False])
+
+    def test_combat_hud_retries_real_packet_anchor_changed_with_real_scaleform_package(self):
+        from unittest.mock import patch
+        from elite_access.ui import collector_loader, reader as ui_reader
+        from native.menu_watch_probe import PacketAnchorChanged
+        import native.scaleform as real_scaleform
+
+        self.assertIs(real_scaleform.PacketAnchorChanged, PacketAnchorChanged)
+        calls = []
+        sentinel = object()
+
+        def _fake_read(session, *, game, cache, include_target_sights=True):
+            calls.append(include_target_sights)
+            if include_target_sights:
+                raise PacketAnchorChanged('target_sights_churn')
+            return sentinel
+
+        reader = ui_reader._DefaultScaleformReader(Path('C:/synthetic'))
+        with patch.object(collector_loader, '_scaleform_handler', return_value=real_scaleform), \
+             patch.object(real_scaleform, 'read_combat_hud', side_effect=_fake_read), \
+             patch.object(reader, '_ensure_session', return_value=(object(), object())):
+            res = reader.read_combat_hud(CONTEXT, max_attempts=2)
+
+        self.assertIsNotNone(res)
+        self.assertIs(res[0], sentinel)
+        self.assertEqual(calls, [True, True, False])
+
+
+class CollectorResolutionTests(unittest.TestCase):
+    def test_prefers_standard_native_build_over_legacy_and_preserves_pinned_fast_v7(self):
+        import hashlib
+        import tempfile
+        from unittest.mock import patch
+        from elite_access.ui import collector_loader as ui_provider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            std = root / ui_provider.STANDARD_COLLECTOR_RELATIVE
+            std.parent.mkdir(parents=True, exist_ok=True)
+            payload = b'standard-collector-binary'
+            std.write_bytes(payload)
+            # Legacy v4 with mismatched pin must not override standard build.
+            legacy = root / ui_provider.COLLECTOR_RELATIVE
+            legacy.parent.mkdir(parents=True, exist_ok=True)
+            legacy.write_bytes(b'old-legacy')
+
+            resolved, sha = ui_provider._resolve_collector_binary(root)
+            self.assertEqual(resolved, std.resolve())
+            self.assertEqual(sha, hashlib.sha256(payload).hexdigest())
+
+            # Unpinned fast-v7 with wrong SHA falls through to standard native/build.
+            v7 = root / ui_provider.FAST_COLLECTOR_RELATIVE
+            v7.parent.mkdir(parents=True, exist_ok=True)
+            v7_bytes = b'fast-v7-collector'
+            v7.write_bytes(v7_bytes)
+            resolved_std, _ = ui_provider._resolve_collector_binary(root)
+            self.assertEqual(resolved_std, std.resolve())
+
+            # Pinned fast-v7 with matching SHA is preserved when present.
+            v7_sha = hashlib.sha256(v7_bytes).hexdigest()
+            with patch.object(ui_provider, 'FAST_COLLECTOR_SHA256', v7_sha):
+                resolved_v7, sha_v7 = ui_provider._resolve_collector_binary(root)
+            self.assertEqual(resolved_v7, v7.resolve())
+            self.assertEqual(sha_v7, v7_sha)
+
+    def test_legacy_pinned_fast_and_v4_fallbacks_and_missing_error(self):
+        import hashlib
+        import json
+        import tempfile
+        from unittest.mock import patch
+        from elite_access.ui import collector_loader as ui_provider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Missing all collectors -> clear FileNotFoundError mentioning build.ps1.
+            with self.assertRaises(FileNotFoundError) as ctx:
+                ui_provider._resolve_collector_binary(root)
+            self.assertIn('build.ps1', str(ctx.exception))
+
+            # Legacy v4 enforces config/current-menu-observation-pins.json SHA-256.
+            v4 = root / ui_provider.COLLECTOR_RELATIVE
+            v4.parent.mkdir(parents=True, exist_ok=True)
+            v4_bytes = b'legacy-v4-collector'
+            v4.write_bytes(v4_bytes)
+            v4_sha = hashlib.sha256(v4_bytes).hexdigest()
+            cfg = root / 'config' / 'current-menu-observation-pins.json'
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(json.dumps({'collector_sha256': '0' * 64}), encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'ui_provider_collector_sha256_mismatch'):
+                ui_provider._resolve_collector_binary(root)
+
+            cfg.write_text(json.dumps({'collector_sha256': v4_sha}), encoding='utf-8')
+            resolved_v4, sha_v4 = ui_provider._resolve_collector_binary(root)
+            self.assertEqual(resolved_v4, v4.resolve())
+            self.assertEqual(sha_v4, v4_sha)
+
+            # Pinned fast-v7 takes priority over legacy v4 only when SHA matches.
+            v7 = root / ui_provider.FAST_COLLECTOR_RELATIVE
+            v7.parent.mkdir(parents=True, exist_ok=True)
+            v7_bytes = b'fast-v7-collector'
+            v7.write_bytes(v7_bytes)
+            v7_sha = hashlib.sha256(v7_bytes).hexdigest()
+            with patch.object(ui_provider, 'FAST_COLLECTOR_SHA256', v7_sha):
+                resolved_v7, sha_v7 = ui_provider._resolve_collector_binary(root)
+            self.assertEqual(resolved_v7, v7.resolve())
+            self.assertEqual(sha_v7, v7_sha)
+
+    def test_set_verbosity_controls_outfitting_stat_wall_on_publish_ko_and_en(self):
+        snap = UIFocusSnapshot(
+            screen_kind='station_service',
+            root_class='Outfitting3App',
+            screen_label='장비 장착',
+            section_name=None,
+            section_label=None,
+            popup_label=None,
+            control_name=None,
+            control_class='itemRenderers::ShopItem',
+            texts=('2C', 'Frame Shift Drive (SCO)', '64,090 Cr'),
+            description='Mass: 2.50 t, Optimised mass: 90.0 t.',
+            focused_index=0,
+            enabled=True,
+        )
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                p_norm = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([snap]),
+                )
+                stop_n = threading.Event()
+                p_norm.start(CONTEXT, owned_handle=object(), stop=stop_n)
+                try:
+                    self.assertTrue(p_norm.publication_ready.wait(2.0))
+                    m_norm = p_norm.poll_messages(verified_only=True)
+                    self.assertEqual(len(m_norm), 1)
+                    self.assertIn('Frame Shift Drive (SCO)', m_norm[0].text)
+                    self.assertNotIn('Mass: 2.50 t', m_norm[0].text)
+                finally:
+                    stop_n.set()
+                    self.assertTrue(p_norm.stop().complete)
+
+                p_verb = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([snap]),
+                )
+                p_verb.set_verbosity('verbose')
+                stop_v = threading.Event()
+                p_verb.start(CONTEXT, owned_handle=object(), stop=stop_v)
+                try:
+                    self.assertTrue(p_verb.publication_ready.wait(2.0))
+                    m_verb = p_verb.poll_messages(verified_only=True)
+                    self.assertEqual(len(m_verb), 1)
+                    self.assertIn('Mass: 2.50 t', m_verb[0].text)
+                finally:
+                    stop_v.set()
+                    self.assertTrue(p_verb.stop().complete)
+
+    def test_outfitting_group_scroll_settle_and_header_dedup_across_subscreens_ko_and_en(self):
+        from native.ui_root import OutfittingRootView, ScaleformRootGate, UIRootSnapshot
+
+        # 1. ItemSlotGroupButton 1-frame stale tooltip race triggers settle only when index changed with identical text.
+        g0 = UIFocusSnapshot(
+            screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+            section_name='outfitting_slot_groups', section_label='슬롯 그룹', popup_label=None,
+            control_name=None, control_class='itemRenderers::ItemSlotGroupButton',
+            texts=('Hardpoints',), focused_index=0, enabled=True,
+        )
+        g1_stale = UIFocusSnapshot(
+            screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+            section_name='outfitting_slot_groups', section_label='슬롯 그룹', popup_label=None,
+            control_name=None, control_class='itemRenderers::ItemSlotGroupButton',
+            texts=('Hardpoints',), focused_index=1, enabled=True,
+        )
+        g1_settled = UIFocusSnapshot(
+            screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+            section_name='outfitting_slot_groups', section_label='슬롯 그룹', popup_label=None,
+            control_name=None, control_class='itemRenderers::ItemSlotGroupButton',
+            texts=('Utility Mounts',), focused_index=1, enabled=True,
+        )
+        self.assertTrue(UIProvider._needs_outfitting_group_settle(g0, g1_stale))
+        self.assertFalse(UIProvider._needs_outfitting_group_settle(g0, g1_settled))
+        self.assertFalse(UIProvider._needs_outfitting_group_settle(g0, g0))
+
+        # 2. Intra-Outfitting subscreen return after transient focus absence suppresses repeated ship header,
+        # while re-announcing once header values (e.g. stored count / balance) actually change.
+        for lang, hdr_tok in (('ko', '잔고 88,781 크레딧'), ('en', 'Balance 88,781 CR')):
+            with self.subTest(lang=lang), use_language(lang):
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov._context = CONTEXT
+                prov._gui_focus = 5
+                now_ns = time.monotonic_ns()
+                prov._last_ui_root_snapshot = UIRootSnapshot(
+                    status=None, active_contexts=('outfitting',), game_state={}, gate=ScaleformRootGate(),
+                    outfitting=OutfittingRootView(
+                        ship_name='Cobra Mk III', credits_balance=88781, insurance_cost=28220,
+                        stored_modules_count=3, max_stored_modules=600, ship_is_hot=False,
+                        invalid_slot_reason='', groups=(), items_by_category={},
+                    ),
+                )
+                prov._last_ui_root_ns = now_ns
+
+                s_entry = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_slot_groups', section_label='슬롯 그룹', popup_label=None,
+                    control_name=None, control_class='itemRenderers::ItemSlotGroupButton',
+                    texts=('Hardpoints',), focused_index=0, enabled=True,
+                )
+                self.assertTrue(prov._publish(s_entry, now_ns, None))
+                m1 = prov._pending
+                self.assertIsNotNone(m1)
+                self.assertIn(hdr_tok, m1.text)
+
+                # Simulate transient subscreen animation gap clearing _prev_announced.
+                prov._clear_live_locked(keep_history=False)
+                s_shop = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_shop_items', section_label='모듈 목록', popup_label=None,
+                    control_name=None, control_class='itemRenderers::ShopItem',
+                    texts=('2E', 'Cargo Rack (CAP: 4)'), focused_index=0, enabled=True,
+                )
+                self.assertTrue(prov._publish(s_shop, time.monotonic_ns(), None))
+                m2 = prov._pending
+                self.assertIsNotNone(m2)
+                self.assertIn('모듈 목록', m2.text)
+                self.assertNotIn(hdr_tok, m2.text)
+                self.assertNotIn('장비 장착', m2.text)
+
+                # After installing a module (stored count 3 -> 2), updated header announces cleanly on return.
+                prov._clear_live_locked(keep_history=False)
+                prov._last_ui_root_snapshot = UIRootSnapshot(
+                    status=None, active_contexts=('outfitting',), game_state={}, gate=ScaleformRootGate(),
+                    outfitting=OutfittingRootView(
+                        ship_name='Cobra Mk III', credits_balance=88781, insurance_cost=28383,
+                        stored_modules_count=2, max_stored_modules=600, ship_is_hot=False,
+                        invalid_slot_reason='', groups=(), items_by_category={},
+                    ),
+                )
+                now2 = time.monotonic_ns()
+                prov._last_ui_root_ns = now2
+                s_back = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_actions', section_label='보관 및 구매', popup_label=None,
+                    control_name='storedModulesButton', control_class='core.components::Button',
+                    texts=('Stored modules',), enabled=True,
+                )
+                self.assertTrue(prov._publish(s_back, now2, None))
+                m3 = prov._pending
+                self.assertIsNotNone(m3)
+                self.assertIn('2/600', m3.text)
+
+    def test_ui_root_targeted_refresh_skips_idle_cockpit_and_guards_partial_cache(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.ui_root import (
+            ExternalPanelRootView,
+            MissionBoardRootView,
+            OutfittingRootView,
+            ScaleformRootGate,
+            StationMenuRootView,
+            UIRootSnapshot,
+        )
+
+        # 1. Verify _needs_intra_screen_ui_root_refresh gating across UI screens.
+        st_nav = UIFocusSnapshot(
+            screen_kind='station_service', root_class='StationMenu2App', screen_label='정거장 서비스',
+            section_name=None, section_label=None, popup_label=None,
+            control_name=None, control_class='NavigationStationButton', texts=('Mission Board',), enabled=True,
+        )
+        ext_nav = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='navigation', section_label='항법', popup_label=None,
+            control_name=None, control_class='LocationRow', texts=('Mawson Dock',), enabled=True,
+        )
+        ext_tx = UIFocusSnapshot(
+            screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='외부 패널',
+            section_name='transactions', section_label='거래', popup_label=None,
+            control_name=None, control_class='MissionListButton', texts=('Courier Job',), enabled=True,
+        )
+        outf_slot = UIFocusSnapshot(
+            screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+            section_name='outfitting_slots:Optional Internal', section_label='Optional Internal 슬롯',
+            popup_label=None, control_name=None, control_class='itemRenderers::ItemSlot',
+            texts=('Class 2', 'Cargo Rack (CAP: 4)', '2E'), focused_index=4, enabled=True, slot_id=4300,
+        )
+        outf_disabled = UIFocusSnapshot(
+            screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+            section_name='outfitting_equip_slots:Optional Internal:Cargo Rack',
+            section_label='슬롯 선택', popup_label=None,
+            control_name=None, control_class='itemRenderers::ItemSlot',
+            texts=('Class 1', '점유됨', '장착 불가'), focused_index=6, enabled=True, slot_id=4500,
+        )
+        outf_popup = UIFocusSnapshot(
+            screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+            section_name=None, section_label=None, popup_label='장착 모듈',
+            control_name='storeButton', control_class='core.components::Button',
+            texts=('Store module',), enabled=True,
+        )
+        outf_shop = UIFocusSnapshot(
+            screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+            section_name='outfitting_shop_items', section_label='모듈 목록', popup_label=None,
+            control_name=None, control_class='itemRenderers::ShopItem',
+            texts=('2E', 'Cargo Rack (CAP: 4)', '3,250 Cr'), focused_index=1, enabled=True,
+        )
+        outf_root = UIRootSnapshot(
+            status=None, active_contexts=('outfitting',), game_state={}, gate=ScaleformRootGate(),
+            outfitting=OutfittingRootView(
+                ship_name='Cobra Mk III', credits_balance=295907, insurance_cost=28500,
+                stored_modules_count=1, max_stored_modules=600, ship_is_hot=False,
+                invalid_slot_reason='', groups=(), items_by_category={},
+            ),
+        )
+
+        # StationMenu and CockpitExternal Navigation tab never need intra-screen UIRoot refresh.
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+            'StationMenu2App', st_nav, st_nav, outf_root, elapsed_since_poll=5.0,
+        ))
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+            'CockpitExternalPanelApp', ext_nav, None, outf_root, elapsed_since_poll=5.0,
+        ))
+        # CockpitExternal Transactions tab refreshes on focus change.
+        self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+            'CockpitExternalPanelApp', ext_tx, ext_nav, outf_root, elapsed_since_poll=0.30,
+        ))
+        # Normal enabled ItemSlot skips intra-screen UIRoot refresh, while popup exit, stale
+        # disabled occupied ItemSlot, and ShopItem focus changes still refresh cleanly.
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+            'Outfitting3App', outf_slot, None, outf_root, elapsed_since_poll=5.0,
+        ))
+        self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+            'Outfitting3App', outf_slot, outf_popup, outf_root, elapsed_since_poll=0.05,
+        ))
+        self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+            'Outfitting3App', outf_disabled, outf_slot, outf_root, elapsed_since_poll=2.1,
+        ))
+        self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+            'Outfitting3App', outf_shop, outf_slot, outf_root, elapsed_since_poll=0.25,
+        ))
+        # Unmounted or unpopulated Outfitting UIRoot retries on a 0.45s cooldown (never tight-looping).
+        empty_outf_root = UIRootSnapshot(
+            status=None, active_contexts=('outfitting',), game_state={}, gate=ScaleformRootGate(),
+            outfitting=OutfittingRootView(
+                ship_name='', credits_balance=0, insurance_cost=0,
+                stored_modules_count=0, max_stored_modules=0, ship_is_hot=False,
+                invalid_slot_reason='', groups=(), items_by_category={},
+            ),
+        )
+        no_outf_root = UIRootSnapshot(
+            status=None, active_contexts=(), game_state={}, gate=ScaleformRootGate(), outfitting=None,
+        )
+        for pending_root in (no_outf_root, empty_outf_root):
+            self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+                'Outfitting3App', outf_slot, outf_slot, pending_root, elapsed_since_poll=0.10,
+            ))
+            self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+                'Outfitting3App', outf_slot, outf_slot, pending_root, elapsed_since_poll=0.50,
+            ))
+
+        # 2. Live worker verification: StationMenu2App runs ONE lightweight entry read (no MissionBoard,
+        # no audio_player, no extra_contexts), never re-polls on arrowing, and full_only=True stays None
+        # until on-demand request_ui_root_snapshot() runs with include_outfitting_items=False.
+        root_calls: list[dict] = []
+        cur_focus = {'snap': st_nav}
+        st_snap = UIRootSnapshot(
+            status=None, active_contexts=('StationMenu',), game_state={}, gate=ScaleformRootGate(),
+            station_menu=StationMenuRootView(station_name='Mawson Dock'),
+            mission_board=MissionBoardRootView(
+                commander_name='CMDR', credits_text='295,907 CR', missions_progress='0/20',
+                cargo_capacity='26/26', jump_range_text='15.11/16.02Ly', status='DigestRecieved',
+                depot_available=0, complete_available=0, categories=(),
+            ),
+            external_panel=ExternalPanelRootView(active_mission_count=0),
+        )
+
+        class _TargetedUIRootReader:
+            def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                return cur_focus['snap'], time.monotonic_ns()
+
+            def read_ui_root_snapshot(self, context, **kwargs):
+                root_calls.append(dict(kwargs))
+                return st_snap, time.monotonic_ns()
+
+            def close(self):
+                return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='ok')
+
+        stop = threading.Event()
+        owned = object()
+        gate = InputEpochGate(CONTEXT, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+        prov = UIProvider(
+            Path('C:/synthetic'),
+            host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+            _reader_factory=lambda _proj: _TargetedUIRootReader(),
+        )
+        prov.bind_input_gate(gate)
+        prov.set_gui_focus(5)
+        prov.start(CONTEXT, owned_handle=owned, stop=stop)
+        try:
+            deadline = time.monotonic() + 1.5
+            msgs = []
+            while time.monotonic() < deadline and not msgs:
+                msgs = prov.poll_messages(verified_only=True)
+                if not msgs:
+                    time.sleep(0.01)
+            self.assertEqual(len(msgs), 1)
+            prov.message_started(msgs[0])
+            prov.message_finished(msgs[0], {'outcome': 'completed'}, True)
+
+            # Entry call for StationMenu2App must skip MissionBoard, audio_player, and extra_contexts.
+            self.assertEqual(len(root_calls), 1)
+            self.assertFalse(root_calls[0].get('include_mission_board', True))
+            self.assertFalse(root_calls[0].get('include_audio_player', True))
+            self.assertFalse(root_calls[0].get('include_extra_contexts', True))
+            # Partial focus cache must NOT satisfy full_only=True Dashboard requests.
+            self.assertIsNotNone(prov.latest_ui_root_snapshot(max_age_s=5.0))
+            self.assertIsNone(prov.latest_ui_root_snapshot(max_age_s=5.0, full_only=True))
+
+            # Arrow to another StationMenu button -> ZERO additional UIRoot calls.
+            cur_focus['snap'] = UIFocusSnapshot(
+                screen_kind='station_service', root_class='StationMenu2App', screen_label='정거장 서비스',
+                section_name=None, section_label=None, popup_label=None,
+                control_name=None, control_class='NavigationStationButton',
+                texts=('Commodities market', 'High Tech'), enabled=True,
+            )
+            gate.event(ord('S'), True)
+            gate.event(ord('S'), False)
+            deadline = time.monotonic() + 1.5
+            msgs2 = []
+            while time.monotonic() < deadline and not msgs2:
+                msgs2 = prov.poll_messages(verified_only=True)
+                if not msgs2:
+                    time.sleep(0.01)
+            self.assertEqual(len(msgs2), 1)
+            self.assertEqual(len(root_calls), 1)
+
+            # On-demand Dashboard request uses include_outfitting_items=False and marks snapshot full.
+            full_snap = prov.request_ui_root_snapshot(timeout=1.0)
+            self.assertIsNotNone(full_snap)
+            self.assertEqual(len(root_calls), 2)
+            self.assertFalse(root_calls[1].get('include_outfitting_items', True))
+            self.assertIsNotNone(prov.latest_ui_root_snapshot(max_age_s=5.0, full_only=True))
+        finally:
+            stop.set()
+            self.assertTrue(prov.stop().complete)
+
+    def test_outfitting_itemslot_description_only_refresh_dedups_standard_preserves_repeat_and_verbose_ko_en(self):
+        for lang, spec_prefix in (('ko', '스펙: '), ('en', 'Specs: ')):
+            with self.subTest(lang=lang), use_language(lang):
+                f1 = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_slots:Optional Internal',
+                    section_label='Optional Internal 슬롯', popup_label=None,
+                    control_name=None, control_class='itemRenderers::ItemSlot',
+                    texts=('Class 2', 'Cargo Rack (CAP: 4)', '2E'),
+                    description=f'{spec_prefix}Cargo capacity: 2',
+                    focused_index=4, enabled=True, slot_id=4300,
+                )
+                f2 = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_slots:Optional Internal',
+                    section_label='Optional Internal 슬롯', popup_label=None,
+                    control_name=None, control_class='itemRenderers::ItemSlot',
+                    texts=('Class 2', 'Cargo Rack (CAP: 4)', '2E'),
+                    description=f'{spec_prefix}Cargo capacity: 4',
+                    focused_index=4, enabled=True, slot_id=4300,
+                )
+                # Standard verbosity: f2 must NOT double-speak, yet repeat(full=True) sees fresh f2 specs!
+                prov_std = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov_std._context = CONTEXT
+                prov_std._host_stop = threading.Event()
+                prov_std._gui_focus = 5
+                prov_std.set_verbosity('normal')
+                self.assertTrue(prov_std._publish(f1, time.monotonic_ns(), None))
+                m1 = prov_std._pending
+                self.assertIsNotNone(m1)
+                prov_std.message_started(m1)
+                prov_std.message_finished(m1, {'outcome': 'completed'}, True)
+
+                self.assertFalse(prov_std._publish(f2, time.monotonic_ns(), None))
+                self.assertIsNone(prov_std._pending)
+                rep = prov_std.repeat_messages()
+                self.assertEqual(len(rep), 1)
+                self.assertIn('Cargo capacity: 4', rep[0].text)
+
+                # Verbose verbosity: f2 specs ARE spoken, so f2 must still publish the updated specs!
+                prov_verb = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov_verb._context = CONTEXT
+                prov_verb._gui_focus = 5
+                prov_verb.set_verbosity('verbose')
+                self.assertTrue(prov_verb._publish(f1, time.monotonic_ns(), None))
+                mv1 = prov_verb._pending
+                self.assertIsNotNone(mv1)
+                self.assertIn('Cargo capacity: 2', mv1.text)
+                prov_verb.message_started(mv1)
+                prov_verb.message_finished(mv1, {'outcome': 'completed'}, True)
+
+                self.assertTrue(prov_verb._publish(f2, time.monotonic_ns(), None))
+                mv2 = prov_verb._pending
+                self.assertIsNotNone(mv2)
+                self.assertIn('Cargo capacity: 4', mv2.text)
+
+    def test_outfitting_adjacent_disabled_item_slots_distinct_slot_id_with_none_index_ko_en(self):
+        from native.ui_root import (
+            OutfittingRootView,
+            OutfittingSlotView,
+            ScaleformRootGate,
+            UIRootSnapshot,
+        )
+
+        ui_root = UIRootSnapshot(
+            status=None, active_contexts=('outfitting',), game_state={}, gate=ScaleformRootGate(),
+            outfitting=OutfittingRootView(
+                ship_name='Cobra Mk III', credits_balance=88781, insurance_cost=28220,
+                stored_modules_count=2, max_stored_modules=600, ship_is_hot=False,
+                invalid_slot_reason='', groups=(), items_by_category={},
+                item_slots=(
+                    OutfittingSlotView('4500', 'Slot 7', 'Supercruise Assist', module_size=1, module_class='E', is_empty=False, slot_size=1, enabled=False),
+                    OutfittingSlotView('4600', 'Slot 8', 'Advanced Docking Computer', module_size=1, module_class='E', is_empty=False, slot_size=1, enabled=False),
+                ),
+            ),
+        )
+        for lang, occ_tok, inc_tok in (
+            ('ko', '점유됨', '장착 불가'),
+            ('en', 'Occupied', 'Incompatible'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                s_a = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_equip_slots:Optional Internal:Cargo Rack',
+                    section_label='슬롯 선택', popup_label=None, control_name=None,
+                    control_class='itemRenderers::ItemSlot',
+                    texts=('Class 1', occ_tok, inc_tok), description=None,
+                    focused_index=None, enabled=True, slot_id=4500,
+                )
+                s_b = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_equip_slots:Optional Internal:Cargo Rack',
+                    section_label='슬롯 선택', popup_label=None, control_name=None,
+                    control_class='itemRenderers::ItemSlot',
+                    texts=('Class 1', occ_tok, inc_tok), description=None,
+                    focused_index=None, enabled=True, slot_id=4600,
+                )
+                s_a_idx = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_equip_slots:Optional Internal:Cargo Rack',
+                    section_label='슬롯 선택', popup_label=None, control_name=None,
+                    control_class='itemRenderers::ItemSlot',
+                    texts=('Class 1', occ_tok, inc_tok), description=None,
+                    focused_index=6, enabled=True, slot_id=4500,
+                )
+                self.assertNotEqual(s_a.signature, s_b.signature)
+                self.assertTrue(UIProvider._is_transient_index_drop(s_a_idx, s_a))
+                self.assertFalse(UIProvider._is_transient_index_drop(s_a_idx, s_b))
+
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov._context = CONTEXT
+                prov._host_stop = threading.Event()
+                prov._gui_focus = 5
+                now_ns = time.monotonic_ns()
+                prov._last_ui_root_snapshot = ui_root
+                prov._last_ui_root_ns = now_ns
+
+                self.assertTrue(prov._publish(s_a, now_ns, None))
+                m1 = prov._pending
+                self.assertIsNotNone(m1)
+                self.assertIn('1E Supercruise Assist', m1.text)
+                prov.message_started(m1)
+                prov.message_finished(m1, {'outcome': 'completed'}, True)
+
+                self.assertTrue(prov._publish(s_b, now_ns + 1000, None))
+                m2 = prov._pending
+                self.assertIsNotNone(m2)
+                self.assertIn('1E Advanced Docking Computer', m2.text)
+
+    def test_ui_package_exports_and_transitions_mixin_compose(self):
+        import importlib.util
+        from elite_access.ui import (
+            MessagesMixin,
+            MonitorPollingMixin,
+            PollingMixin,
+            RequestPollingMixin,
+            SnapshotsMixin,
+            TransitionsMixin,
+            _DefaultScaleformReader,
+            _resolve_collector_binary,
+        )
+        self.assertIsNone(importlib.util.find_spec('elite_access.ui_provider'))
+        for mixin in (
+            PollingMixin,
+            RequestPollingMixin,
+            MonitorPollingMixin,
+            TransitionsMixin,
+            SnapshotsMixin,
+            MessagesMixin,
+        ):
+            self.assertTrue(issubclass(UIProvider, mixin))
+        self.assertTrue(callable(_resolve_collector_binary))
+        self.assertTrue(callable(getattr(_DefaultScaleformReader, 'read_focus', None)))
+        for attr in (
+            '_run',
+            '_poll_native_status_and_requests',
+            '_poll_cockpit_monitors',
+            '_publish',
+            '_publish_async_ui_root_header',
+            '_wait_slice',
+            '_needs_submenu_transition_confirm',
+            'request_hud_snapshot',
+            'poll_messages',
+            'status',
+            'stop',
+        ):
+            self.assertTrue(callable(getattr(UIProvider, attr, None)))
+
+    def test_cockpit_monitors_back_off_on_terminal_input_gate_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+
+        for lang in ('ko', 'en'):
+            for mode, terminal_action in (
+                ('orbital', 'fail'),
+                ('radar', 'fail'),
+                ('orbital', 'stop'),
+                ('radar', 'stop'),
+            ):
+                with self.subTest(lang=lang, mode=mode, terminal_action=terminal_action), use_language(lang):
+                    host_calls = 0
+
+                    def _host_check(ctx, _h):
+                        nonlocal host_calls
+                        host_calls += 1
+                        return HostContextProof(ctx, 'tok', True, True)
+
+                    class _CockpitReader:
+                        def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                            return None
+
+                        def read_orbital(self, context, **kwargs):
+                            return None
+
+                        def read_radar_snapshot(self, context):
+                            return None
+
+                        def close(self):
+                            return CLOSED
+
+                    stop = threading.Event()
+                    owned = object()
+                    gate = InputEpochGate(CONTEXT, owned)
+                    gate.bind()
+                    gate.foreground(True, neutral=True)
+                    prov = UIProvider(
+                        Path('C:/synthetic'),
+                        host_check=_host_check,
+                        _reader_factory=lambda _proj: _CockpitReader(),
+                    )
+                    prov.bind_input_gate(gate)
+                    if mode == 'orbital':
+                        prov.set_orbital_monitoring(True, interval_s=0.14)
+                    else:
+                        prov._cockpit_ui_absent_confirmed = True
+                        prov.set_radar_monitoring(True, interval_s=0.20)
+                    prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                    try:
+                        time.sleep(0.05)
+                        if terminal_action == 'fail':
+                            gate.fail(RuntimeError('synthetic_hook_lost'))
+                        else:
+                            gate.stop()
+                        time.sleep(0.03)
+                        before = host_calls
+                        time.sleep(0.18)
+                        delta = host_calls - before
+                        self.assertLessEqual(
+                            delta,
+                            12,
+                            f'Expected bounded host_check calls during terminal gate backoff, got {delta}',
+                        )
+                    finally:
+                        stop.set()
+                        self.assertTrue(prov.stop().complete)
+
+    def test_in_loop_host_verification_failure_fails_closed_and_clean_stop_has_no_error_ko_en(self):
+        for lang in ('ko', 'en'):
+            for scenario in ('owner_changed', 'invalid_proof', 'host_check_error', 'mid_loop_stop'):
+                with self.subTest(lang=lang, scenario=scenario), use_language(lang):
+                    stop = threading.Event()
+                    host_calls = 0
+                    close_calls = 0
+
+                    def _host_check(ctx, _h):
+                        nonlocal host_calls
+                        host_calls += 1
+                        if host_calls >= 3:
+                            if scenario == 'owner_changed':
+                                return HostContextProof(ctx, 'tok-new', True, True)
+                            if scenario == 'invalid_proof':
+                                return object()
+                            if scenario == 'host_check_error':
+                                raise ValueError('host_handle_unverified')
+                        return HostContextProof(ctx, 'tok', True, True)
+
+                    class _ClosingReader:
+                        def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                            if scenario == 'mid_loop_stop':
+                                stop.set()
+                            return None
+
+                        def close(self):
+                            nonlocal close_calls
+                            close_calls += 1
+                            return CLOSED
+
+                    prov = UIProvider(
+                        Path('C:/synthetic'),
+                        host_check=_host_check,
+                        _reader_factory=lambda _proj: _ClosingReader(),
+                    )
+                    prov.start(CONTEXT, owned_handle=object(), stop=stop)
+                    try:
+                        deadline = time.monotonic() + 2.0
+                        while time.monotonic() < deadline and prov.status()['worker_alive']:
+                            time.sleep(0.01)
+                        st = prov.status()
+                        self.assertFalse(st['worker_alive'])
+                        self.assertEqual(close_calls, 1)
+                        if scenario == 'mid_loop_stop':
+                            self.assertEqual(st['reason'], 'stopped')
+                            self.assertIsNone(st['error_type'])
+                        else:
+                            self.assertEqual(st['reason'], 'ui_provider_unavailable')
+                            expected_err = 'ValueError' if scenario == 'host_check_error' else 'RuntimeError'
+                            self.assertEqual(st['error_type'], expected_err)
+                            self.assertFalse(prov.is_alive_healthy())
+                            self.assertLessEqual(host_calls, 4)
+                    finally:
+                        stop.set()
+                        self.assertTrue(prov.stop().complete)
+
+    def test_outfitting_enriched_description_only_refresh_dedups_and_speaks_genuine_changes_ko_en(self):
+        from native.ui_root import (
+            OutfittingComparisonStatView,
+            OutfittingRootView,
+            OutfittingSlotView,
+            ScaleformRootGate,
+            UIRootSnapshot,
+        )
+
+        slot_root = UIRootSnapshot(
+            status=None,
+            active_contexts=('outfitting',),
+            game_state={},
+            gate=ScaleformRootGate(),
+            outfitting=OutfittingRootView(
+                ship_name='Cobra Mk III',
+                credits_balance=88781,
+                insurance_cost=28220,
+                stored_modules_count=2,
+                max_stored_modules=600,
+                ship_is_hot=False,
+                invalid_slot_reason='',
+                groups=(),
+                items_by_category={},
+                item_slots=(
+                    OutfittingSlotView(
+                        '5', 'Slot 2', 'Basic Discovery Scanner',
+                        module_size=1, module_class='E', is_empty=False, slot_size=1, enabled=False,
+                    ),
+                ),
+            ),
+        )
+        shop_root_a = UIRootSnapshot(
+            status=None,
+            active_contexts=('outfitting',),
+            game_state={},
+            gate=ScaleformRootGate(),
+            outfitting=OutfittingRootView(
+                ship_name='Cobra Mk III',
+                credits_balance=88781,
+                insurance_cost=28220,
+                stored_modules_count=2,
+                max_stored_modules=600,
+                ship_is_hot=False,
+                invalid_slot_reason='',
+                groups=(),
+                items_by_category={},
+                comparison_stats=(
+                    OutfittingComparisonStatView('Mass', delta_text='+2 T', improved=False),
+                ),
+            ),
+        )
+        shop_root_b = UIRootSnapshot(
+            status=None,
+            active_contexts=('outfitting',),
+            game_state={},
+            gate=ScaleformRootGate(),
+            outfitting=OutfittingRootView(
+                ship_name='Cobra Mk III',
+                credits_balance=88781,
+                insurance_cost=28220,
+                stored_modules_count=2,
+                max_stored_modules=600,
+                ship_is_hot=False,
+                invalid_slot_reason='',
+                groups=(),
+                items_by_category={},
+                comparison_stats=(
+                    OutfittingComparisonStatView('Jump Range', delta_text='+1.4 Ly', improved=True),
+                ),
+            ),
+        )
+
+        for lang, occ_tok, inc_tok, cur_prefix, spec_prefix in (
+            ('ko', '점유됨', '장착 불가', '현재 1E Basic Discovery Scanner', '스펙: '),
+            ('en', 'Occupied', 'Incompatible', 'Current 1E Basic Discovery Scanner', 'Specs: '),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. ItemSlot enriched via item_slots: description-only refresh must NOT double-speak,
+                #    while repeat(full=True) still receives fresh f2 specs.
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov._context = CONTEXT
+                prov._host_stop = threading.Event()
+                prov._gui_focus = 5
+                prov.set_verbosity('normal')
+                now_ns = time.monotonic_ns()
+                prov._last_ui_root_snapshot = slot_root
+                prov._last_ui_root_ns = now_ns
+                prov._last_ui_root_class = 'Outfitting3App'
+
+                slot_f1 = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_equip_slots:Optional Internal:Cargo Rack',
+                    section_label='슬롯 선택', popup_label=None, control_name=None,
+                    control_class='itemRenderers::ItemSlot',
+                    texts=('Slot 2', 'Class 1', occ_tok, inc_tok), description=None,
+                    focused_index=5, enabled=True, slot_id=5,
+                )
+                slot_f2 = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_equip_slots:Optional Internal:Cargo Rack',
+                    section_label='슬롯 선택', popup_label=None, control_name=None,
+                    control_class='itemRenderers::ItemSlot',
+                    texts=('Slot 2', 'Class 1', occ_tok, inc_tok), description=f'{spec_prefix}Mass 2 T',
+                    focused_index=5, enabled=True, slot_id=5,
+                )
+                self.assertTrue(prov._publish(slot_f1, now_ns, None))
+                m1 = prov._pending
+                self.assertIsNotNone(m1)
+                self.assertIn(cur_prefix, m1.text)
+                prov.message_started(m1)
+                prov.message_finished(m1, {'outcome': 'completed'}, True)
+
+                self.assertFalse(prov._publish(slot_f2, time.monotonic_ns(), None))
+                self.assertIsNone(prov._pending)
+                rep = prov.repeat_messages()
+                self.assertEqual(len(rep), 1)
+                self.assertIn(cur_prefix, rep[0].text)
+                self.assertIn('Mass 2 T', rep[0].text)
+
+                # 2. ShopItem enriched via comparison_stats: unchanged comparison_stats dedups,
+                #    while a genuine comparison_stats update still speaks.
+                t_shop = time.monotonic_ns()
+                prov._last_ui_root_snapshot = shop_root_a
+                prov._last_ui_root_ns = t_shop
+                shop_f1 = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_shop_items', section_label='모듈 목록', popup_label=None,
+                    control_name=None, control_class='itemRenderers::ShopItem',
+                    texts=('2E', 'Cargo Rack (CAP: 4)', '3,250 Cr'), description=None,
+                    focused_index=1, enabled=True,
+                )
+                shop_f2 = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_shop_items', section_label='모듈 목록', popup_label=None,
+                    control_name=None, control_class='itemRenderers::ShopItem',
+                    texts=('2E', 'Cargo Rack (CAP: 4)', '3,250 Cr'), description=f'{spec_prefix}Cargo 4',
+                    focused_index=1, enabled=True,
+                )
+                shop_f3 = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='Outfitting3App', screen_label='장비 장착',
+                    section_name='outfitting_shop_items', section_label='모듈 목록', popup_label=None,
+                    control_name=None, control_class='itemRenderers::ShopItem',
+                    texts=('2E', 'Cargo Rack (CAP: 4)', '3,250 Cr'), description=f'{spec_prefix}Cargo 4 T',
+                    focused_index=1, enabled=True,
+                )
+                self.assertTrue(prov._publish(shop_f1, time.monotonic_ns(), None))
+                ms1 = prov._pending
+                self.assertIsNotNone(ms1)
+                self.assertIn('Mass +2 T', ms1.text)
+                prov.message_started(ms1)
+                prov.message_finished(ms1, {'outcome': 'completed'}, True)
+
+                self.assertFalse(prov._publish(shop_f2, time.monotonic_ns(), None))
+                self.assertIsNone(prov._pending)
+
+                t_shop_b = time.monotonic_ns()
+                prov._last_ui_root_snapshot = shop_root_b
+                prov._last_ui_root_ns = t_shop_b
+                self.assertTrue(prov._publish(shop_f3, t_shop_b, None))
+                ms3 = prov._pending
+                self.assertIsNotNone(ms3)
+                self.assertIn('Jump Range +1.4 Ly', ms3.text)
+
+                # 3. Late-arriving UIRootHub enrichment (None on f1 -> slot_root on f2) still speaks.
+                prov_late = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _FakeReader([]),
+                )
+                prov_late._context = CONTEXT
+                prov_late._host_stop = threading.Event()
+                prov_late._gui_focus = 5
+                prov_late.set_verbosity('normal')
+                self.assertTrue(prov_late._publish(slot_f1, now_ns, None))
+                ml1 = prov_late._pending
+                self.assertIsNotNone(ml1)
+                self.assertIn(occ_tok, ml1.text)
+                prov_late.message_started(ml1)
+                prov_late.message_finished(ml1, {'outcome': 'completed'}, True)
+
+                t_late = time.monotonic_ns()
+                prov_late._last_ui_root_snapshot = slot_root
+                prov_late._last_ui_root_ns = t_late
+                prov_late._last_ui_root_class = 'Outfitting3App'
+                self.assertTrue(prov_late._publish(slot_f2, t_late, None))
+                ml2 = prov_late._pending
+                self.assertIsNotNone(ml2)
+                self.assertIn(cur_prefix, ml2.text)
+
+    def test_rapid_datastore_screen_switch_pre_refreshes_immediately_and_throttles_failures_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.ui_root import (
+            MissionBoardRootView,
+            MissionCategoryCountView,
+            ScaleformRootGate,
+            StationMenuRootView,
+            UIRootSnapshot,
+        )
+
+        st_snap = UIRootSnapshot(
+            status=None, active_contexts=('StationMenu',), game_state={}, gate=ScaleformRootGate(),
+            station_menu=StationMenuRootView(station_name='Mawson Dock'),
+        )
+        mb_snap = UIRootSnapshot(
+            status=None, active_contexts=('MissionBoard',), game_state={}, gate=ScaleformRootGate(),
+            mission_board=MissionBoardRootView(
+                commander_name='CMDR', credits_text='295,907 CR', missions_progress='2/20',
+                cargo_capacity='26/26', jump_range_text='15.11/16.02Ly', status='DigestRecieved',
+                depot_available=0, complete_available=1,
+                categories=(
+                    MissionCategoryCountView(1, 0, 'Transport', 3, 5, True),
+                ),
+            ),
+        )
+
+        for lang, expected_mb_summary in (
+            ('ko', '진행 임무 2/20'),
+            ('en', 'Active missions 2/20'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                st_focus = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='StationMenu2App', screen_label='정거장 서비스',
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='NavigationStationButton',
+                    texts=('Mission Board',), enabled=True,
+                )
+                mb_focus = UIFocusSnapshot(
+                    screen_kind='station_service', root_class='MissionBoardApp', screen_label='임무 게시판',
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name=None, control_class='MissionCategoryButton',
+                    texts=('Transport', '3', '/5'), enabled=True,
+                )
+                dialog_focus = UIFocusSnapshot(
+                    screen_kind='dialog', root_class='GenericDialogApp', screen_label='대화 상자',
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name='okBtn', control_class='Button',
+                    texts=('OK',), enabled=True,
+                )
+                codex_focus_1 = UIFocusSnapshot(
+                    screen_kind='codex', root_class='CodexApp', screen_label='코덱스',
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name='codexBtn1', control_class='Button',
+                    texts=('Discoveries',), enabled=True,
+                )
+                codex_focus_2 = UIFocusSnapshot(
+                    screen_kind='codex', root_class='CodexApp', screen_label='코덱스',
+                    section_name=None, section_label=None, popup_label=None,
+                    control_name='codexBtn2', control_class='Button',
+                    texts=('Knowledge Base',), enabled=True,
+                )
+
+                cur_focus = {'snap': st_focus}
+                root_calls: list[dict] = []
+
+                class _RapidSwitchReader:
+                    def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                        return cur_focus['snap'], time.monotonic_ns()
+
+                    def read_ui_root_snapshot(self, context, **kwargs):
+                        root_calls.append(dict(kwargs))
+                        if kwargs.get('include_codex'):
+                            return None
+                        if kwargs.get('include_mission_board'):
+                            return mb_snap, time.monotonic_ns()
+                        return st_snap, time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                def _wait_msg(provider):
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline:
+                        msgs = provider.poll_messages(verified_only=True)
+                        if msgs:
+                            return msgs[0]
+                        time.sleep(0.005)
+                    self.fail('Timed out waiting for UIProvider message')
+
+                stop = threading.Event()
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _RapidSwitchReader(),
+                )
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(5)
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    # 1. Enter StationMenu2App first.
+                    m_st = _wait_msg(prov)
+                    prov.message_started(m_st)
+                    prov.message_finished(m_st, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 1)
+                    self.assertTrue(root_calls[0].get('include_station_menu'))
+                    self.assertFalse(root_calls[0].get('include_mission_board'))
+
+                    # 2. Switch immediately (<250ms) to MissionBoardApp: pre_refresh MUST run before _publish
+                    #    and announce the MissionBoard entered-screen summary.
+                    cur_focus['snap'] = mb_focus
+                    gate.event(ord(' '), True)
+                    gate.event(ord(' '), False)
+                    m_mb = _wait_msg(prov)
+                    prov.message_started(m_mb)
+                    prov.message_finished(m_mb, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 2)
+                    self.assertTrue(root_calls[1].get('include_mission_board'))
+                    self.assertIn(expected_mb_summary, m_mb.text)
+                    self.assertEqual(prov._last_ui_root_class, 'MissionBoardApp')
+
+                    # 3. Visit non-DataStore screen: _last_ui_root_class must stay aligned with cached snapshot.
+                    cur_focus['snap'] = dialog_focus
+                    gate.event(ord('E'), True)
+                    gate.event(ord('E'), False)
+                    m_dlg = _wait_msg(prov)
+                    prov.message_started(m_dlg)
+                    prov.message_finished(m_dlg, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 2)
+                    self.assertEqual(prov._last_ui_root_class, 'MissionBoardApp')
+
+                    # 4. Returning from non-DataStore screen back to MissionBoardApp triggers a fresh pre_refresh.
+                    cur_focus['snap'] = mb_focus
+                    gate.event(ord('B'), True)
+                    gate.event(ord('B'), False)
+                    m_mb2 = _wait_msg(prov)
+                    prov.message_started(m_mb2)
+                    prov.message_finished(m_mb2, {'outcome': 'completed'}, True)
+                    self.assertEqual(len(root_calls), 3)
+                    self.assertTrue(root_calls[2].get('include_mission_board'))
+
+                    # 5. Failed/None UIRootHub read on CodexApp must throttle same-class retries for 250ms.
+                    cur_focus['snap'] = codex_focus_1
+                    gate.event(ord('C'), True)
+                    gate.event(ord('C'), False)
+                    m_c1 = _wait_msg(prov)
+                    prov.message_started(m_c1)
+                    prov.message_finished(m_c1, {'outcome': 'completed'}, True)
+                    codex_calls_after_first = sum(1 for c in root_calls if c.get('include_codex'))
+                    self.assertEqual(codex_calls_after_first, 1)
+
+                    cur_focus['snap'] = codex_focus_2
+                    gate.event(ord('S'), True)
+                    gate.event(ord('S'), False)
+                    m_c2 = _wait_msg(prov)
+                    prov.message_started(m_c2)
+                    prov.message_finished(m_c2, {'outcome': 'completed'}, True)
+                    codex_calls_after_second = sum(1 for c in root_calls if c.get('include_codex'))
+                    self.assertEqual(codex_calls_after_second, 1)
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
+    def test_mission_board_category_hydration_check_uses_real_fields_and_skips_repoll_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.ui_root import (
+            MissionBoardRootView,
+            MissionCategoryCountView,
+            ScaleformRootGate,
+            UIRootSnapshot,
+        )
+
+        mb_cat_1 = UIFocusSnapshot(
+            screen_kind='station_service', root_class='MissionBoardApp', screen_label='임무 게시판',
+            section_name=None, section_label=None, popup_label=None,
+            control_name=None, control_class='MissionCategoryButton',
+            texts=('Transport', '3', '/5'), focused_index=0, enabled=True,
+        )
+        mb_cat_2 = UIFocusSnapshot(
+            screen_kind='station_service', root_class='MissionBoardApp', screen_label='임무 게시판',
+            section_name=None, section_label=None, popup_label=None,
+            control_name=None, control_class='MissionCategoryButton',
+            texts=('Combat', '0', '/2'), focused_index=1, enabled=True,
+        )
+
+        def _make_mb_root(categories):
+            return UIRootSnapshot(
+                status=None, active_contexts=('MissionBoard',), game_state={}, gate=ScaleformRootGate(),
+                mission_board=MissionBoardRootView(
+                    commander_name='CMDR', credits_text='295,907 CR', missions_progress='1/20',
+                    cargo_capacity='26/26', jump_range_text='15.11/16.02Ly', status='DigestRecieved',
+                    depot_available=0, complete_available=0, categories=categories,
+                ),
+            )
+
+        no_mb_root = UIRootSnapshot(
+            status=None, active_contexts=(), game_state={}, gate=ScaleformRootGate(), mission_board=None,
+        )
+        empty_cats_root = _make_mb_root(())
+        zero_cats_root = _make_mb_root((
+            MissionCategoryCountView(1, 0, 'Transport', 0, 0, False),
+        ))
+        hydrated_current_root = _make_mb_root((
+            MissionCategoryCountView(1, 0, 'Transport', 3, 5, True),
+            MissionCategoryCountView(2, 1, 'Combat', 0, 2, True),
+        ))
+        hydrated_max_only_root = _make_mb_root((
+            MissionCategoryCountView(2, 1, 'Combat', 0, 2, True),
+        ))
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. Unit assertions on _needs_intra_screen_ui_root_refresh.
+                for unhydrated in (no_mb_root, empty_cats_root, zero_cats_root):
+                    self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+                        'MissionBoardApp', mb_cat_1, mb_cat_1, unhydrated, elapsed_since_poll=0.10,
+                    ))
+                    self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+                        'MissionBoardApp', mb_cat_1, mb_cat_1, unhydrated, elapsed_since_poll=0.30,
+                    ))
+                for hydrated in (hydrated_current_root, hydrated_max_only_root):
+                    self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+                        'MissionBoardApp', mb_cat_1, mb_cat_1, hydrated, elapsed_since_poll=5.0,
+                    ))
+                    self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
+                        'MissionBoardApp', mb_cat_2, mb_cat_1, hydrated, elapsed_since_poll=5.0,
+                    ))
+
+                # 2. Live worker verification: arrowing across hydrated Mission Board categories
+                #    after >0.30s does NOT trigger redundant read_ui_root_snapshot calls.
+                cur_focus = {'snap': mb_cat_1}
+                root_calls = 0
+
+                class _HydratedMissionBoardReader:
+                    def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                        return cur_focus['snap'], time.monotonic_ns()
+
+                    def read_ui_root_snapshot(self, context, **kwargs):
+                        nonlocal root_calls
+                        root_calls += 1
+                        return hydrated_current_root, time.monotonic_ns()
+
+                    def close(self):
+                        return CLOSED
+
+                def _wait_msg(provider):
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline:
+                        msgs = provider.poll_messages(verified_only=True)
+                        if msgs:
+                            return msgs[0]
+                        time.sleep(0.005)
+                    self.fail('Timed out waiting for MissionBoard UIProvider message')
+
+                stop = threading.Event()
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _HydratedMissionBoardReader(),
+                )
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(5)
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    m1 = _wait_msg(prov)
+                    prov.message_started(m1)
+                    prov.message_finished(m1, {'outcome': 'completed'}, True)
+                    self.assertEqual(root_calls, 1)
+
+                    # Exceed the 0.25s threshold and arrow to the next category: still only 1 read!
+                    time.sleep(0.32)
+                    cur_focus['snap'] = mb_cat_2
+                    gate.event(ord('S'), True)
+                    gate.event(ord('S'), False)
+                    m2 = _wait_msg(prov)
+                    prov.message_started(m2)
+                    prov.message_finished(m2, {'outcome': 'completed'}, True)
+                    self.assertEqual(root_calls, 1)
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
+
+if __name__ == '__main__':
+    unittest.main()

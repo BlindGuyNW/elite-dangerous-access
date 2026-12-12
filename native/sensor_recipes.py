@@ -1,0 +1,59 @@
+"""Build-bound Cobra SensorSystem, ECS TransformComponent, and CockpitGunsightComponent recipes.
+
+Every entry is strictly keyed by the verified ``EliteDangerous64.exe`` SHA-256 build ID.
+Unknown builds fail closed (callers return ``None`` and never extrapolate offsets).
+"""
+from __future__ import annotations
+
+KNOWN_SENSOR_RECIPES_BY_BUILD: dict[str, dict[str, int]] = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': {
+        'sensor_vtable_rva': 0x5511360,
+        'radar_obj_to_sensor_offset': 0x800,
+        'contacts_hash_offset': 0xF0,
+        'own_xform_offset': 0x3F0,
+        'targeting_offset': 0x480,
+        'entity_vtable_rva': 0x512A940,
+        'entity_handle_ent_offset': 0xC8,
+        'entity_interface_to_base_offset': 0x30,
+        'xform_type_id_rva': 0x5F05D3C,
+        'xform_dynamic_vtable_rva': 0x553DAC8,
+        'xform_static_vtable_rva': 0x553DF60,
+        'xform_static_pos_offset': 0x178,
+        'xform_dyn_vel_offset': 0x2B8,
+        'targeting_mode_offset': 0x2F8,
+        'targeting_handle1_offset': 0x2E0,
+        'targeting_handle2_offset': 0x2F0,
+        'gunsight_pool_rva': 0x5FB8120,
+        'gunsight_vtable_rva': 0x5351798,
+        'gunsight_alt_vtable_rva': 0x5351D40,
+        'gunsight_sub_vtable_rva': 0x5351958,
+        'gunsight_alt_sub_vtable_rva': 0x5351F68,
+        'gunsight_tree_count_offset': 0x388,
+        'gunsight_tree_root_offset': 0x390,
+    },
+    'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': {
+        'sensor_vtable_rva': 0x55C8940,
+        'radar_obj_to_sensor_offset': 0x800,
+        'contacts_hash_offset': 0xF0,
+        'own_xform_offset': 0x3F0,
+        'targeting_offset': 0x480,
+        'entity_vtable_rva': 0x51D9620,
+        'entity_handle_ent_offset': 0xC8,
+        'entity_interface_to_base_offset': 0x30,
+        'xform_type_id_rva': 0x5FCB3B0,
+        'xform_dynamic_vtable_rva': 0x55F56F0,
+        'xform_static_vtable_rva': 0x55F5B80,
+        'xform_static_pos_offset': 0x178,
+        'xform_dyn_vel_offset': 0x2B8,
+        'targeting_mode_offset': 0x2F8,
+        'targeting_handle1_offset': 0x2E0,
+        'targeting_handle2_offset': 0x2F0,
+        'gunsight_pool_rva': 0x607E950,
+        'gunsight_vtable_rva': 0x5404E28,
+        'gunsight_alt_vtable_rva': 0x54053D0,
+        'gunsight_sub_vtable_rva': 0x5404FE8,
+        'gunsight_alt_sub_vtable_rva': 0x54055F8,
+        'gunsight_tree_count_offset': 0x388,
+        'gunsight_tree_root_offset': 0x390,
+    },
+}

@@ -1,0 +1,357 @@
+"""UIProvider native status polling and on-demand snapshot request handlers."""
+from __future__ import annotations
+
+import time
+
+from native.data_flow import is_native_data_flow_build_supported
+
+
+class RequestPollingMixin:
+    def _poll_native_status_and_requests(self, reader, loop_state, fg_ns: bool) -> bool:
+        now_ns_poll = time.monotonic()
+        if self._last_native_status is None:
+            ns_interval = 0.50
+        elif fg_ns:
+            ns_interval = 0.03
+        else:
+            ns_interval = 0.25
+        if (now_ns_poll - loop_state.last_native_status_poll) >= ns_interval:
+            live_st_fn = getattr(reader, 'read_live_status', None)
+            if callable(live_st_fn):
+                loop_state.last_native_status_poll = now_ns_poll
+                try:
+                    st_res = live_st_fn(self._context)
+                    if st_res is not None:
+                        st_snap, st_ns = st_res
+                        if getattr(st_snap, 'is_transient_zero_frame', False):
+                            st_res = None
+                        else:
+                            raw_gf = getattr(st_snap, 'gui_focus', None)
+                            norm_gf = raw_gf if type(raw_gf) is int and 1 <= raw_gf <= 11 else None
+                            with self._lock:
+                                self._last_native_status = st_snap
+                                self._last_native_status_ns = st_ns
+                                self._native_status_read_seq += 1
+                                if not self._paused_for_dashboard and norm_gf != self._gui_focus:
+                                    self._gui_focus = norm_gf
+                                    self._gui_focus_epoch += 1
+                                    self._absent_streak = 0
+                                    if norm_gf != 5:
+                                        self._outfitting_header_announced = False
+                                        self._last_outfitting_header_text = None
+                                    if norm_gf is not None:
+                                        self._cockpit_ui_absent_confirmed = False
+                                        self._settle_retries = max(self._settle_retries, 6)
+                                    keep_hist = self._snapshot_matches_gui_focus(self._prev_announced, norm_gf)
+                                    if not self._snapshot_matches_gui_focus(self._current_snapshot, norm_gf):
+                                        self._clear_live_locked(keep_history=keep_hist)
+                    elif self._last_native_status is not None and self._last_native_status_ns is not None:
+                        # Hold last valid status briefly across ~240ms SupercruiseExit/FSDJump
+                        # zero-frame drops; clear only after sustained absence (> 1.5s).
+                        if (time.monotonic_ns() - self._last_native_status_ns) > 1_500_000_000:
+                            with self._lock:
+                                self._last_native_status = None
+                                self._last_native_status_ns = None
+                except Exception:
+                    pass
+        df_interval = 0.75 if fg_ns else 2.0
+        ctx_build = getattr(self._context, 'build_id', None)
+        df_build_ok = is_native_data_flow_build_supported(ctx_build)
+        elapsed_df = now_ns_poll - loop_state.last_data_flow_poll
+        input_busy = False
+        gate = self._input_gate
+        if gate is not None and elapsed_df < 3.0:
+            try:
+                g_st = gate.status()
+            except Exception:
+                g_st = None
+            with self._lock:
+                # Only defer while actively navigating a live Scaleform menu (never while
+                # '/' dashboard is paused or during sustained cockpit flight key holds).
+                active_scaleform_ui = (not self._paused_for_dashboard) and self._has_active_ui_locked()
+                if active_scaleform_ui:
+                    if self._settle_retries > 0:
+                        input_busy = True
+                    elif isinstance(g_st, dict) and g_st.get('epoch') != self._input_epoch_seen:
+                        input_busy = True
+        if df_build_ok and not input_busy and elapsed_df >= df_interval:
+            df_fn = getattr(reader, 'read_data_flow_snapshot', None)
+            if callable(df_fn):
+                loop_state.last_data_flow_poll = now_ns_poll
+                try:
+                    with self._lock:
+                        cur_ship = self._last_ship_state_snapshot
+                        cur_st = self._last_native_status
+                    in_ship_now = bool(cur_st is not None and (getattr(cur_st, 'flags', 0) & (1 << 24)))
+                    need_ship_refresh = (
+                        cur_ship is None
+                        or (in_ship_now and (now_ns_poll - loop_state.last_ship_state_poll) >= 2.0)
+                    )
+                    ship_fn = getattr(reader, 'read_ship_state_snapshot', None) if need_ship_refresh else None
+                    if callable(ship_fn):
+                        loop_state.last_ship_state_poll = now_ns_poll
+                        try:
+                            ss_res = ship_fn(
+                                self._context,
+                                include_status=False,
+                                include_collision=False,
+                                include_docking=False,
+                                include_radar=False,
+                                include_telemetry=True,
+                                include_components=False,
+                            )
+                            if ss_res is not None:
+                                ss_snap, ss_ns = ss_res
+                                with self._lock:
+                                    self._last_ship_state_snapshot = ss_snap
+                                    self._last_ship_state_ns = ss_ns
+                                    self._ship_state_read_seq += 1
+                                cur_ship = ss_snap
+                        except Exception:
+                            pass
+                    df_res = df_fn(self._context, ship_snapshot=cur_ship, status_snapshot=cur_st)
+                    if df_res is not None:
+                        df_snap, df_events, df_ns = df_res
+                        with self._lock:
+                            if df_snap is not None:
+                                self._last_data_flow_snapshot = df_snap
+                                self._last_data_flow_ns = df_ns
+                                self._data_flow_read_seq += 1
+                            if df_events:
+                                self._data_flow_events.extend(df_events)
+                except Exception:
+                    pass
+        if self._ship_state_req_event.is_set():
+            self._ship_state_req_event.clear()
+            ship_fn = getattr(reader, 'read_ship_state_snapshot', None)
+            if callable(ship_fn):
+                try:
+                    ss_res = ship_fn(
+                        self._context,
+                        include_status=True,
+                        include_collision=False,
+                        include_docking=True,
+                        include_radar=False,
+                        include_telemetry=True,
+                        include_components=False,
+                    )
+                    if ss_res is not None:
+                        ss_snap, ss_ns = ss_res
+                        with self._lock:
+                            self._last_ship_state_snapshot = ss_snap
+                            self._last_ship_state_ns = ss_ns
+                            self._ship_state_read_seq += 1
+                            if getattr(ss_snap, 'status', None) is not None:
+                                self._last_native_status = ss_snap.status
+                                self._last_native_status_ns = ss_ns
+                                self._native_status_read_seq += 1
+                            if getattr(ss_snap, 'docking', None) is not None:
+                                self._last_docking_snapshot = ss_snap.docking
+                                self._last_docking_ns = ss_ns
+                                self._docking_read_seq += 1
+                except Exception:
+                    pass
+            self._ship_state_done_event.set()
+            return True
+        if self._ui_root_req_event.is_set():
+            self._ui_root_req_event.clear()
+            with self._lock:
+                req_pp = bool(self._ui_root_req_powerplay)
+                self._ui_root_req_powerplay = False
+            root_fn = getattr(reader, 'read_ui_root_snapshot', None)
+            if callable(root_fn):
+                try:
+                    try:
+                        rres = root_fn(
+                            self._context,
+                            include_outfitting_items=False,
+                            include_powerplay=req_pp,
+                        )
+                    except TypeError:
+                        try:
+                            rres = root_fn(self._context, include_powerplay=req_pp)
+                        except TypeError:
+                            rres = root_fn(self._context)
+                    if rres is not None:
+                        rsnap, rns = rres
+                        with self._lock:
+                            self._last_ui_root_snapshot = rsnap
+                            self._last_ui_root_ns = rns
+                            self._last_ui_root_is_full = True
+                            self._ui_root_read_seq += 1
+                            if getattr(rsnap, 'outfitting', None) is not None:
+                                self._last_outfitting_root = rsnap.outfitting
+                                self._last_outfitting_root_ns = rns
+                                self._outfitting_root_read_seq += 1
+                            if getattr(rsnap, 'status', None) is not None:
+                                self._last_native_status = rsnap.status
+                                self._last_native_status_ns = rns
+                                self._native_status_read_seq += 1
+                except Exception:
+                    pass
+            self._ui_root_done_event.set()
+            return True
+        if self._hud_req_event.is_set():
+            self._hud_req_event.clear()
+            with self._lock:
+                req_topic = self._hud_req_topic
+            hud_fn = getattr(reader, 'read_hud', None)
+            if callable(hud_fn):
+                try:
+                    try:
+                        res = hud_fn(self._context, topic=req_topic)
+                    except TypeError:
+                        res = hud_fn(self._context)
+                    if res is not None:
+                        hud_snap, completed_ns = res
+                        with self._lock:
+                            self._hud_cache[req_topic] = (hud_snap, completed_ns)
+                            self._last_hud_snapshot = hud_snap
+                            self._last_hud_ns = completed_ns
+                except Exception:
+                    pass
+            self._hud_done_event.set()
+            return True
+        if self._compass_req_event.is_set():
+            self._compass_req_event.clear()
+            cmp_fn = getattr(reader, 'read_compass', None)
+            if callable(cmp_fn):
+                try:
+                    res = cmp_fn(self._context)
+                    if res is not None:
+                        cmp_snap, completed_ns = res
+                        with self._lock:
+                            self._last_compass_snapshot = cmp_snap
+                            self._last_compass_ns = completed_ns
+                            cb = self._compass_callback
+                        if callable(cb):
+                            cb(cmp_snap)
+                except Exception:
+                    pass
+            self._compass_done_event.set()
+            return True
+        if self._sc_reset_pending:
+            with self._lock:
+                self._sc_reset_pending = False
+            reset_sc_fn = getattr(reader, 'reset_ship_computer', None)
+            if callable(reset_sc_fn):
+                try:
+                    reset_sc_fn()
+                except Exception:
+                    pass
+        if self._sc_req_event.is_set():
+            self._sc_req_event.clear()
+            with self._lock:
+                sc_last_idx = self._sc_last_log_index
+                sc_req_cb = self._sc_monitor_callback if self._sc_monitor_enabled else None
+            sc_fn = getattr(reader, 'read_ship_computer', None)
+            if callable(sc_fn):
+                try:
+                    try:
+                        sres = sc_fn(self._context, last_log_index=sc_last_idx)
+                    except TypeError:
+                        sres = sc_fn(self._context)
+                    if sres is not None:
+                        sc_snap, completed_ns = sres
+                        ship_hub = getattr(reader, '_ship_hub', None)
+                        hub_latest = ship_hub.latest_snapshot() if ship_hub is not None else None
+                        with self._lock:
+                            self._last_sc_snapshot = sc_snap
+                            self._last_sc_ns = completed_ns
+                            self._sc_read_seq += 1
+                            if type(getattr(sc_snap, 'log_last_index', None)) is int:
+                                self._sc_last_log_index = sc_snap.log_last_index
+                            if hub_latest is not None:
+                                self._last_ship_state_snapshot = hub_latest
+                        if callable(sc_req_cb):
+                            sc_req_cb(sc_snap)
+                except Exception:
+                    pass
+            self._sc_done_event.set()
+            return True
+        if self._orbital_req_event.is_set():
+            self._orbital_req_event.clear()
+            with self._lock:
+                orb_req_cb = self._orbital_monitor_callback if self._orbital_monitor_enabled else None
+            orb_fn = getattr(reader, 'read_orbital', None)
+            if callable(orb_fn):
+                try:
+                    try:
+                        ores = orb_fn(self._context, fast_attitude=False)
+                    except TypeError:
+                        ores = orb_fn(self._context)
+                    if ores is not None:
+                        orb_snap, completed_ns = ores
+                        is_full_req = self._is_full_orbital_snapshot(orb_snap)
+                        with self._lock:
+                            self._last_orbital_snapshot = orb_snap
+                            self._last_orbital_ns = completed_ns
+                            if is_full_req:
+                                self._last_full_orbital_snapshot = orb_snap
+                                self._last_full_orbital_ns = completed_ns
+                            self._orbital_read_seq += 1
+                        if callable(orb_req_cb):
+                            orb_req_cb(orb_snap)
+                except Exception:
+                    pass
+            self._orbital_done_event.set()
+            return True
+        if self._docking_req_event.is_set():
+            self._docking_req_event.clear()
+            with self._lock:
+                dock_req_cb = self._docking_monitor_callback if self._docking_monitor_enabled else None
+            dock_fn = getattr(reader, 'read_docking_pad', None)
+            if callable(dock_fn):
+                try:
+                    try:
+                        dres = dock_fn(self._context, read_component_when_inactive=True)
+                    except TypeError:
+                        dres = dock_fn(self._context)
+                    if dres is not None:
+                        dock_snap, completed_ns = dres
+                        with self._lock:
+                            self._last_docking_snapshot = dock_snap
+                            self._last_docking_ns = completed_ns
+                            self._docking_read_seq += 1
+                        if callable(dock_req_cb):
+                            dock_req_cb(dock_snap)
+                except Exception:
+                    pass
+            self._docking_done_event.set()
+            return True
+        if self._combat_req_event.is_set():
+            self._combat_req_event.clear()
+            cmb_fn = getattr(reader, 'read_combat_hud', None)
+            if callable(cmb_fn):
+                try:
+                    try:
+                        cres = cmb_fn(self._context, max_attempts=3)
+                    except TypeError:
+                        cres = cmb_fn(self._context)
+                    if cres is not None:
+                        csnap, cns = cres
+                        with self._lock:
+                            self._last_combat_snapshot = csnap
+                            self._last_combat_ns = cns
+                            self._combat_read_seq += 1
+                except Exception:
+                    pass
+            self._combat_done_event.set()
+            return True
+        if self._survival_req_event.is_set():
+            self._survival_req_event.clear()
+            srv_fn = getattr(reader, 'read_survival_hud', None)
+            if callable(srv_fn):
+                try:
+                    sres = srv_fn(self._context)
+                    if sres is not None:
+                        ssnap, sns = sres
+                        with self._lock:
+                            self._last_survival_snapshot = ssnap
+                            self._last_survival_ns = sns
+                            self._survival_read_seq += 1
+                except Exception:
+                    pass
+            self._survival_done_event.set()
+            return True
+        return False

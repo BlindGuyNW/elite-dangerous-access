@@ -1,0 +1,488 @@
+"""UIProvider submenu transition filters, message publishing, and wait helpers."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import time
+from types import SimpleNamespace
+
+from ..protocol import SpeechLease, SpeechMessage
+from .collector_loader import _root_hub_mod
+
+
+class TransitionsMixin:
+    @staticmethod
+    def _needs_submenu_transition_confirm(prev_obs, snapshot) -> bool:
+        """True when MainMenuApp HMenuGlowButton jumps to disjoint text at the same focused_index.
+
+        During Options <-> Controls submenu teardown, Scaleform removes HMenu renderers from
+        index 0 onward, briefly leaving the last button (e.g. 'Clear save' or 'SRV controls')
+        focused at index 0 before the destination submenu mounts. Normal Left/Right arrowing
+        always changes focused_index and therefore incurs zero confirmation delay.
+        """
+        if prev_obs is None or snapshot is None:
+            return False
+        if (getattr(prev_obs, 'root_class', None) != 'MainMenuApp'
+                or getattr(snapshot, 'root_class', None) != 'MainMenuApp'):
+            return False
+        prev_cls = (getattr(prev_obs, 'control_class', None) or '').rsplit('::', 1)[-1]
+        cur_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
+        if prev_cls != 'HMenuGlowButton' or cur_cls != 'HMenuGlowButton':
+            return False
+        prev_idx = getattr(prev_obs, 'focused_index', None)
+        cur_idx = getattr(snapshot, 'focused_index', None)
+        if type(prev_idx) is not int or prev_idx < 0 or prev_idx != cur_idx:
+            return False
+        prev_texts = {
+            t.strip().casefold()
+            for t in (getattr(prev_obs, 'texts', ()) or ())
+            if isinstance(t, str) and t.strip()
+        }
+        cur_texts = {
+            t.strip().casefold()
+            for t in (getattr(snapshot, 'texts', ()) or ())
+            if isinstance(t, str) and t.strip()
+        }
+        if not prev_texts or not cur_texts:
+            return False
+        return prev_texts.isdisjoint(cur_texts)
+
+    @staticmethod
+    def _is_transient_index_drop(prev_obs, snapshot) -> bool:
+        """True when snapshot is identical to prev_obs except focused_index briefly dropped to None."""
+        if prev_obs is None or snapshot is None:
+            return False
+        if (getattr(snapshot, 'focused_index', None) is not None
+                or getattr(prev_obs, 'focused_index', None) is None):
+            return False
+        for attr in (
+            'screen_kind', 'root_class', 'section_name', 'popup_label',
+            'control_name', 'control_class', 'texts', 'description',
+            'slot_id', 'enabled', 'toggled', 'expanded',
+            'is_text_input', 'input_value', 'is_editing',
+        ):
+            if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
+                return False
+        return True
+
+    @staticmethod
+    def _is_description_only_refresh(prev_obs, snapshot) -> bool:
+        """True when only ``description`` changed on the exact same focused control/slot."""
+        if prev_obs is None or snapshot is None:
+            return False
+        if getattr(prev_obs, 'description', None) == getattr(snapshot, 'description', None):
+            return False
+        for attr in (
+            'screen_kind', 'root_class', 'screen_label', 'section_name', 'section_label',
+            'popup_label', 'control_name', 'control_class', 'texts', 'focused_index',
+            'slot_id', 'enabled', 'toggled', 'expanded',
+            'is_text_input', 'input_value', 'is_editing',
+        ):
+            if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
+                return False
+        return True
+
+    @staticmethod
+    def _needs_mission_category_settle(snapshot) -> bool:
+        """True when Transactions MissionCategoryItem is mid-transition (title-only or mixed stale/new)."""
+        if snapshot is None:
+            return False
+        cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
+        if cls != 'MissionCategoryItem':
+            return False
+        texts = [
+            t.strip() for t in (getattr(snapshot, 'texts', ()) or ())
+            if isinstance(t, str) and t.strip()
+        ]
+        if len(texts) <= 1:
+            return True
+        has_count = any(t.isdigit() for t in texts[1:])
+        has_empty_msg = any('no outstanding' in t.casefold() for t in texts[1:])
+        return has_count and has_empty_msg
+
+    @staticmethod
+    def _needs_mission_board_entry_hydrate(prev_obs, snapshot) -> bool:
+        """True when MissionBoardApp opens on the initial '0 /0' placeholder before server digest hydrates."""
+        if snapshot is None:
+            return False
+        if getattr(snapshot, 'root_class', None) != 'MissionBoardApp':
+            return False
+        if prev_obs is not None and getattr(prev_obs, 'root_class', None) == 'MissionBoardApp':
+            return False
+        cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
+        if cls != 'MissionCategoryButton':
+            return False
+        texts = [
+            t.strip() for t in (getattr(snapshot, 'texts', ()) or ())
+            if isinstance(t, str) and t.strip()
+        ]
+        return len(texts) >= 3 and '0' in texts[1:] and '/0' in texts[1:]
+
+    @staticmethod
+    def _needs_outfitting_group_settle(prev_obs, snapshot) -> bool:
+        """True when Outfitting3App ItemSlotGroupButton changed index before sibling tooltip caught up."""
+        if prev_obs is None or snapshot is None:
+            return False
+        if (getattr(prev_obs, 'root_class', None) != 'Outfitting3App'
+                or getattr(snapshot, 'root_class', None) != 'Outfitting3App'):
+            return False
+        prev_cls = (getattr(prev_obs, 'control_class', None) or '').rsplit('::', 1)[-1]
+        cur_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
+        if prev_cls != 'ItemSlotGroupButton' or cur_cls != 'ItemSlotGroupButton':
+            return False
+        prev_idx = getattr(prev_obs, 'focused_index', None)
+        cur_idx = getattr(snapshot, 'focused_index', None)
+        if type(prev_idx) is not int or type(cur_idx) is not int or prev_idx == cur_idx:
+            return False
+        prev_texts = tuple(
+            t.strip().casefold() for t in (getattr(prev_obs, 'texts', ()) or ())
+            if isinstance(t, str) and t.strip()
+        )
+        cur_texts = tuple(
+            t.strip().casefold() for t in (getattr(snapshot, 'texts', ()) or ())
+            if isinstance(t, str) and t.strip()
+        )
+        return bool(prev_texts and prev_texts == cur_texts)
+
+    @staticmethod
+    def _needs_intra_screen_ui_root_refresh(
+        snap_root_cls: str,
+        snapshot,
+        prev_obs,
+        last_ui_root,
+        *,
+        elapsed_since_poll: float,
+    ) -> bool:
+        """True only when the focused control consumes dynamic per-focus UIRootHub fields."""
+        ctl_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1].casefold()
+        sec_nm = (getattr(snapshot, 'section_name', None) or '').casefold()
+        ctl_nm = getattr(snapshot, 'control_name', None) or ''
+        prev_pop = getattr(prev_obs, 'popup_label', None) if prev_obs is not None else None
+        cur_pop = getattr(snapshot, 'popup_label', None)
+        focus_changed = (
+            prev_obs is None
+            or getattr(prev_obs, 'signature', None) != getattr(snapshot, 'signature', None)
+        )
+
+        if snap_root_cls == 'Outfitting3App':
+            outf_v = getattr(last_ui_root, 'outfitting', None)
+            if outf_v is None or (not outf_v.ship_name and outf_v.credits_balance <= 0):
+                return elapsed_since_poll >= 0.45
+            if prev_pop is not None and cur_pop is None:
+                return True
+            if ctl_cls == 'itemslot':
+                txts = getattr(snapshot, 'texts', ()) or ()
+                if any(t in ('점유됨', 'Occupied') for t in txts) and elapsed_since_poll >= 2.0:
+                    return True
+                return False
+            if ctl_cls == 'shopitem':
+                return focus_changed and elapsed_since_poll >= 0.20
+            return False
+
+        if snap_root_cls == 'MissionBoardApp':
+            if any(k in (ctl_cls + ' ' + sec_nm) for k in ('detail', 'reward', 'complete', 'accept')):
+                return focus_changed and elapsed_since_poll >= 0.25
+            cur_txts = [
+                t.strip() for t in (getattr(snapshot, 'texts', ()) or ())
+                if isinstance(t, str) and t.strip()
+            ]
+            cur_is_zero_placeholder = ('0' in cur_txts[1:] and '/0' in cur_txts[1:])
+            if 'missioncategorybutton' in ctl_cls and not cur_is_zero_placeholder:
+                if (prev_obs is not None
+                        and getattr(prev_obs, 'root_class', None) == 'MissionBoardApp'):
+                    prev_txts = [
+                        t.strip() for t in (getattr(prev_obs, 'texts', ()) or ())
+                        if isinstance(t, str) and t.strip()
+                    ]
+                    if '0' in prev_txts[1:] and '/0' in prev_txts[1:]:
+                        return True
+                mb_cached = getattr(last_ui_root, 'mission_board', None)
+                mb_cats = getattr(mb_cached, 'categories', ()) or ()
+                mb_unhydrated = (
+                    mb_cached is None
+                    or not mb_cats
+                    or all(
+                        (getattr(c, 'max_available', 0) == 0 and getattr(c, 'current_available', 0) == 0)
+                        for c in mb_cats
+                    )
+                )
+                if mb_unhydrated and elapsed_since_poll >= 0.25:
+                    return True
+            return False
+
+        if snap_root_cls in ('CockpitExternalPanelApp', 'CockpitLeftPanelApp'):
+            if 'transaction' in sec_nm or 'mission' in sec_nm:
+                return focus_changed and elapsed_since_poll >= 0.25
+            return False
+
+        if snap_root_cls == 'MapUIApp':
+            if ctl_nm == 'map_selection':
+                return focus_changed and elapsed_since_poll >= 0.25
+            return False
+
+        return False
+
+    def _publish(self, snapshot, completed_ns: int, stamp, *, gui_focus_epoch: int | None = None) -> bool:
+        from native.scaleform.focus_format import format_ui_focus
+        with self._lock:
+            self._sync_input_locked()
+            if (self._cancel.is_set() or (self._host_stop is not None and self._host_stop.is_set())
+                    or self._paused_for_dashboard or not self._input_allows_locked(stamp)):
+                return False
+            if gui_focus_epoch is not None and gui_focus_epoch != self._gui_focus_epoch:
+                return False
+            if self._gui_focus is None and getattr(snapshot, 'screen_kind', None) == 'cockpit_panel':
+                return False
+            if snapshot.signature == self._announced_sig or self._is_transient_index_drop(self._prev_announced, snapshot):
+                self._transition_candidate_sig = None
+                self._transition_candidate_since_ns = None
+                self._transition_confirm_pending = False
+                self._current_snapshot = snapshot
+                self._current_completed_ns = completed_ns
+                self._current_stamp = stamp
+                now_ti = bool(getattr(snapshot, 'is_text_input', False))
+                ti_changed = (now_ti != self._in_text_input)
+                self._in_text_input = now_ti
+                if ti_changed:
+                    self.publication_ready.set()
+                self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+                return False
+            baseline = self._prev_announced if self._prev_announced is not None else self._current_snapshot
+            mb_hydrating = self._needs_mission_board_entry_hydrate(baseline, snapshot)
+            if (self._needs_submenu_transition_confirm(baseline, snapshot)
+                    or self._needs_mission_category_settle(snapshot)
+                    or self._needs_outfitting_group_settle(baseline, snapshot)
+                    or mb_hydrating):
+                confirm_s = 0.45 if mb_hydrating else self.SUBMENU_TRANSITION_CONFIRM_S
+                confirm_ns = int(confirm_s * 1_000_000_000)
+                if self._transition_candidate_sig != snapshot.signature:
+                    self._transition_candidate_sig = snapshot.signature
+                    self._transition_candidate_since_ns = completed_ns
+                    self._transition_confirm_pending = True
+                    return False
+                elapsed_ns = (
+                    completed_ns - self._transition_candidate_since_ns
+                    if self._transition_candidate_since_ns is not None
+                    else 0
+                )
+                if elapsed_ns < confirm_ns:
+                    self._transition_confirm_pending = True
+                    return False
+            self._transition_candidate_sig = None
+            self._transition_candidate_since_ns = None
+            self._transition_confirm_pending = False
+            self._current_snapshot = snapshot
+            self._current_completed_ns = completed_ns
+            self._current_stamp = stamp
+            now_ti = bool(getattr(snapshot, 'is_text_input', False))
+            ti_changed = (now_ti != self._in_text_input)
+            self._in_text_input = now_ti
+            if ti_changed:
+                self.publication_ready.set()
+            self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+            is_outf = getattr(snapshot, 'root_class', None) == 'Outfitting3App'
+            intra_outf_return = bool(is_outf and self._prev_announced is None and self._outfitting_header_announced)
+            prev_for_format = (
+                SimpleNamespace(
+                    root_class='Outfitting3App',
+                    screen_label=snapshot.screen_label,
+                    section_name=None,
+                    popup_label=None,
+                    description=None,
+                    is_text_input=False,
+                )
+                if intra_outf_return
+                else self._prev_announced
+            )
+            base_text = format_ui_focus(snapshot, prev_obs=prev_for_format, verbosity=self._verbosity)
+            if not base_text:
+                return False
+            text = base_text
+            used_ui_root = None
+            if self._ui_root_usable_locked(getattr(snapshot, 'root_class', None), completed_ns):
+                try:
+                    cur_outf_hdr: str | None = None
+                    prev_for_enrich = self._prev_announced
+                    if is_outf and getattr(self._last_ui_root_snapshot, 'outfitting', None) is not None:
+                        cur_outf_hdr = _root_hub_mod().format_outfitting_header(self._last_ui_root_snapshot.outfitting)
+                        if intra_outf_return and cur_outf_hdr and cur_outf_hdr == self._last_outfitting_header_text:
+                            prev_for_enrich = prev_for_format
+                    enriched = _root_hub_mod().enrich_focus_text_from_ui_root(
+                        snapshot,
+                        self._last_ui_root_snapshot,
+                        text,
+                        prev_obs=prev_for_enrich,
+                    )
+                    if is_outf and cur_outf_hdr and cur_outf_hdr in enriched:
+                        self._outfitting_header_announced = True
+                        self._last_outfitting_header_text = cur_outf_hdr
+                    text = enriched
+                    used_ui_root = self._last_ui_root_snapshot
+                except Exception:
+                    pass
+            # If only ``description`` refreshed 1 frame later on the same control (e.g. Outfitting
+            # ItemSlot stats catching up while omitted in normal verbosity) and the final spoken
+            # text (including UIRootHub enrichment) is unchanged, absorb the updated snapshot
+            # silently so repeat(full=True) gets fresh specs without double-speaking the slot.
+            if self._is_description_only_refresh(self._prev_announced, snapshot):
+                prev_same_ctx = format_ui_focus(
+                    self._prev_announced, prev_obs=self._prev_announced, verbosity=self._verbosity,
+                )
+                prev_same_ctx_text = prev_same_ctx
+                if prev_same_ctx and self._prev_announced_ui_root is not None:
+                    try:
+                        prev_same_ctx_text = _root_hub_mod().enrich_focus_text_from_ui_root(
+                            self._prev_announced,
+                            self._prev_announced_ui_root,
+                            prev_same_ctx,
+                            prev_obs=self._prev_announced,
+                        )
+                    except Exception:
+                        pass
+                if prev_same_ctx == base_text and prev_same_ctx_text == text:
+                    self._announced_sig = snapshot.signature
+                    self._prev_announced = snapshot
+                    self._prev_announced_ui_root = used_ui_root
+                    self._current_ui_root = used_ui_root
+                    return False
+            self._current_ui_root = used_ui_root
+            self._seq += 1
+            now = datetime.now(timezone.utc)
+            lease = SpeechLease(
+                self._context.build_id,
+                self._context.session_id,
+                self._context.generation,
+                'current_menu',
+                self._seq,
+                now.isoformat(),
+                (now + timedelta(seconds=5)).isoformat(),
+            )
+            message = SpeechMessage(text, 50, f'ui_focus:{self._run_id}:{self._seq}', lease=lease)
+            self._current_message = message
+            self._pending = message
+            self._record('ui_focus_verified', snapshot=snapshot.to_record(), text=text)
+            self.publication_ready.set()
+            return True
+
+    def _publish_async_ui_root_header(self, snapshot, completed_ns: int, stamp, header_text: str, *, gui_focus_epoch: int | None = None) -> bool:
+        """Speak one deferred UIRootHub header (e.g. Outfitting ship/balance/rebuy) when async server data finishes mounting."""
+        if not header_text:
+            return False
+        with self._lock:
+            self._sync_input_locked()
+            if (self._cancel.is_set() or (self._host_stop is not None and self._host_stop.is_set())
+                    or self._paused_for_dashboard or not self._input_allows_locked(stamp)):
+                return False
+            if gui_focus_epoch is not None and gui_focus_epoch != self._gui_focus_epoch:
+                return False
+            if self._pending is not None or self._current_message is not None:
+                return False
+            self._current_snapshot = snapshot
+            self._current_completed_ns = completed_ns
+            self._current_stamp = stamp
+            self._seq += 1
+            now = datetime.now(timezone.utc)
+            lease = SpeechLease(
+                self._context.build_id,
+                self._context.session_id,
+                self._context.generation,
+                'current_menu',
+                self._seq,
+                now.isoformat(),
+                (now + timedelta(seconds=5)).isoformat(),
+            )
+            message = SpeechMessage(header_text, 45, f'ui_root_header:{self._run_id}:{self._seq}', lease=lease)
+            self._current_message = message
+            self._pending = message
+            self._record('ui_root_header_verified', snapshot=snapshot.to_record(), text=header_text)
+            self.publication_ready.set()
+            return True
+
+    def _wait_slice(self, input_epoch: int | None, delay: float, *, ui_press_epoch: tuple[int, int] | None = None) -> None:
+        deadline = time.monotonic() + delay
+        while not self._cancel.is_set() and (self._host_stop is None or not self._host_stop.is_set()):
+            if self._wake.is_set():
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            step = min(remaining, 0.04)
+            gate = self._input_gate
+            if gate is None:
+                self._cancel.wait(step)
+            elif ui_press_epoch is not None and hasattr(gate, 'wait_for_ui_change'):
+                gate.wait_for_ui_change(ui_press_epoch, step, cancelled=self._cancel, wake=self._wake)
+                if gate.ui_press_epoch() != ui_press_epoch:
+                    return
+            else:
+                gate.wait_for_epoch_change(input_epoch, step, cancelled=self._cancel)
+                if gate.status()['epoch'] != input_epoch:
+                    return
+
+    def _wait_unobservable(self, delay: float) -> None:
+        """Wait while keys are held or game is unfocused without waking on 30Hz key repeats."""
+        deadline = time.monotonic() + delay
+        while not self._cancel.is_set() and (self._host_stop is None or not self._host_stop.is_set()):
+            if self._wake.is_set():
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            step = min(remaining, 0.05)
+            gate = self._input_gate
+            if gate is None:
+                self._cancel.wait(step)
+            else:
+                gate.wait_until_observable(step, cancelled=self._cancel, wake=self._wake)
+                state = gate.status()
+                if state['ready'] or state['stopped'] or state['error'] is not None or self._wake.is_set():
+                    return
+
+    def _wait_foreground(self, delay: float) -> None:
+        """Wait for game foreground activation (ignoring held flight keys) or terminal gate state."""
+        deadline = time.monotonic() + delay
+        while not self._cancel.is_set() and (self._host_stop is None or not self._host_stop.is_set()):
+            if self._wake.is_set():
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            step = min(remaining, 0.05)
+            gate = self._input_gate
+            if gate is None:
+                self._cancel.wait(step)
+            else:
+                gate.wait_until_foreground(step, cancelled=self._cancel, wake=self._wake)
+                state = gate.status()
+                if (gate.is_foreground_active() or state['stopped']
+                        or state['error'] is not None or self._wake.is_set()):
+                    return
+
+    def _backoff_if_gate_terminal(self, delay: float = 0.05) -> None:
+        """Back off briefly when InputEpochGate is in a terminal stopped/error state."""
+        gate = self._input_gate
+        if gate is None:
+            return
+        gstate = gate.status()
+        if (gstate['stopped'] or gstate['error'] is not None) and not (
+                self._cancel.is_set()
+                or (self._host_stop is not None and self._host_stop.is_set())):
+            self._wake.wait(delay)
+
+    def _wait_paused(self, delay: float) -> None:
+        deadline = time.monotonic() + delay
+        while not self._cancel.is_set() and (self._host_stop is None or not self._host_stop.is_set()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if self._wake.wait(min(remaining, 0.05)):
+                return
+
+    @staticmethod
+    def _is_full_orbital_snapshot(snap) -> bool:
+        return bool(
+            getattr(snap, 'altitude_text', None) is not None
+            or getattr(snap, 'gravity_g', None) is not None
+            or getattr(snap, 'landing_guide_shown', False)
+            or getattr(snap, 'rate_of_descent_shown', False)
+            or not getattr(snap, 'active', False)
+        )
