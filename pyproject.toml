@@ -4,8 +4,9 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "elite-dangerous-access"
-version = "0.1.0"
+version = "1.0.0-beta.1"
 description = "Screen-reader (NVDA) and 3D spatial audio accessibility mod for Elite Dangerous (Windows x64)"
+license = {text = "GPL-3.0-or-later"}
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "prismatoid>=0.18",

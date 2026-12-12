@@ -35,7 +35,18 @@ Verified for Live 4.x ship gameplay (including Odyssey 4.5 / `Law & Disorder`, b
 
 ---
 
-## 3. Upcoming & In-Progress Features (Not Yet Merged to `main`)
+## 3. Before 1.0 Final Release — Voluntary Community Contribution
+
+Before reaching `v1.0.0` final, we plan to add one lightweight, strictly opt-in way for players to give back to the wider **Elite Dangerous** community:
+
+1. **Opt-In EDDN (Elite Dangerous Data Network) Data Sharing (Disabled by Default):**
+   - A single accessible checkbox in the launcher (`Contribute anonymized market and system data to EDDN`), **strictly off by default** so players who do not opt in send zero network traffic.
+   - Reuses the official `Journal.*.log`, `Market.json`, `Outfitting.json`, and `Shipyard.json` files the mod already reads—helping keep shared community tools such as **Inara**, **Spansh**, and **EDSM** fresh simply by docking and flying, without installing or configuring a separate third-party uploader.
+   - Privacy-first and schema-validated: never sends commander names or personal logs, uses an anonymized uploader hash, and validates strictly against official EDDN schemas.
+
+---
+
+## 4. Upcoming & In-Progress Features (Not Yet Merged to `main`)
 
 1. **Odyssey On-Foot Accessibility (In Separate Active Development):**
    - Developed on a dedicated branch and **not yet merged into `main`**.
@@ -49,7 +60,7 @@ Verified for Live 4.x ship gameplay (including Odyssey 4.5 / `Law & Disorder`, b
 
 ---
 
-## 4. Planned Mid-Term Activities
+## 5. Planned Mid-Term Activities
 
 1. **Deep Exploration (FSS & DSS):**
    - Full Spectrum System Scanner (`FSS`) frequency tuning, signal source audio cues, body classification, and Detailed Surface Scanner (`DSS`) probe aiming and coverage feedback.
@@ -62,7 +73,7 @@ Verified for Live 4.x ship gameplay (including Odyssey 4.5 / `Law & Disorder`, b
 
 ---
 
-## 5. Long-Term & Community Goals
+## 6. Long-Term & Community Goals
 
 1. **Faster Patch-Day Turnaround:** Streamlined build-SHA-256 verification and clearer in-app notifications when a new Frontier update puts memory bridges in fail-closed mode.
 2. **Audio Customization & Community Sound Packs:** Expanded customization for combat SFX (`ELITE_ACCESS_COMBAT_SFX_DIR`) and spatial beacon timbre/volume profiles.

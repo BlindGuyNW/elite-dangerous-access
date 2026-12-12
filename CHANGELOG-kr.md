@@ -6,15 +6,16 @@
 
 ---
 
-## [미배포 — `0.1.0` 공개 베이스라인] - 2026-12-12
+## [1.0.0-beta.1] - 2026-12-12
 
 ### 주요 변경 사항
 
+- **Live 4.x 핵심 함선 플레이 루프 완주 마일스톤:** 초보자 성계 졸업, 다구간 무역, 함선 업그레이드, 미션 수행, 순수 수동 오디오 전투까지 핵심 함선 게임 루프를 실비행으로 검증.
 - **Odyssey 4.5 (`Law & Disorder`) 패치 대응 (`acfbf3b2...`):** 기존 Odyssey 4.4.2.1(`ed5a8f8c...`)과 함께 최신 Live 4.x 빌드의 검증된 vtable·풀·현지화·센서·Scaleform 테이블 지원 추가.
 - **게임 원본 문구 정렬 및 다중 OVL 재귀 토큰 해석:** 다중 OVL 문자열 테이블에서 Frontier 현지화 토큰을 안전 차단 방식으로 재귀 해석하고, `Status.json` `GUI_FOCUS` 패널명과 Scaleform 라벨을 게임 원본 문구와 일치시켰으며, 실시간 Scaleform 포커스 위에 DataStore 미션 템플릿이 덮어씌워지는 문제를 차단.
 - **통합 1-hop RAM 텔레메트리 (`ShipStateHub` 및 `DataFlowHub`):** 시계 동기화·안전 차단 가드를 갖춘 상시 읽기 전용 1-hop RAM 리더와 `LoadGame` 세션 상태 초기화 추가.
 - **향상된 3D 공간 오디오 및 전투 Phase 2A:** 공유 Synthizer HRTF 장애물·위험 천체 사운드스케이프 비콘, 순수 수동 오디오 전투 조준(2음 음정 1 kHz 조준선, 사격 원뿔 연속 락온 톤, 교체 가능 WAV 뱅크, 3D 적대 사운드스케이프, 항법/전투 아비터), `SensorSystem` 실거리(m) 접촉 추적, 매끄러운 전투 비콘 전환, `DefenceSystem` 폴백, 순수 비행축 OS 키 반복 억제, 동적 활성 키바인딩 안내 통합.
-- **순수 런타임 공개 저장소 분리:** 검증된 빌드별 vtable 테이블을 `native/singleton_recipes.py`로 분리(`native/sensor_recipes.py`와 동일 구조)하고 오프라인 역공학 스캐너를 공개 런타임 트리에서 제외.
+- **순수 런타임 공개 저장소 및 오픈소스 라이선스 적용:** 검증된 빌드별 vtable 테이블을 `native/singleton_recipes.py`로 분리(`native/sensor_recipes.py`와 동일 구조)하고 오프라인 역공학 스캐너를 공개 런타임 트리에서 제외했으며, 소스 코드에 `GNU GPL-3.0-or-later`(`LICENSE`), 동봉 `src/elite_access/assets/soundscape/*.wav`에 별도 비상업적 출처 표기(`ATTRIBUTION.md`), `vendor/nvda-controller`에 LGPL 2.1(`NOTICE.md`) 범위를 명시.
 
 ---
 

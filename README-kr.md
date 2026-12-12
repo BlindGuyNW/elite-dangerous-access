@@ -112,3 +112,11 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 ```
 
 `$env:ELITE_ACCESS_LANG='en'`으로도 동일하게 검증합니다. 자세한 기여 기준은 [개발자 가이드](developer-guide-kr.md)와 [AGENTS-kr.md](AGENTS-kr.md)를 참고하세요.
+
+---
+
+## 라이선스
+
+- **소스 코드:** **GNU General Public License v3.0 이상 (`GPL-3.0-or-later`)**이 적용됩니다([LICENSE](LICENSE) 참고). 별도 CLA 없이 외부 기여를 환영하며, 소스 공개 의무(카피레프트)를 통해 폐쇄형 상업적 사유화를 방지합니다.
+- **동봉 사운드스케이프 오디오 자산:** `src/elite_access/assets/soundscape/`의 `.wav` 파일은 GPL-3.0-or-later 소스 라이선스에서 제외되며 별도의 비상업적 출처 표기 조건이 적용됩니다([ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md) 참고). 사용자가 원하는 `.wav` 파일로 자유롭게 교체할 수 있습니다.
+- **서드파티 라이브러리:** `vendor/nvda-controller`는 **LGPL 2.1**이 적용됩니다([NOTICE.md](vendor/nvda-controller/NOTICE.md) 참고).

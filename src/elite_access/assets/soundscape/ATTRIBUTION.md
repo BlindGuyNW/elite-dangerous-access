@@ -4,3 +4,4 @@ The 3D spatial soundscape WAV assets in this directory (`hazard_star_loop.wav`, 
 
 - Source / Attribution: **elevenlabs.io**
 - Usage scope: Non-commercial accessibility mod (EliteDangerousAccess)
+- License boundary: These bundled `.wav` audio files are excluded from the repository's GNU GPL-3.0-or-later source-code license and remain subject to ElevenLabs' terms; players and contributors may replace them with their own `.wav` assets.

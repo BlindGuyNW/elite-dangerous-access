@@ -6,15 +6,16 @@ All notable changes to **EliteDangerousAccess** are documented in this file.
 
 ---
 
-## [Unreleased — `0.1.0` Public Baseline] - 2026-12-12
+## [1.0.0-beta.1] - 2026-12-12
 
 ### Highlights
 
+- **Live 4.x Core Ship Gameplay Loop Milestone:** Validated end-to-end across starter-district graduation, multi-hop trading, ship progression, mission running, and pure-audio manual combat.
 - **Odyssey 4.5 (`Law & Disorder`) Build Support (`acfbf3b2...`):** Verified build-bound vtable, pool, localization, sensor, and Scaleform tables for the latest Live 4.x patch alongside prior Odyssey 4.4.2.1 (`ed5a8f8c...`).
 - **Native In-Game Wording & Recursive Multi-OVL Token Resolution:** Added fail-closed Frontier token localization across multiple OVL string tables, aligned `Status.json` `GUI_FOCUS` panel names and Scaleform labels with native in-game wording, and stopped overlaying DataStore mission templates onto live Scaleform focus.
 - **Unified 1-Hop RAM Telemetry (`ShipStateHub` & `DataFlowHub`):** Added always-on read-only 1-hop RAM readers with clock-sync/fail-closed guards, zero-Journal fallback resilience, and clean `LoadGame` session state resets.
 - **Enhanced 3D Spatial Audio & Combat Phase 2A:** Added shared Synthizer HRTF obstacle/hazard soundscape beacons, pure-audio manual combat aiming (1 kHz stereo two-note crosshair, solid lock tone, swappable WAV SFX bank, 3D hostile soundscape, deterministic Navigation-vs-Combat arbiter), `SensorSystem` true-meter normal-space contacts, seamless combat handoff, `DefenceSystem` fallback, flight-axis OS key-repeat suppression, and dynamic active-binding hints in obstacle/combat alerts.
-- **Clean Public Runtime Repository Split:** Separated static build-bound vtable tables into `native/singleton_recipes.py` (matching `native/sensor_recipes.py`) and excluded offline reverse-engineering scanners from the public runtime tree.
+- **Clean Public Runtime Repository & Open-Source Licensing:** Separated static build-bound vtable tables into `native/singleton_recipes.py` (matching `native/sensor_recipes.py`), excluded offline reverse-engineering scanners from the public runtime tree, adopted `GNU GPL-3.0-or-later` (`LICENSE`) for source code, and documented separate non-commercial attribution terms for bundled `src/elite_access/assets/soundscape/*.wav` (`ATTRIBUTION.md`) and LGPL 2.1 for `vendor/nvda-controller` (`NOTICE.md`).
 
 ---
 

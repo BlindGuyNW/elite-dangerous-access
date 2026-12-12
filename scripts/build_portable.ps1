@@ -212,7 +212,9 @@ try {
         'README-kr.md',
         'tutorial.md',
         'tutorial-kr.md',
-        'CHANGELOG.md'
+        'CHANGELOG.md',
+        'CHANGELOG-kr.md',
+        'LICENSE'
     )) {
         $srcFile = Join-Path $repoRoot $topFile
         if (Test-Path $srcFile) {

@@ -112,3 +112,11 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 ```
 
 Repeat with `$env:ELITE_ACCESS_LANG='ko'`. See [Developer Guide](developer-guide.md) and [AGENTS.md](AGENTS.md) for full contribution rules.
+
+---
+
+## License
+
+- **Source Code:** Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). This keeps the project permanently open source and prevents closed-source commercial appropriation while welcoming community PRs without a CLA.
+- **Bundled Soundscape Audio Assets:** The `.wav` files in `src/elite_access/assets/soundscape/` are excluded from the GPL-3.0-or-later source license and carry separate non-commercial attribution terms — see [ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md). Players may swap in their own `.wav` assets at any time.
+- **Third-Party Libraries:** `vendor/nvda-controller` is licensed under **LGPL 2.1** — see [NOTICE.md](vendor/nvda-controller/NOTICE.md).
