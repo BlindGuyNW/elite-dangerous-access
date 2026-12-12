@@ -1,0 +1,136 @@
+# EliteDangerousAccess — 개발자 가이드
+
+> **언어 / Language:** [English (developer-guide.md)](developer-guide.md) | 한국어 (developer-guide-kr.md)  
+> **관련 문서:** [README](README-kr.md) | [에이전트 및 기여 지침](AGENTS-kr.md) | [플레이어 튜토리얼](tutorial-kr.md) | [로드맵](docs/ROADMAP-kr.md) | [알려진 이슈](docs/KNOWN-ISSUES-kr.md)
+
+이 가이드는 공개 런타임 저장소 `elite-dangerous-access`의 구조, Windows x64 빌드 및 오프라인 테스트 실행 방법, 그리고 외부 리버스엔지니어링 덤프 없이 UI·텔레메트리·비행·전투 기능을 확장하는 절차를 설명합니다.
+
+---
+
+## 1. 저장소 구성
+
+모드를 빌드·테스트·확장하는 데 필요한 모든 정보는 Git에 추적된 소스 파일 안에 들어 있습니다.
+
+- `src/elite_access/` — 제품 런타임(`runtime/`), UI 폴링·제공자(`ui/`), 공식 Journal·Status·Cargo·NavRoute·ModulesInfo 리더, `/` 모달 대시보드(`dashboard.py`, `dashboard_input.py`), 비행·행성·자세·도킹·함선 컴퓨터 모니터, 순수 오디오 전투 모듈(`combat_audio.py`, `combat_sfx.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`), 향상된 3D HRTF 비콘(`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`), Prism/NVDA 음성 서비스, 창 전용 `wxPython` 실행기 GUI, `EliteAccessKeyboard` v2 프리셋 생성기, 한/영 다국어(`i18n.py`).
+- `native/` — 순수 읽기 전용 C++ 수집기(`collector.cpp`), 모듈화된 Scaleform AS3 UI·HUD 패키지(`native/scaleform/`), 단일 읽기 전용 런타임 허브(`native/ui_root/`의 `UIRootHub`, `native/ship_state/`의 `ShipStateHub`, `native/data_flow/`의 `DataFlowHub`), 검증된 네이티브 3D·텔레메트리 브리지(`radar_bridge.py`, `sensor_bridge.py`, `collision_bridge.py`, `docking_bridge.py`, `datastore_bridge.py`, `status_bridge.py`, `localisation_bridge.py`, `frontier_tokens.py`), 빌드 SHA-256 기반 검증 테이블(`singleton_recipes.py`, `sensor_recipes.py`, `as3_catalog.py`), 합성 오프라인 단위 테스트(`test_*.py`).
+- `runner/` — 창·런처 UIA 검사와 안전한 입력 관찰을 위한 읽기 전용 C++ 데스크톱 헬퍼(`desktop.cpp`).
+- `scripts/` — 재현 가능한 포터블 릴리스 빌더(`build_portable.ps1`).
+- `tests/` — 모니터, 음성, 대시보드, 다국어, 단축키, 포터블 패키징, 런타임 동작을 검증하는 오프라인 단위 테스트.
+- `docs/` — 한/영 프로젝트 로드맵([docs/ROADMAP-kr.md](docs/ROADMAP-kr.md))과 알려진 이슈([docs/KNOWN-ISSUES-kr.md](docs/KNOWN-ISSUES-kr.md)).
+
+빌드 산출물(`build/`, `native/build/`), 가상환경(`.venv/`), 실행 중 생성 데이터(`runtime/`)는 `.gitignore`로 제외됩니다.
+
+---
+
+## 2. 필수 환경 및 초기 설정
+
+### 요구 사항
+1. **OS:** Windows 10/11 x64.
+2. **Python:** 3.11 (`pyproject.toml`에서 `>=3.11,<3.12` 고정), `uv` 관리.
+3. **C++ 컴파일러:** Visual Studio 2022 Build Tools (**C++를 사용한 데스크톱 개발**, x64 MSVC).
+4. **스크린 리더(실게임용):** NVDA (Prism이 자동 연동되며, 오프라인 단위 테스트는 NVDA 없이 실행됩니다).
+
+### 초기 설정 명령
+저장소 루트에서 PowerShell로 실행합니다.
+
+```powershell
+# 1. Python 3.11 가상환경 생성·동기화
+uv sync --python 3.11
+
+# 2. 순수 읽기 전용 C++ 메모리 수집기 빌드 및 자체 테스트
+./native/build.ps1 -Test
+
+# 3. 데스크톱 헬퍼 빌드
+./runner/build.ps1
+
+# 4. 문법 검사 및 한/영 오프라인 테스트 (6절 참고)
+uv run python -m compileall -q native src tests access.py access_gui.py
+```
+
+---
+
+## 3. 시스템 아키텍처
+
+런타임은 순수 읽기 전용 프로세스 텔레메트리와 공식 게임 파일, 초저지연 NVDA 음성, 3D 공간 오디오를 결합합니다.
+
+1. **네이티브 읽기 전용 메모리 수집기 (`native/collector.cpp`):**
+   - `OwnedProcessHandle.attach_readonly`(`src/elite_access/windows.py`)로 오직 `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE` 권한만 사용해 `EliteDangerous64.exe`에 연결합니다.
+   - 배치 패킷(`begin_fast`), 포인터 앵커 검증(`PacketAnchorChanged` 안전 재시도), 엄격한 `EliteDangerous64.exe` SHA-256 빌드 일치 검증(`ed5a8f8c...` Odyssey 4.4.2.1 및 `acfbf3b2...` Odyssey 4.5 / `Law & Disorder`)을 통해 미검증 패치에 오프셋이 잘못 적용되는 일을 원천 차단합니다.
+2. **Scaleform AS3 UI, 토큰 현지화 및 `UIRootHub` (`native/scaleform/`, `native/ui_root/`, `native/localisation_bridge.py`, `native/frontier_tokens.py`, `src/elite_access/ui/`):**
+   - `GuiFocus`와 모달 우선순위(`DialogBoxApp` > `MainMenuApp` > 정거장 하위 앱·옵션·재배치 > `StationMenu2App`·콕핏 패널 > 도킹 서비스)로 활성 Scaleform 루트를 선택합니다.
+   - O(1) `FocusManager.instance._currentFocus` 고속 경로를 우선 사용하고, 필요 시 가지치기된 디스플레이 트리 탐색으로 폴백합니다.
+   - 다중 OVL 문자열 테이블에서 Frontier 현지화 토큰을 재귀적으로 해석하며, 미검증 포인터는 안전 차단하고 게임 원본 문구를 그대로 유지합니다.
+3. **통합 네이티브 텔레메트리 허브 및 3D 브리지 (`native/ship_state/`, `native/data_flow/`, `native/*_bridge.py`):**
+   - `ShipStateHub` 및 `DataFlowHub`: 함선 물리, 연료, 열, 보호막, 선체, 화물, 방어, FSD, 미션, 항로, 정거장 데이터를 1-hop Cobra `.data` 풀에서 상시 읽습니다.
+   - `radar_bridge.py` 및 `sensor_bridge.py`: `RadarRenderSystem` 함선 기준 3D 블립과 `SensorSystem` 일반 우주 실거리(m) 접촉·변환 행렬을 읽습니다.
+   - `collision_bridge.py`: `CollisionWarning` 전방 충돌·근접 상태, 충돌 거리·법선, 함선 4x4 월드 변환을 읽습니다.
+   - `docking_bridge.py`: `DockingHudCtrl` -> `ShipDockingComponent`로 수동 도킹 패드 정렬(`pad_x/y/z`, 요 오차, 도킹 단계)을 읽습니다.
+   - `datastore_bridge.py` 및 `status_bridge.py`: 네이티브 C++ `DataStore`와 `StatusManager` 풀을 읽습니다.
+4. **공식 파일 텔레메트리 (`src/elite_access/state_catalog.py`, `official_data.py`, `ship_feedback.py`, `accessibility.py`):**
+   - `Journal.*.log`와 `Status.json`, `Cargo.json`, `NavRoute.json`, `ModulesInfo.json`을 UTC 시계 오차 보정(`OfficialClockSync`) 및 0바이트 재시도와 함께 안전하게 읽습니다.
+   - `Status.json`의 이산 `Flags` / `Flags2` 토글은 최소 지연으로 즉시 발화합니다.
+5. **런타임 코디네이터, 모니터, 공간 오디오 및 UI (`src/elite_access/`):**
+   - `src/elite_access/runtime/`: 폴링, 단축키(`DashboardKeyGate` 및 비행축 OS 키 반복 억제), 음성 전달, 게임 무중단 연결·해제를 조율하는 모듈형 `ProductWorker`.
+   - 비행·전술 모니터: `flight_monitor.py`, `planetary_monitor.py`, `attitude_monitor.py`, `docking_monitor.py`, `ship_computer_monitor.py`, `post_jump_avoidance.py`, `obstacle_avoidance.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`.
+   - 오디오·음성: `speech_service.py`(`prismatoid` -> NVDA)와 단일 공유 `synthizer` HRTF 컨텍스트(`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`, `combat_audio.py`, `combat_sfx.py`).
+   - 사용자 제어: `dashboard.py`(`/` 모달 대시보드 + 22개 함선 제어), `keyboard_preset.py`(`EliteAccessKeyboard` v2), `launcher_window.py`(`wxPython` GUI), `i18n.py`(한/영).
+
+---
+
+## 4. 오프라인으로 기능 추가·수정하기
+
+### A. Scaleform UI 리더 수정
+1. `native/scaleform/`에서 대상 화면·HUD 모듈(`labels.py`, `screens/`, `hud/`, `focus*.py`, `root_select.py`)을 찾습니다.
+2. 게임 원본 라벨은 그대로 두고, 모드 자체 보조어(단위, 순번, 아이콘 전용 폴백 등)에만 `_pick(ko, en)` / `_t(ko, en, ...)`을 사용합니다.
+3. `native/test_scaleform_ui_handler.py` 또는 `native/test_stage2_scaleform_ui.py`에 합성 테스트를 추가하고 `ELITE_ACCESS_LANG=ko`와 `en` 양쪽에서 확인합니다.
+
+### B. Journal 또는 `Status.json` 기능 추가
+1. `src/elite_access/state_catalog.py`와 `src/elite_access/ship_feedback.py`를 확인합니다.
+2. 임의 번역보다 공식 `*_Localised` 필드를 우선 사용합니다.
+3. `tests/test_ship_feedback.py`, `tests/test_accessibility.py`, `tests/test_re_flags2_and_rare_events.py`에 회귀 테스트를 추가합니다.
+
+### C. 대시보드 항목 또는 `왼쪽 Alt` 비행 단축키 추가
+1. `FLIGHT_HOTKEY_MAP`(`src/elite_access/dashboard_input.py`)에 등록합니다(오른쪽 Alt 한/영 키를 건드리지 않도록 반드시 왼쪽 Alt만 사용).
+2. `HotkeysMixin._handle_hud_hotkey`(`src/elite_access/runtime/hotkeys.py`)에 핸들러를 연결합니다.
+3. `dashboard_help_text()`(`src/elite_access/dashboard.py`, 한/영 모두)와 `README*.md`, `tutorial*.md`를 함께 갱신합니다.
+
+### D. 네이티브 3D 브리지 또는 텔레메트리 허브 수정
+1. 검증된 구조체 오프셋과 좌표축 규약은 각 브리지 모듈 상단 독스트링에 정리되어 있습니다.
+2. 모든 리더는 순수 읽기 전용·안전 차단(빌드 SHA-256, 포인터 정렬, 경계, 유한 부동소수점 검증) 원칙을 유지합니다.
+3. `native/test_radar_bridge.py`, `native/test_docking_bridge.py`, `native/test_collision_bridge.py`, `native/test_native_root_hub.py`, `native/test_ship_state_hub.py`에 합성 버퍼 테스트를 추가합니다.
+
+---
+
+## 5. 새 게임 패치 대응
+
+Frontier가 새 `EliteDangerous64.exe` 패치를 배포하면 실행 파일 SHA-256이 바뀌고, 메모리 브리지는 안전을 위해 새 빌드가 검증될 때까지 자동으로 비활성화(fail-closed)됩니다.
+
+1. 공식 `Journal`, `Status.json`, `Cargo.json`, `NavRoute.json`, `ModulesInfo.json` 기반 안내는 메모리 오프셋 없이 계속 동작합니다.
+2. 새 빌드 SHA-256 검증이 끝나면 `native/singleton_recipes.py`, `native/sensor_recipes.py`, `native/datastore_bridge.py`, `native/docking_bridge.py`, `native/collision_bridge.py`, `native/status_bridge.py`, `native/localisation_bridge.py`, `native/ship_state/constants.py`, `native/ui_root/views.py`, `native/data_flow/*.py`, `native/as3_catalog.py`의 빌드별 테이블을 갱신합니다.
+3. 포터블 릴리스 태그를 올리기 전에 한/영 오프라인 전체 테스트와 읽기 전용 실게임 스모크 검증을 통과시킵니다.
+
+---
+
+## 6. 테스트, 로컬 실행 및 코드 즉시 반영
+
+### 오프라인 검증 명령 (CI 동일)
+```powershell
+# 문법 검사
+uv run python -m compileall -q native src tests access.py access_gui.py
+
+# 전체 오프라인 테스트 (한국어)
+$env:ELITE_ACCESS_LANG='ko'
+uv run python -m unittest discover -s tests -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+
+# 전체 오프라인 테스트 (영어)
+$env:ELITE_ACCESS_LANG='en'
+uv run python -m unittest discover -s tests -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+```
+
+### 실행 중인 게임과 함께 라이브 테스트하기
+- `EliteDangerousAccess.bat` 또는 `uv run python access_gui.py`(CLI: `uv run python access.py start`)로 실행기를 엽니다.
+- `attach_readonly` 방식이므로 게임을 켜 둔 상태로 Python 코드를 수정해도 게임이 종료되지 않습니다.
+- **중요:** GUI 창 안의 워커 재시작 버튼만 눌러서는 수정된 `.py` 파일이 다시 로드되지 않습니다. 게임은 그대로 두고 실행기 창만 `Alt+F4`로 닫은 뒤 `EliteDangerousAccess.bat`를 다시 실행하면 새 코드가 즉시 적용됩니다.
+- 라이브 포커스·발화·저널 로그는 `runtime/sessions/<session_id>/.../observations.jsonl`에서 확인할 수 있습니다.

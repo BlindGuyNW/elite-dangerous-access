@@ -1,0 +1,39 @@
+# EliteDangerousAccess — Code QA Baseline
+
+> **Language / 언어:** English (default) | [한국어 (CODE-QA-kr.md)](CODE-QA-kr.md)  
+> **Related Docs:** [README](README.md) | [AGENTS.md](AGENTS.md) | [Developer Guide](developer-guide.md) | [Known Issues](docs/KNOWN-ISSUES.md)
+
+Scope: Product runtime (`src/elite_access/`), Scaleform & native bridges (`native/`), desktop helper (`runner/`), portable packaging (`scripts/build_portable.ps1`), and offline test suites (`tests/`, `native/test_*.py`). Live automated QA harnesses and bot runners live outside this repository.
+
+---
+
+## 1. Core Quality Contracts
+
+Every change must preserve five non-negotiable contracts:
+
+1. **Non-Visual Operability & Agency:** A player using only NVDA speech and 3D spatial audio can perceive current screen focus, ship state, and alerts and act directly with keyboard controls.
+2. **Ultra-Low Latency:** Warm menu navigation, `Status.json` discrete toggles, `/` dashboard controls, and flight/combat warnings stay responsive without silent stalls, speech drops, or polling bloat.
+3. **Native UI Fidelity:** Every announcement comes from official game files or verified read-only process memory. Never fabricate missing states, never use OCR or visual classifiers, and never overwrite game-authored wording.
+4. **Pure Read-Only Process Inspection:** `native/collector.cpp` attaches with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE` only. Never inject, hook, patch, or write game memory.
+5. **Bilingual Parity (KO / EN):** Mod-authored chrome, coaching cues, and all repository documentation stay synchronized across English and Korean without leaking untranslated chrome strings.
+
+---
+
+## 2. Verification Layers
+
+Distinguish clearly between three verification layers and never claim one substitutes for another:
+
+1. **Offline Automated Verification (CI & Local):** `compileall`, `tests/`, and the 8 core `native/test_*.py` suites passing under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en`.
+2. **Live Product-Mode Verification:** Observing unmodified product mode (`access.py` / `access-gui`) against a running game instance across speech logs, `Status.json`/Journal/Scaleform telemetry, and latency bounds.
+3. **Direct NVDA Player Acceptance:** Direct player verification of real-world usability, speech clarity, and 3D audio ergonomics.
+
+---
+
+## 3. PR Pass Gates & Retest-Gated Closure
+
+1. `compileall` succeeds across `native`, `src`, `tests`, `access.py`, and `access_gui.py`.
+2. Offline test suites pass under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en` locally and in `.github/workflows/offline-ci.yml`.
+3. Every bug fix includes an offline regression unit test reproducing the reported failure.
+4. PR bodies follow `.github/PULL_REQUEST_TEMPLATE.md` and link issues with `Refs #<issue>` (using `Fixes #<issue>` only when authorized to close on merge without waiting for live re-verification).
+5. Native C++ helpers (`native/build.ps1 -Test` or `runner/build.ps1`) rebuild cleanly when C++ sources change, and companion English/Korean documentation files stay in sync in the same PR.
+6. Automated QA checks (`eda-code-qa-bot[bot]` / `eda-qa-bot[bot]`) assist with static review and live retest tracking; final merge and release decisions always belong to the maintainer.

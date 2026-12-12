@@ -1,0 +1,136 @@
+# EliteDangerousAccess — Developer Guide
+
+> **Language / 언어:** English (default) | [한국어 (developer-guide-kr.md)](developer-guide-kr.md)  
+> **Related Docs:** [README](README.md) | [Agent & Contribution Guidelines](AGENTS.md) | [Player Tutorial](tutorial.md) | [Roadmap](docs/ROADMAP.md) | [Known Issues](docs/KNOWN-ISSUES.md)
+
+This guide explains how the public `elite-dangerous-access` runtime repository is structured, how to build and run offline tests on Windows x64, and how to extend UI, telemetry, flight, and combat features without requiring any external reverse-engineering dumps.
+
+---
+
+## 1. Repository Layout
+
+Everything needed to build, test, and extend the mod lives directly in tracked source files:
+
+- `src/elite_access/` — Product runtime (`runtime/`), UI polling/provider (`ui/`), official Journal/Status/Cargo/NavRoute/ModulesInfo readers, `/` modal dashboard (`dashboard.py`, `dashboard_input.py`), flight/planetary/attitude/docking/ship-computer monitors, pure-audio combat modules (`combat_audio.py`, `combat_sfx.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`), Enhanced 3D HRTF beacons (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`), Prism/NVDA speech service, `wxPython` window-only launcher GUI, `EliteAccessKeyboard` v2 preset generator, and EN/KO i18n (`i18n.py`).
+- `native/` — Pure read-only C++ collector (`collector.cpp`), modular Scaleform AS3 UI & HUD package (`native/scaleform/`), unified read-only runtime hubs (`native/ui_root/` for `UIRootHub`, `native/ship_state/` for `ShipStateHub`, `native/data_flow/` for `DataFlowHub`), verified native 3D & telemetry bridges (`radar_bridge.py`, `sensor_bridge.py`, `collision_bridge.py`, `docking_bridge.py`, `datastore_bridge.py`, `status_bridge.py`, `localisation_bridge.py`, `frontier_tokens.py`), verified build-SHA-256 offset tables (`singleton_recipes.py`, `sensor_recipes.py`, `as3_catalog.py`), and synthetic offline unit tests (`test_*.py`).
+- `runner/` — Read-only C++ desktop helper (`desktop.cpp`) for window/launcher UIA inspection and safe input observation.
+- `scripts/` — Reproducible portable release builder (`build_portable.ps1`).
+- `tests/` — Offline unit tests covering monitors, speech, dashboard, i18n, hotkeys, portable packaging, and runtime behavior.
+- `docs/` — Bilingual project roadmap ([docs/ROADMAP.md](docs/ROADMAP.md)) and known issues ([docs/KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md)).
+
+Compiled artifacts (`build/`, `native/build/`), virtual environments (`.venv/`), and generated session data (`runtime/`) are excluded via `.gitignore`.
+
+---
+
+## 2. Prerequisites & Local Setup
+
+### Requirements
+1. **OS:** Windows 10/11 x64.
+2. **Python:** 3.11 (`pyproject.toml` pins `>=3.11,<3.12`), managed with `uv`.
+3. **C++ Compiler:** Visual Studio 2022 Build Tools with the **Desktop development with C++** (x64 MSVC) workload.
+4. **Screen Reader (for live play):** NVDA (Prism bridges to NVDA automatically; offline unit tests run without NVDA).
+
+### Initial Setup Commands
+Run from the repository root in PowerShell:
+
+```powershell
+# 1. Create/sync the Python 3.11 virtual environment
+uv sync --python 3.11
+
+# 2. Build the read-only C++ memory collector and run its self-tests
+./native/build.ps1 -Test
+
+# 3. Build the desktop helper
+./runner/build.ps1
+
+# 4. Run syntax check and bilingual offline tests (see Section 6)
+uv run python -m compileall -q native src tests access.py access_gui.py
+```
+
+---
+
+## 3. System Architecture
+
+The runtime combines strictly read-only process telemetry with official game files, low-latency NVDA speech, and 3D spatial audio:
+
+1. **Native Read-Only Memory Collector (`native/collector.cpp`):**
+   - Opens `EliteDangerous64.exe` with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE` only (`OwnedProcessHandle.attach_readonly` in `src/elite_access/windows.py`).
+   - Uses batched read packets (`begin_fast`), pointer-anchor verification (`PacketAnchorChanged` fail-closed retry), and strict `EliteDangerous64.exe` SHA-256 build verification (`ed5a8f8c...` Odyssey 4.4.2.1 and `acfbf3b2...` Odyssey 4.5 / `Law & Disorder`) so offsets never apply to an unverified patch.
+2. **Scaleform AS3 UI, Token Localization & `UIRootHub` (`native/scaleform/`, `native/ui_root/`, `native/localisation_bridge.py`, `native/frontier_tokens.py`, `src/elite_access/ui/`):**
+   - Resolves the active Scaleform root from `GuiFocus` and modal priority (`DialogBoxApp` > `MainMenuApp` > station sub-apps / options / redeploy > `StationMenu2App` / cockpit panels > docked services).
+   - Uses an O(1) `FocusManager.instance._currentFocus` fast path before falling back to a pruned display-tree walk.
+   - Resolves Frontier localization tokens recursively across multiple OVL string tables while failing closed on unverified pointers and preserving native in-game wording.
+3. **Unified Native Telemetry Hubs & 3D Bridges (`native/ship_state/`, `native/data_flow/`, `native/*_bridge.py`):**
+   - `ShipStateHub` & `DataFlowHub`: Always-on 1-hop Cobra `.data` pool readers for ship physics, fuel, heat, shields, hull, cargo, defence, FSD, missions, route, and station data.
+   - `radar_bridge.py` & `sensor_bridge.py`: Reads `RadarRenderSystem` ship-local 3D blips and `SensorSystem` true-meter normal-space contacts and transforms.
+   - `collision_bridge.py`: Reads `CollisionWarning` forward-sweep obstruction/proximity states, hit distance/normals, and ship world 4x4 transform.
+   - `docking_bridge.py`: Reads `DockingHudCtrl` -> `ShipDockingComponent` for manual landing pad alignment (`pad_x/y/z`, yaw error, docking phase).
+   - `datastore_bridge.py` & `status_bridge.py`: Reads native C++ `DataStore` and `StatusManager` pools.
+4. **Official File Telemetry (`src/elite_access/state_catalog.py`, `official_data.py`, `ship_feedback.py`, `accessibility.py`):**
+   - Tails `Journal.*.log` and watches `Status.json`, `Cargo.json`, `NavRoute.json`, and `ModulesInfo.json` with UTC clock-skew calibration (`OfficialClockSync`) and progressive 0-byte retries.
+   - Discrete `Status.json` `Flags` / `Flags2` toggles speak immediately with minimal latency.
+5. **Runtime Coordinator, Monitors, Spatial Audio & UI (`src/elite_access/`):**
+   - `src/elite_access/runtime/`: Modular `ProductWorker` orchestrating polling, hotkeys (`DashboardKeyGate` with OS flight-axis key-repeat suppression), speech delivery, and non-destructive attach/detach.
+   - Flight & Tactical Monitors: `flight_monitor.py`, `planetary_monitor.py`, `attitude_monitor.py`, `docking_monitor.py`, `ship_computer_monitor.py`, `post_jump_avoidance.py`, `obstacle_avoidance.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`.
+   - Audio & Speech: `speech_service.py` (`prismatoid` -> NVDA) and shared `synthizer` HRTF context (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`, `combat_audio.py`, `combat_sfx.py`).
+   - User Controls: `dashboard.py` (`/` modal dashboard + 22 ship actions), `keyboard_preset.py` (`EliteAccessKeyboard` v2), `launcher_window.py` (`wxPython` GUI), `i18n.py` (EN/KO).
+
+---
+
+## 4. Extending Features Offline
+
+### A. Adding or Fixing a Scaleform UI Reader
+1. Locate the target screen or HUD helper in `native/scaleform/` (`labels.py`, `screens/`, `hud/`, `focus*.py`, `root_select.py`).
+2. Keep native in-game labels intact; use `_pick(ko, en)` / `_t(ko, en, ...)` only for mod-authored chrome (units, ordinals, icon-only fallbacks).
+3. Add an offline synthetic test in `native/test_scaleform_ui_handler.py` or `native/test_stage2_scaleform_ui.py` and verify in both `ELITE_ACCESS_LANG=ko` and `en`.
+
+### B. Adding a Journal or `Status.json` Feature
+1. Inspect `src/elite_access/state_catalog.py` and `src/elite_access/ship_feedback.py`.
+2. Prefer official `*_Localised` fields over custom translations.
+3. Add regression tests in `tests/test_ship_feedback.py`, `tests/test_accessibility.py`, or `tests/test_re_flags2_and_rare_events.py`.
+
+### C. Adding a Dashboard Item or `Left Alt` Flight Hotkey
+1. Register the key in `FLIGHT_HOTKEY_MAP` (`src/elite_access/dashboard_input.py`)—always Left Alt only so Right Alt (Korean IME toggle) is never intercepted.
+2. Wire the handler in `HotkeysMixin._handle_hud_hotkey` (`src/elite_access/runtime/hotkeys.py`).
+3. Update `dashboard_help_text()` (`src/elite_access/dashboard.py`, KO and EN) and sync `README.md`/`README-kr.md` and `tutorial.md`/`tutorial-kr.md`.
+
+### D. Modifying Native 3D Bridges or Telemetry Hubs
+1. Verified struct layouts and coordinate axes are documented in each bridge module's docstring.
+2. Keep every reader strictly read-only and fail-closed (validate build SHA-256, pointer alignment, bounds, and finite floats).
+3. Add synthetic buffer tests in `native/test_radar_bridge.py`, `native/test_docking_bridge.py`, `native/test_collision_bridge.py`, `native/test_native_root_hub.py`, or `native/test_ship_state_hub.py`.
+
+---
+
+## 5. Updating for a New Game Patch
+
+When Frontier releases a new `EliteDangerous64.exe` patch, its SHA-256 changes and memory-dependent bridges fail closed by design until re-verified for that exact build.
+
+1. Official Journal, `Status.json`, `Cargo.json`, `NavRoute.json`, and `ModulesInfo.json` announcements continue working without memory offsets.
+2. Once verified for the new build SHA-256, update the build-bound tables in `native/singleton_recipes.py`, `native/sensor_recipes.py`, `native/datastore_bridge.py`, `native/docking_bridge.py`, `native/collision_bridge.py`, `native/status_bridge.py`, `native/localisation_bridge.py`, `native/ship_state/constants.py`, `native/ui_root/views.py`, `native/data_flow/*.py`, and `native/as3_catalog.py`.
+3. Run the full bilingual offline test suite and live read-only smoke verification before tagging a new portable release.
+
+---
+
+## 6. Testing, Running Locally & Hot-Reloading
+
+### Offline Verification Commands (Matching CI)
+```powershell
+# Syntax check
+uv run python -m compileall -q native src tests access.py access_gui.py
+
+# Full offline tests (Korean)
+$env:ELITE_ACCESS_LANG='ko'
+uv run python -m unittest discover -s tests -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+
+# Full offline tests (English)
+$env:ELITE_ACCESS_LANG='en'
+uv run python -m unittest discover -s tests -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+```
+
+### Live Testing Against a Running Game
+- Launch the GUI launcher via `EliteDangerousAccess.bat` or `uv run python access_gui.py` (CLI: `uv run python access.py start`).
+- Because `attach_readonly` never owns or terminates the game process, you can edit Python files while Elite Dangerous stays open.
+- **Important:** Restarting the worker inside the GUI window does **not** reload modified `.py` files. Close only the launcher window (`Alt+F4`) and run `EliteDangerousAccess.bat` again to pick up code changes while the game remains running.
+- Inspect live diagnostics and speech/focus timelines in `runtime/sessions/<session_id>/.../observations.jsonl`.

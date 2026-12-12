@@ -1,0 +1,130 @@
+name: Portable Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (defaults to pyproject.toml version)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-portable:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync locked environment for offline QA gate
+        run: uv sync --frozen
+
+      - name: Syntax check Python modules
+        run: |
+          $compileTargets = @('native', 'src', 'tests', 'access.py', 'access_gui.py')
+          if (Test-Path 'research.py') {
+            $compileTargets += 'research.py'
+          }
+          uv run python -m compileall -q @compileTargets
+
+      - name: Run offline unit tests (Korean locale)
+        env:
+          ELITE_ACCESS_LANG: ko
+        run: uv run python -m unittest discover -s tests -q
+
+      - name: Run native bridge unit tests (Korean locale)
+        env:
+          ELITE_ACCESS_LANG: ko
+        run: uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+
+      - name: Run offline unit tests (English locale)
+        env:
+          ELITE_ACCESS_LANG: en
+        run: uv run python -m unittest discover -s tests -q
+
+      - name: Run native bridge unit tests (English locale)
+        env:
+          ELITE_ACCESS_LANG: en
+        run: uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+
+      - name: Determine release version
+        id: meta
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $tag = ''
+          if ($env:REF_TYPE -eq 'tag') {
+            $tag = $env:REF_NAME.Trim()
+            $ver = $tag.TrimStart('v')
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+            $ver = $env:INPUT_VERSION.Trim().TrimStart('v')
+            $tag = "v$ver"
+          } else {
+            $content = Get-Content -Path pyproject.toml -Raw -Encoding UTF8
+            if ($content -match '(?m)^version\s*=\s*"([^"]+)"') {
+              $ver = $Matches[1].Trim()
+            } else {
+              throw 'Could not parse version from pyproject.toml'
+            }
+            $tag = "v$ver"
+          }
+          if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid semantic release version: $ver"
+          }
+          $isPre = ($ver -match '-(alpha|beta|rc)')
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+          "prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+
+      - name: Build and smoke-test portable Windows x64 ZIP
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: ./scripts/build_portable.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Upload portable build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: EliteDangerousAccess-v${{ steps.meta.outputs.version }}-win64-portable
+          path: |
+            build/portable/EliteDangerousAccess-v${{ steps.meta.outputs.version }}-win64-portable.zip
+            build/portable/SHA256SUMS.txt
+
+      - name: Create or update GitHub Draft Release on tag push
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $ver = $env:RELEASE_VERSION
+          $zip = "build/portable/EliteDangerousAccess-v$ver-win64-portable.zip"
+          $sha = 'build/portable/SHA256SUMS.txt'
+          & gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            & gh release upload $tag $zip $sha --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          } else {
+            $ghArgs = @('release', 'create', $tag, $zip, $sha, '--draft', '--title', "EliteDangerousAccess $tag", '--generate-notes')
+            if ($env:IS_PRERELEASE -eq 'true') {
+              $ghArgs += '--prerelease'
+            }
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }

@@ -1,0 +1,57 @@
+name: Offline QA CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: offline-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync locked environment
+        run: uv sync --frozen
+
+      - name: Syntax check Python modules
+        run: |
+          $compileTargets = @('native', 'src', 'tests', 'access.py', 'access_gui.py')
+          if (Test-Path 'research.py') {
+            $compileTargets += 'research.py'
+          }
+          uv run python -m compileall -q @compileTargets
+
+      - name: Run offline unit tests (Korean locale)
+        env:
+          ELITE_ACCESS_LANG: ko
+        run: uv run python -m unittest discover -s tests -q
+
+      - name: Run native bridge unit tests (Korean locale)
+        env:
+          ELITE_ACCESS_LANG: ko
+        run: uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+
+      - name: Run offline unit tests (English locale)
+        env:
+          ELITE_ACCESS_LANG: en
+        run: uv run python -m unittest discover -s tests -q
+
+      - name: Run native bridge unit tests (English locale)
+        env:
+          ELITE_ACCESS_LANG: en
+        run: uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
