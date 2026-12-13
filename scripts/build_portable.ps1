@@ -184,7 +184,7 @@ try {
         Where-Object { $_.Name -notlike 'test_*' -and $_.Name -notlike 're_*' } |
         ForEach-Object { Copy-Item -Path $_.FullName -Destination (Join-Path $stageNativeDir $_.Name) -Force }
 
-    foreach ($subDir in @('research-contracts', 'scaleform', 'ui_root', 'ship_state')) {
+    foreach ($subDir in @('research-contracts', 'scaleform', 'ui_root', 'ship_state', 'data_flow')) {
         $srcSub = Join-Path $repoRoot "native\$subDir"
         if (Test-Path $srcSub) {
             Copy-CleanTree -Source $srcSub -Destination (Join-Path $stageNativeDir $subDir)
@@ -311,6 +311,9 @@ import native.ui_root
 assert native.ui_root.UIRootHub is not None
 import native.ship_state
 assert native.ship_state.ShipStateHub is not None
+import native.data_flow
+assert native.data_flow.DataFlowHub is not None
+assert callable(native.data_flow.is_native_data_flow_build_supported)
 import native.radar_bridge
 import native.docking_bridge
 import native.collision_bridge
