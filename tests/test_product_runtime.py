@@ -1285,16 +1285,24 @@ class ProductWorkerTests(unittest.TestCase):
         self.worker.controller = AssistiveController(real_engine, mode='product')
         speech = self.attach_mock_speech()
 
+        allow_fail = threading.Event()
         failed_evt = threading.Event()
+        self.addCleanup(allow_fail.set)
 
         def failing_backend(*, solid_wav, chime_wav):
+            allow_fail.wait(2.0)
             failed_evt.set()
             raise RuntimeError('no_audio_device')
 
         self.worker.spatial_beacon = SpatialCompassBeacon(backend_factory=failing_backend, lazy_init=True)
         with patch('elite_access.runtime.dashboard_sync.foreground_pid', return_value=self.identity['pid']):
-            # Toggle ON -> returns True immediately under lazy_init=True, enabling align + streaming.
+            # Toggle ON -> returns True immediately under lazy_init=True, enabling align + streaming
+            # while background backend init is still pending.
             self.worker._handle_compass_beacon_toggle()
+            self.assertTrue(self.worker.compass_align.status()['enabled'])
+            self.assertTrue(ui_provider._compass_streaming)
+
+            allow_fail.set()
             self.assertTrue(failed_evt.wait(2.0))
             self.wait_for(lambda: self.worker.spatial_beacon.status().get('backend_error') == 'RuntimeError')
             self.assertTrue(self.worker.compass_align.status()['enabled'])
