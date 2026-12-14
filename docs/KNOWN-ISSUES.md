@@ -1,49 +1,51 @@
 # EliteDangerousAccess — Known Issues & Current Limitations
 
 > **Language / 언어:** English (default) | [한국어 (KNOWN-ISSUES-kr.md)](KNOWN-ISSUES-kr.md)  
-> **Related Docs:** [README](../README.md) | [Roadmap](ROADMAP.md) | [Player Tutorial](../tutorial.md) | [Code QA](../CODE-QA.md)  
-> **Last Updated:** 2026-12-12 (KST)
+> **Related Docs:** [README](../README.md) | [Roadmap](ROADMAP.md) | [Player Tutorial](../tutorial.md)  
+> **Last Updated:** 2026-12-13 (KST)
 
-This document tracks known limitations, intentional fail-closed behaviors, and practical workarounds in the current `main` baseline.
-
----
-
-## 1. Gameplay & Feature Scope Limitations
-
-1. **Odyssey On-Foot Mode Is Not Yet Supported on `main`:**
-   - On-foot navigation and HUD support are being developed on a separate branch and are not yet merged.
-   - **Workaround:** If your account owns Odyssey, run **Live `Elite Dangerous: Horizons`** (the accessibility launcher switches Frontier Launcher to Live Horizons automatically when running). If Odyssey accidentally launches on foot, the mod warns immediately—exit to desktop and select **Elite Dangerous: Horizons** under **VERSIONS**.
-2. **In-Game Training / Pilot Assessment Telemetry Gaps:**
-   - Elite Dangerous's built-in tutorial omits live `Journal.*.log` events (`LoadGame`, `Undocked`, `CollectCargo`, `ReceiveText`, etc.) and uses non-targetable scripted obstacle rings and canisters.
-   - **Workaround:** Skip Pilot Assessment / Training Simulations and start directly in **Solo Play** inside the starter district (`Matet`, `Sharur`, `Dromi`), as detailed in [Player Tutorial](../tutorial.md).
-3. **Outer Mail-Slot Manual Entry Not Yet Implemented:**
-   - Manual docking guidance (`Left Alt + L`) currently assists with **landing pad alignment** inside the station rather than exterior mail-slot approach and corridor alignment.
-   - **Workaround:** Keep an **Advanced Docking Computer** and **Supercruise Assist** equipped while flying station loops.
-4. **Activities Not Yet Fully Implemented:**
-   - **FSS / DSS deep exploration**, **SRV surface driving**, **asteroid mining / refinery workflows**, **GalNet news reader**, and **Powerplay 2.0** full-screen UI are planned on the [Roadmap](ROADMAP.md) and are not yet supported.
-5. **Combat Phase 2A Live-Galaxy Verification Scope:**
-   - Pure-audio manual combat aiming has been live-verified through Combat Training Wave 1 (`Solar Fluke`) and offline regression tests, while multi-ship live-galaxy engagements, subsystem targeting workflows, and rare utility/damage edge cases remain under active refinement for Phase 2B.
-6. **Unprepared Planetary Terrain Landings:**
-   - Planetary **surface starport** approaches (`Orbital Cruise` -> `Glide` -> `Docking Computer`) are live-verified, whereas manual touchdowns on rough open terrain (`landingGuide`) still require further live tuning.
+This page lists what is not supported yet, what happens right after an Elite Dangerous game update, and practical workarounds while playing.
 
 ---
 
-## 2. Game Patch & Runtime Limitations
+## 1. Gameplay Limitations
 
-1. **Memory Bridges Fail Closed After Frontier Game Patches:**
-   - All read-only memory bridges are strictly keyed by `EliteDangerous64.exe` SHA-256 (`ed5a8f8c...` and `acfbf3b2...`). When Frontier releases a new patch, Scaleform UI and 3D memory readers intentionally disable themselves until offsets are re-verified for the new executable—preventing corrupted reads or false callouts.
-   - Official `Journal.*.log`, `Status.json`, `Cargo.json`, `NavRoute.json`, and `ModulesInfo.json` announcements continue working immediately even before a patch update is released.
-2. **Key-Binding Capture Modal + `Alt+Tab` Hazard:**
-   - If you switch windows (`Alt+Tab`) while the in-game key-binding capture modal is waiting for a key, Elite Dangerous can bind `Alt` temporarily. Always cancel (`Escape`) or verify the binding before pressing **Apply**.
-3. **Worker Restart Does Not Hot-Reload Python Code (Developers):**
-   - Clicking restart inside `access-gui` restarts the worker thread inside the same Python process and does not reload modified `.py` modules. Close only the launcher window (`Alt+F4`) and relaunch `EliteDangerousAccess.bat` (Elite Dangerous stays running).
-4. **Occasional Unresolved Frontier Localization Tokens:**
-   - Newly added Frontier mission or station text tokens that are not present in currently mapped OVL tables fall back safely to sanitized text without crashing. If you hear a raw `$Token_Name;` string or unexpected silence, please file an issue with the verbatim utterance.
-5. **Platform & Screen-Reader Scope:**
-   - Currently built and verified for **Windows 10/11 x64** with **NVDA** (via Prism) on **Elite Dangerous Live 4.x**. Legacy 3.8, Linux/Proton, and other screen readers (JAWS/Narrator) are not officially verified yet.
+1. **Odyssey On-Foot Gameplay Is Not Included Yet:**
+   - On-foot navigation and suit HUD support are still in development separately.
+   - **What to do:** If your account owns Odyssey, play in **Live `Elite Dangerous: Horizons`** (the accessibility launcher switches Frontier Launcher to Live Horizons automatically when running). If you ever launch into Odyssey on foot by mistake, the mod warns you immediately—exit to desktop and select **Elite Dangerous: Horizons** under **VERSIONS**.
+2. **In-Game Training / Pilot Assessment Limitations:**
+   - Elite Dangerous's built-in tutorial does not emit normal live flight and mission events, and its scripted rings and practice canisters do not appear as normal Contacts.
+   - **What to do:** Skip Pilot Assessment / Training Simulations and start directly in **Solo Play** inside the starter systems (`Matet`, `Sharur`, `Dromi`), following the [Player Tutorial](../tutorial.md).
+3. **Exterior Mail-Slot Manual Entry Is Not Implemented Yet:**
+   - Manual docking guidance (`Left Alt + L`) currently helps line up with your **landing pad** once inside the station, not flying through the exterior mail slot from outside.
+   - **What to do:** Keep an **Advanced Docking Computer** and **Supercruise Assist** equipped for station runs.
+4. **Gameplay Activities Still on the Roadmap:**
+   - **Deep Exploration (`FSS` / `DSS`)**, **SRV surface driving**, **asteroid mining & refining**, **GalNet news**, and **Powerplay 2.0** screens are planned on the [Roadmap](ROADMAP.md) and are not playable yet.
+5. **Space Combat Refinement In Progress:**
+   - Manual audio aiming is playable and verified in single-target combat, while large multi-ship live-galaxy engagements, subsystem targeting workflows, and rarer tactical edge cases are still being refined.
+6. **Open-Terrain Planetary Landings:**
+   - Approaching and landing at **planetary surface starports** (`Orbital Cruise` -> `Glide` -> `Docking Computer`) works reliably, while manual landings on rough open terrain away from ports still need further tuning.
 
 ---
 
-## 3. Reporting New Issues
+## 2. Game Updates & Practical Notes
 
-If you encounter silence, wrong focus announcements, garbled tokens, latency spikes, or audio cue bugs, please open an issue using the repository's [Issue Template](../.github/ISSUE_TEMPLATE/issue.yml) with the exact screen/situation, key pressed, and verbatim NVDA/audio output.
+1. **Right After a Frontier Game Update (Patch Day):**
+   - Whenever Frontier releases a new Elite Dangerous update, menu reading and 3D audio cues automatically pause until the mod is updated for the new game version—this ensures you never hear incorrect labels or directions.
+   - Basic ship status, fuel, docking, and mission event announcements continue working right away even before a patch update is released.
+2. **Avoid `Alt + Tab` While Assigning a Key in Game Options:**
+   - If you switch windows (`Alt + Tab`) while Elite Dangerous's key-binding prompt is waiting for a key, the game may temporarily bind `Alt`. Always press `Escape` to cancel or double-check the binding before choosing **Apply**.
+3. **Occasional Unformatted Game Text:**
+   - When a game update introduces brand-new mission or station wording, you might occasionally hear raw placeholder text (such as `$Token_Name;`) instead of the normal label. Nothing breaks—please report what screen you were on and what was spoken so it can be fixed.
+4. **Supported Platform & Screen Reader:**
+   - Currently built and tested for **Windows 10/11 (64-bit)** with **NVDA** on **Elite Dangerous Live**. Legacy 3.8, Linux/Proton, and other screen readers (JAWS / Narrator) are not officially supported yet.
+
+---
+
+## 3. Reporting a Problem
+
+If you run into silence, a wrong menu announcement, garbled text, slow response, or a confusing audio cue, please open a GitHub issue with:
+
+1. Where you were in the game (menu, station service, Supercruise, combat, etc.).
+2. What key or action you used.
+3. What NVDA or the audio cues actually did (or failed to do).

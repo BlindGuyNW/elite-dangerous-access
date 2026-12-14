@@ -2,121 +2,103 @@
 
 > **Language / 언어:** English (default) | [한국어 (README-kr.md)](README-kr.md)
 
-**EliteDangerousAccess** is a Windows x64 accessibility mod for **Elite Dangerous** (Live 4.x) combining NVDA speech/braille output (via Prism) and 3D spatial HRTF audio (via Synthizer) so players can navigate menus, fly, dock, trade, run missions, fight, and handle emergencies using standard keyboard controls.
+**EliteDangerousAccess** is a Windows accessibility mod for **Elite Dangerous** (Live) that lets you play the game directly with **NVDA** (speech and braille) and **3D spatial audio** using your keyboard.
 
-All announcements come strictly from verified game data—official `Journal.*.log`, `Status.json`, `Cargo.json`, `NavRoute.json`, and `ModulesInfo.json` files alongside pure read-only process memory inspection (Scaleform AS3 UI and native 3D telemetry). No DLL injection, no hooks, no game memory writes, no autopilot bots, and no OCR or visual classifiers are used.
-
----
-
-## Documentation Map
-
-Every document in this repository is maintained in matching English (default) and Korean (`-kr.md`) editions:
-
-1. **Player Tutorial:** [tutorial.md (EN)](tutorial.md) | [tutorial-kr.md (KR)](tutorial-kr.md) — Learn live in Solo Play (starter district) with the full keyboard layout, mission walkthroughs, and emergency recovery.
-2. **Roadmap & Planned Features:** [docs/ROADMAP.md (EN)](docs/ROADMAP.md) | [docs/ROADMAP-kr.md (KR)](docs/ROADMAP-kr.md) — Shipped capabilities, upcoming work (including Odyssey On-Foot on a separate branch), and planned mid-term activities.
-3. **Known Issues & Limitations:** [docs/KNOWN-ISSUES.md (EN)](docs/KNOWN-ISSUES.md) | [docs/KNOWN-ISSUES-kr.md (KR)](docs/KNOWN-ISSUES-kr.md) — Current caveats, fail-closed patch behavior, and practical workarounds.
-4. **Developer Guide:** [developer-guide.md (EN)](developer-guide.md) | [developer-guide-kr.md (KR)](developer-guide-kr.md) — Architecture, local build setup, offline testing, and build-offset table updates.
-5. **Agent & Contribution Guidelines:** [AGENTS.md (EN)](AGENTS.md) | [AGENTS-kr.md (KR)](AGENTS-kr.md) — Engineering principles, read-only safety boundaries, PR/Issue templates, and bilingual sync rules.
-6. **Code Quality Baseline:** [CODE-QA.md (EN)](CODE-QA.md) | [CODE-QA-kr.md (KR)](CODE-QA-kr.md) — Verification layers, PR pass gates, and regression testing rules.
-7. **Changelog:** [CHANGELOG.md (EN)](CHANGELOG.md) | [CHANGELOG-kr.md (KR)](CHANGELOG-kr.md) — Release history and notable milestones.
+It runs alongside the game strictly in read-only mode to make menus, ship instruments, navigation, and combat accessible. You stay in full manual control of your ship at all times, and starting or closing the mod never closes Elite Dangerous.
 
 ---
 
-## Current Capabilities (`main` Baseline)
+## What You Can Play Right Now
 
-Verified against Live 4.x ship gameplay (including Odyssey 4.5 / `Law & Disorder`, build `acfbf3b2...`). Odyssey On-Foot support is being developed separately and is not yet merged into `main`.
+Everything below works in the Live ship game (**Elite Dangerous: Horizons** and **Odyssey** while in your ship):
 
-1. **Low-Latency Menu & Cockpit UI Reading (`native/scaleform/`, `native/ui_root/`):**
-   - O(1) `FocusManager` lookup, unified read-only `UIRootHub`, recursive fail-closed Frontier localization token resolution (multi-OVL), and native in-game wording preservation.
-   - Covers Main Menu, Options (including key-binding capture modals), New Commander / Avatar Editor, Cockpit External/Internal/Comms/Role panels, Station Services (`Mission Board`, `Commodities Market`, `Outfitting`, `Shipyard`, `Contacts`, `Livery`, `Codex`), Galaxy Map & System Map (`Search`, `Plot Route`, `Map Mode`, 3D star cards), and Redeploy/Insurance.
-2. **Unified Native Telemetry & Official Data Resilience (`native/ship_state/`, `native/data_flow/`):**
-   - Always-on 1-hop RAM readers (`ShipStateHub`, `DataFlowHub`, `DataStore`, `StatusManager`) paired with resilient official `Journal` / `Status.json` / `Cargo.json` / `NavRoute.json` / `ModulesInfo.json` ingestion and UTC clock-skew calibration.
-3. **Enhanced 3D Spatial Audio & Flight Coaching (`src/elite_access/enhanced_beacon/`):**
-   - Shared Synthizer HRTF audio engine providing 3D compass, cargo-scoop, obstacle/hazard soundscape beacons (with live 3D radar/sensor tracking), Supercruise 7-second ETA deceleration coaching, `SAFE DISENGAGE READY` callouts, automatic post-jump star avoidance, planetary Orbital Cruise / Glide / GPWS / horizon audio, manual docking pad alignment (`Left Alt + L`), and OS key-repeat suppression for flight axes.
-4. **Pure-Audio Manual Combat & Survival (Phase 2A):**
-   - 1 kHz stereo auditory crosshair with rising/flat/falling two-note elevation pulses, solid firing-cone lock tone, swappable WAV SFX bank (`ELITE_ACCESS_COMBAT_SFX_DIR`), 3D hostile soundscape, true-meter `SensorSystem` contact distances, deterministic Navigation-vs-Combat beacon arbiter, verified-module survival & target-vital callouts with dynamic active-binding hints, `PROX` obstacle avoidance, and accidental `Tab` boost safety guard.
-5. **`/` Modal Dashboard, Zero-Conflict Keyboard Preset & Non-Destructive Launcher:**
-   - `/` modal dashboard with quick-read keys and 22 ship system controls, `EliteAccessKeyboard` v2 preset (eliminates NVDA `Insert`/Numpad conflicts, disables mouse drift, unbinds `EjectAllCargo`), window-only `wxPython` GUI launcher (`EliteDangerousAccess.bat`) that attaches read-only, auto-switches Frontier Launcher to Live Horizons when Odyssey is installed, never closes Elite Dangerous on exit/restart, and supports automatic Windows EN/KO language detection.
+1. **Full Menus, Cockpit Panels & Station Services:**
+   - Navigate the Main Menu, Options (including key bindings), New Commander setup, Cockpit Panels (External, Internal, Comms, Role), and the Insurance / Redeploy screen.
+   - Use Station Services directly: **Mission Board**, **Commodities Market**, **Outfitting** (slot compatibility, pricing, stored modules), **Shipyard**, **Contacts**, **Livery**, and **Codex**.
+   - Use the **Galaxy Map** and **System Map**: search for star systems, plot routes, browse map filters, and read system info cards.
+2. **Flying, Hyperspace & Supercruise:**
+   - Line up with your destination using a 3D directional audio beacon and spoken clock/angle guidance.
+   - Hear automatic Supercruise deceleration prompts (the 7-second rule), `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star avoidance right after entering a system.
+3. **Trading, Missions & Cargo Salvage:**
+   - Fly data courier, commodity delivery, and cargo salvage missions from start to finish, earn credits, and buy and outfit new ships.
+   - Track floating cargo canisters in 360° with 3D audio cues and distance callouts while scooping.
+4. **Docking & Planetary Surface Ports:**
+   - Hear 7.5 km docking-range alerts and use an **Advanced Docking Computer** smoothly, or follow manual landing-pad alignment cues (`Left Alt + L`) inside stations.
+   - Descend to planetary surface ports through **Orbital Cruise** and **Glide** with altitude, gravity, pitch/roll, and horizon audio cues.
+5. **Manual Space Combat & Emergencies:**
+   - Aim manually in space combat using a stereo audio crosshair, a steady firing-cone lock tone, and 3D cues for nearby ships and obstacles.
+   - Hear shield, hull, heat, damaged-module, and interdiction alerts—including your active key bindings for countermeasures—plus accidental `Tab` boost protection near stations or obstacles.
+6. **Quick Ship Dashboard, Keyboard Preset & Bilingual Support:**
+   - Press `/` anytime to browse ship status or trigger 22 ship controls, or use quick `Left Alt` shortcuts in flight.
+   - Includes the `EliteAccessKeyboard` v2 keyboard-only preset designed to prevent NVDA key conflicts and accidental cargo ejection.
+   - Automatically matches your Windows language (**English** or **Korean**), with an option to switch anytime in the launcher.
+
+---
+
+## What Is Not Supported Yet
+
+Some parts of **Elite Dangerous** are still in progress or planned for future updates (see [Known Issues](docs/KNOWN-ISSUES.md) and [Roadmap](docs/ROADMAP.md) for details):
+
+1. **Odyssey On-Foot Gameplay:** Currently being built separately and not yet included in this release. If your account owns Odyssey, play in **Live Horizons** for now—the launcher switches Frontier Launcher to Live Horizons automatically when running.
+2. **In-Game Training / Pilot Assessment:** Elite Dangerous's built-in tutorial does not report normal flight or mission events reliably. Start directly in **Solo Play** in the starter systems (`Matet`, `Sharur`, `Dromi`) using the [Player Tutorial](tutorial.md).
+3. **Deep Exploration (FSS / DSS), SRV Driving & Asteroid Mining:** Planned on the roadmap and not yet playable.
+4. **Exterior Manual Mail-Slot Entry & Rough Open-Terrain Landings:** Manual docking guidance currently covers landing-pad alignment inside the station (keep a Docking Computer for station entry), and planetary landings are currently tuned for surface starports rather than rough open terrain.
+5. **GalNet News & Powerplay 2.0:** Planned for future updates.
+6. **Platform & Screen Reader:** Built for **Windows 10/11 (64-bit)** with **NVDA** on **Elite Dangerous Live**. Legacy 3.8, Linux/Proton, and other screen readers are not officially supported yet.
 
 ---
 
 ## Quick Start
 
-### Option 1: Portable Release (Recommended for Players)
-No Python, `uv`, Git, or Visual Studio installation is required:
+No extra software or programming tools are required:
 
-1. Download `EliteDangerousAccess-v<version>-win64-portable.zip` from [GitHub Releases](https://github.com/sheldon-im/elite-dangerous-access/releases).
-2. Extract the archive to any folder on Windows 10/11 x64.
-3. Start NVDA and run `EliteDangerousAccess.bat`.
+1. Download the latest `EliteDangerousAccess-v<version>-win64-portable.zip` from [GitHub Releases](https://github.com/sheldon-im/elite-dangerous-access/releases).
+2. Extract the ZIP to any folder on Windows 10/11 (64-bit).
+3. Start **NVDA**, launch **Elite Dangerous**, and double-click `EliteDangerousAccess.bat`.
 
-### Option 2: Run or Build from Source
-#### Requirements
-- Windows 10/11 x64
-- Python 3.11 managed via `uv`
-- Visual Studio C++ x64 Build Tools (or an active x64 `cl.exe` environment)
-- NVDA (for live speech/braille output)
-
-#### Setup & Launch
-Run from the repository root in PowerShell:
-
-```powershell
-# 1. Sync the Python 3.11 environment
-uv sync --python 3.11
-
-# 2. Build the pure read-only native helpers
-./native/build.ps1 -Test
-./runner/build.ps1
-
-# 3. Launch the accessible GUI launcher (attaches to a running Elite Dangerous instance)
-./EliteDangerousAccess.bat
-```
-
-To build a self-contained portable ZIP locally (matching GitHub Actions):
-
-```powershell
-./scripts/build_portable.ps1
-```
-
-CLI alternative:
-
-```powershell
-uv run python access.py start
-uv run python access.py status
-uv run python access.py stop
-```
-
-Stopping the launcher (`Ctrl+Alt+F12`, `access.py stop`, or closing the launcher window with `Alt+F4`) stops assistive output cleanly while leaving Elite Dangerous running.
+When you are finished, press `Ctrl + Alt + F12` or close the launcher window (`Alt + F4`). Elite Dangerous stays open and untouched.
 
 ---
 
-## Essential Hotkeys Summary
+## Essential Shortcuts
 
-- **`/`** (`Alt+/` on foot): Open/close the modal dashboard (`F` Fuel, `S` Shields, `H` Hull/Heat, `P` Pips, `G` Systems, `T` Target, `N` Nav/FSD, `L` Location/Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Comms, `A` Coordinates, `I`/`K` Help).
-- **`Left Alt` Flight Quick-Reads:** `S` speed/throttle/`PROX`, `D` target distance & ETA, `H` shields/hull/heat, `V` summary, `C` 3D compass/scoop beacon, `G` target clock/angle, `R` route & FSD readiness, `M` ship messages & damaged modules, `O` objectives, `P` planetary attitude/altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` combat/survival status, `B` 3D radar contacts.
-- **Global Controls:** `Ctrl+Alt+F9` help, `Ctrl+Alt+F10` repeat last verified state, `Ctrl+Alt+F11` verbosity, `Ctrl+Alt+F12` stop mod (keep game running).
+- **`/`:** Open or close the ship dashboard (`F` Fuel, `S` Shields, `H` Hull/Heat, `P` Power Pips, `G` Ship Systems, `T` Target, `N` Nav/FSD, `L` Location/Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Comms, `A` Coordinates, `I`/`K` Help).
+- **`Left Alt` Flight Quick-Reads:** `S` speed and proximity, `D` target distance and ETA, `H` shields/hull/heat, `V` flight summary, `C` 3D compass/scoop beacon, `G` target direction and angle, `R` route and FSD readiness, `M` ship messages and damaged modules, `O` objectives, `P` planetary attitude and altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` combat and survival status, `B` nearby 3D radar contacts.
+- **Global Controls:** `Ctrl + Alt + F9` help, `Ctrl + Alt + F10` repeat last announcement, `Ctrl + Alt + F11` switch speech verbosity, `Ctrl + Alt + F12` stop mod (keeps the game running).
 
-See [Player Tutorial](tutorial.md) for the full keyboard layout and step-by-step live-game walkthrough.
+For the full keyboard layout, starter-system walkthrough, and mission tips, read the [Player Tutorial](tutorial.md).
 
 ---
 
-## Offline Testing & Verification
+## Giving Back to the Community (Planned for 1.0)
 
-All unit tests run offline with zero game installation required, in both Korean and English locales:
+Before the final `1.0` release, we plan to add an optional **EDDN (Elite Dangerous Data Network)** checkbox in the launcher (**off by default**). If you choose to turn it on, simply flying and docking will share anonymized market and system data—never your Commander name or personal logs—to help keep community tools like **Inara**, **Spansh**, and **EDSM** up to date for everyone. See the [Roadmap](docs/ROADMAP.md) for details.
 
-```powershell
-uv run python -m compileall -q native src tests access.py access_gui.py
+---
 
-$env:ELITE_ACCESS_LANG='en'
-uv run python -m unittest discover -s tests -q
-uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
-```
+## Guides & Links
 
-Repeat with `$env:ELITE_ACCESS_LANG='ko'`. See [Developer Guide](developer-guide.md) and [AGENTS.md](AGENTS.md) for full contribution rules.
+### For Players
+1. **Player Tutorial:** [tutorial.md (EN)](tutorial.md) | [tutorial-kr.md (KR)](tutorial-kr.md) — Step-by-step live Solo Play guide, full keyboard layout, first flights, missions, and emergency tips.
+2. **Roadmap & Planned Features:** [docs/ROADMAP.md (EN)](docs/ROADMAP.md) | [docs/ROADMAP-kr.md (KR)](docs/ROADMAP-kr.md) — What is playable today, what is coming next, and planned activities.
+3. **Known Issues & Limitations:** [docs/KNOWN-ISSUES.md (EN)](docs/KNOWN-ISSUES.md) | [docs/KNOWN-ISSUES-kr.md (KR)](docs/KNOWN-ISSUES-kr.md) — Current limitations, patch-day behavior, and practical tips.
+4. **Changelog:** [CHANGELOG.md (EN)](CHANGELOG.md) | [CHANGELOG-kr.md (KR)](CHANGELOG-kr.md) — Version history and highlights.
+
+### For Developers & Contributors
+Want to build from source, inspect the architecture, run offline tests, or submit a pull request? See the developer documentation:
+
+1. **Developer Guide:** [developer-guide.md (EN)](developer-guide.md) | [developer-guide-kr.md (KR)](developer-guide-kr.md)
+2. **Contribution Guidelines:** [AGENTS.md (EN)](AGENTS.md) | [AGENTS-kr.md (KR)](AGENTS-kr.md)
+3. **Code Quality Standards:** [CODE-QA.md (EN)](CODE-QA.md) | [CODE-QA-kr.md (KR)](CODE-QA-kr.md)
 
 ---
 
 ## License
 
-- **Source Code:** Licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). This keeps the project permanently open source and prevents closed-source commercial appropriation while welcoming community PRs without a CLA.
-- **Bundled Soundscape Audio Assets:** The `.wav` files in `src/elite_access/assets/soundscape/` are excluded from the GPL-3.0-or-later source license and carry separate non-commercial attribution terms — see [ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md). Players may swap in their own `.wav` assets at any time.
-- **Third-Party Libraries:** `vendor/nvda-controller` is licensed under **LGPL 2.1** — see [NOTICE.md](vendor/nvda-controller/NOTICE.md).
+- **Source Code:** Licensed under **GNU GPL v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). External contributions are welcome without a CLA.
+- **Bundled Soundscape Audio:** The `.wav` files in `src/elite_access/assets/soundscape/` carry separate non-commercial attribution terms — see [ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md). Players may replace these `.wav` files with their own sounds anytime.
+- **Third-Party Library:** `vendor/nvda-controller` is licensed under **LGPL 2.1** — see [NOTICE.md](vendor/nvda-controller/NOTICE.md).
+
+---
+
+This project was developed with assistance from Google Gemini models.

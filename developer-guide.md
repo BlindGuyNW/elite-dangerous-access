@@ -130,7 +130,21 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 ```
 
 ### Live Testing Against a Running Game
-- Launch the GUI launcher via `EliteDangerousAccess.bat` or `uv run python access_gui.py` (CLI: `uv run python access.py start`).
+- Launch the GUI launcher via `EliteDangerousAccess.bat` or `uv run python access_gui.py`.
+- CLI alternative:
+  ```powershell
+  uv run python access.py start
+  uv run python access.py status
+  uv run python access.py stop
+  ```
 - Because `attach_readonly` never owns or terminates the game process, you can edit Python files while Elite Dangerous stays open.
 - **Important:** Restarting the worker inside the GUI window does **not** reload modified `.py` files. Close only the launcher window (`Alt+F4`) and run `EliteDangerousAccess.bat` again to pick up code changes while the game remains running.
 - Inspect live diagnostics and speech/focus timelines in `runtime/sessions/<session_id>/.../observations.jsonl`.
+- Override bundled combat SFX WAVs locally by pointing `ELITE_ACCESS_COMBAT_SFX_DIR` at a custom folder.
+
+### Building the Self-Contained Portable ZIP Locally
+To reproduce the GitHub Actions Windows x64 portable ZIP and run its isolated smoke test locally:
+
+```powershell
+./scripts/build_portable.ps1
+```

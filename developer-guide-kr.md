@@ -130,7 +130,21 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 ```
 
 ### 실행 중인 게임과 함께 라이브 테스트하기
-- `EliteDangerousAccess.bat` 또는 `uv run python access_gui.py`(CLI: `uv run python access.py start`)로 실행기를 엽니다.
+- `EliteDangerousAccess.bat` 또는 `uv run python access_gui.py`로 실행기를 엽니다.
+- CLI 실행 방식:
+  ```powershell
+  uv run python access.py start
+  uv run python access.py status
+  uv run python access.py stop
+  ```
 - `attach_readonly` 방식이므로 게임을 켜 둔 상태로 Python 코드를 수정해도 게임이 종료되지 않습니다.
 - **중요:** GUI 창 안의 워커 재시작 버튼만 눌러서는 수정된 `.py` 파일이 다시 로드되지 않습니다. 게임은 그대로 두고 실행기 창만 `Alt+F4`로 닫은 뒤 `EliteDangerousAccess.bat`를 다시 실행하면 새 코드가 즉시 적용됩니다.
 - 라이브 포커스·발화·저널 로그는 `runtime/sessions/<session_id>/.../observations.jsonl`에서 확인할 수 있습니다.
+- 기본 전투 효과음 WAV를 로컬에서 교체해 테스트하려면 `ELITE_ACCESS_COMBAT_SFX_DIR` 환경 변수에 사용자 폴더 경로를 지정하면 됩니다.
+
+### 로컬에서 포터블 ZIP 직접 빌드하기
+GitHub Actions와 동일한 Windows x64 포터블 ZIP을 로컬에서 빌드하고 격리 스모크 테스트까지 실행하려면:
+
+```powershell
+./scripts/build_portable.ps1
+```
