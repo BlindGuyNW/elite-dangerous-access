@@ -20,6 +20,8 @@ import threading
 import time
 from typing import Any, Callable
 
+_UNSET = object()
+
 
 CAPTURE_CONE_DEG = 30.0
 PITCH_CAPTURE_DEG = 89.0
@@ -296,7 +298,7 @@ class CompassAlignAssist:
         self,
         *,
         docked: bool | None = None,
-        gui_focus: int | None = None,
+        gui_focus: Any = _UNSET,
         dashboard_open: bool | None = None,
         foreground: bool | None = None,
         suspended: bool | None = None,
@@ -308,7 +310,7 @@ class CompassAlignAssist:
         with self._cond:
             if docked is not None:
                 self._docked = bool(docked)
-            if gui_focus is not None:
+            if gui_focus is not _UNSET:
                 self._gui_focus = gui_focus
             if dashboard_open is not None:
                 self._dashboard_open = bool(dashboard_open)

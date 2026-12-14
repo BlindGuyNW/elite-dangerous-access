@@ -63,6 +63,8 @@ from .post_jump_avoidance_helpers import (
     resolve_pitch_budget_s,
 )
 
+_UNSET = object()
+
 
 class PostJumpAvoidanceAssist:
     """Background post-hyperspace dethrottle + smooth open-space pull-away controller."""
@@ -290,6 +292,45 @@ class PostJumpAvoidanceAssist:
                 abort_spec = self._abort_locked('supercruise_exit')
         self._emit_abort(abort_spec)
 
+    def reset(self) -> None:
+        """Silently abort any active avoidance and reset cross-session flight/context state."""
+        with self._cond:
+            self._phase = 'idle'
+            self._run_gen += 1
+            self._phase_wait_until_s = 0.0
+            self._star_class = None
+            self._transit_started_s = None
+            self._last_arrival_s = None
+            self._not_supercruise_since_s = None
+            self._maneuver_start_ns = 0
+            self._maneuver_start_s = 0.0
+            self._dethrottle_sent = False
+            self._dethrottle_retried = False
+            self._pitch_accum_s = 0.0
+            self._clear_started_s = None
+            self._clear_throttle_sent = False
+            self._settle_retried = False
+            self._impact_evade_count = 0
+            self._last_impact_hud_ns = 0
+            self._last_heat_event_ns = 0
+            self._latest_hud = None
+            self._latest_hud_ns = 0
+            self._star_hazard_present = False
+            self._star_behind_safe = None
+            self._star_clear_of_nose = None
+            self._latest_radar_ns = 0
+            self._last_reason = 'session_reset'
+
+            self._supercruise = False
+            self._fsd_jump = False
+            self._docked = False
+            self._scooping_fuel = False
+            self._overheating = False
+            self._interdicted = False
+            self._escape_vector_active = False
+            self._gui_focus = None
+            self._cond.notify_all()
+
     def update_context(
         self,
         *,
@@ -299,7 +340,7 @@ class PostJumpAvoidanceAssist:
         scooping_fuel: bool | None = None,
         overheating: bool | None = None,
         interdicted: bool | None = None,
-        gui_focus: int | None = None,
+        gui_focus: Any = _UNSET,
         dashboard_open: bool | None = None,
         foreground: bool | None = None,
         escape_vector_active: bool | None = None,
@@ -324,7 +365,7 @@ class PostJumpAvoidanceAssist:
                 self._overheating = bool(overheating)
             if interdicted is not None:
                 self._interdicted = bool(interdicted)
-            if gui_focus is not None:
+            if gui_focus is not _UNSET:
                 self._gui_focus = gui_focus
             if dashboard_open is not None:
                 self._dashboard_open = bool(dashboard_open)
@@ -628,6 +669,10 @@ class PostJumpAvoidanceAssist:
                 self._emit_abort(mid_abort)
                 if should_stop:
                     return None
+            else:
+                with self._lock:
+                    if self._run_gen != run_gen or self._stop.is_set():
+                        return None
             sent = False
             try:
                 sent = bool(self._key_sender(key, mods, dur))

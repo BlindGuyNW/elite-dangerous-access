@@ -810,6 +810,236 @@ class FlightMonitorTests(unittest.TestCase):
                 self.assertNotIn('F2', a_unb[0][0])
                 self.assertNotIn('Shift+1', a_unb[0][0])
 
+    def test_evaluate_maneuver_coaching_reverse_speed_and_non_finite_bool_guards(self):
+        from native.scaleform.models import CompassSnapshot
+
+        center = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            azimuth_deg=5.0, elevation_deg=0.0, off_axis_deg=5.0,
+            aligned=True, validated=True,
+        )
+        for lang, speed_needle in (
+            ('ko', 'Shift+1 25퍼센트로 감속'),
+            ('en', 'press Shift+1 for 25% throttle'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = FlightStateMonitor()
+                # Fast reverse speed (negative speed_ms) with neutral throttle triggers warning
+                rev = mon.evaluate_maneuver_coaching(
+                    center, speed_ms=-140.0, throttle_ratio=0.0, prox_active=True, now_mono=10.0,
+                )
+                self.assertEqual(len(rev), 1)
+                self.assertEqual(rev[0][2], 'flight:precision_speed_warning')
+                self.assertIn(speed_needle, rev[0][0])
+
+                # Non-finite / bool inputs never trigger false warnings
+                mon2 = FlightStateMonitor()
+                for bad_speed, bad_thr in (
+                    (True, False),
+                    (float('nan'), float('nan')),
+                    (float('inf'), float('-inf')),
+                    (90.0, True),
+                    (True, 0.0),
+                ):
+                    self.assertEqual(
+                        mon2.evaluate_maneuver_coaching(
+                            center, speed_ms=bad_speed, throttle_ratio=bad_thr,
+                            prox_active=True, waypoint_active=True, now_mono=20.0,
+                        ),
+                        [],
+                    )
+
+    def test_poll_flight_monitor_high_throttle_and_reverse_warning_ko_en(self):
+        from datetime import datetime, timezone
+        import queue
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        from native.scaleform.models import CompassSnapshot
+        from elite_access.accessibility import AccessibilityEngine
+        from elite_access.protocol import Observation
+        from elite_access.runtime.monitors_flight import FlightMonitorsMixin
+        from elite_access.runtime.worker import ProductWorker
+        from elite_access.ui import UIProvider
+
+        def _make_worker():
+            now_dt = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+            engine = AccessibilityEngine(now=lambda: now_dt)
+            seq = [0]
+
+            def set_status_flags(flags: int) -> None:
+                seq[0] += 1
+                ts = now_dt.isoformat().replace('+00:00', 'Z')
+                engine.consume(Observation(
+                    'build', 'sess', seq[0], ts, 'status', 'Status',
+                    {'event': 'Status', 'timestamp': ts, 'Flags': flags, 'Flags2': 0, 'GuiFocus': 0},
+                ))
+
+            # Normal space in main ship: InMainShip (1 << 24)
+            set_status_flags(1 << 24)
+
+            prox_flag = [False]
+            compass_holder = [None]
+            delivered = []
+
+            w = ProductWorker.__new__(ProductWorker)
+            w.engine = engine
+            w.stop = threading.Event()
+            w._flight_hud_samples = queue.SimpleQueue()
+            w.post_jump_avoidance = None
+            w._cached_flight_flags = {}
+            w._cached_supercruise_active = False
+            w._cached_combat_context_active = False
+            w._cached_engine_target_name = None
+            w._latest_heat_pct = None
+            w._latest_heat_pct_mono = 0.0
+            w._latest_hud_speed_text = None
+            w._last_generic_hud_message = None
+            w._last_sc_impact_mono = 0.0
+            w._last_beacon_mode_decision = None
+            w._orbital_monitor_active = False
+            w._orbital_hud_live = False
+            w.spatial_beacon = None
+            w._manual_beacon_enabled = False
+            w._scoop_auto_suppressed = False
+            w._interdiction_auto_suppressed = False
+            w._docking_granted_active = False
+            w._docking_pad_live = False
+            w._docking_beacon_active = False
+            w._docking_monitor_active = False
+            w._auto_beacon_active = False
+            w._seamless_beacon_auto_active = False
+            w.flight_monitor = FlightStateMonitor()
+            w.ship_computer_monitor = SimpleNamespace(
+                proximity_active=lambda: prox_flag[0],
+                recent_impact=lambda: False,
+            )
+            w.controller = SimpleNamespace(verbosity='normal', _ship_feedback=None)
+            w.bindings = {
+                'confirmed': True,
+                'actions_by_context': {'ship': {'SetSpeed25': [{'key': 'Key_1', 'modifiers': ['Key_LeftShift']}]}},
+            }
+            w.provider = Mock(spec=UIProvider)
+            w.provider.latest_compass_snapshot.side_effect = lambda max_age_s=1.5: compass_holder[0]
+            w.provider.query_data_flow.return_value = None
+            w.deliver = delivered.extend
+            return w, set_status_flags, prox_flag, compass_holder, delivered
+
+        waypoint_cmp = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            azimuth_deg=5.0, elevation_deg=0.0, off_axis_deg=5.0,
+            aligned=True, validated=True, source='waypoint',
+        )
+
+        for lang, key_needle in (('ko', '왼쪽 Shift+1 25퍼센트로 감속'), ('en', 'press Left Shift+1 for 25% throttle')):
+            with self.subTest(lang=lang), use_language(lang):
+                clock_val = [100.0]
+                with patch('elite_access.flight_monitor.time.monotonic', side_effect=lambda: clock_val[0]):
+                    w, set_flags, prox_flag, compass_holder, delivered = _make_worker()
+
+                    # 1. Forward high throttle (0.75) at low speed (90 m/s) with prox_active -> fires
+                    prox_flag[0] = True
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(len(delivered), 1)
+                    self.assertIn(key_needle, delivered[0].text)
+                    self.assertTrue(delivered[0].key.startswith('flight:precision_speed_warning:'))
+
+                    # 2. Within 12s cooldown -> suppressed
+                    delivered.clear()
+                    clock_val[0] = 108.0
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
+                    # 3. After 12s cooldown, waypoint_active + forward high throttle -> fires
+                    clock_val[0] = 120.0
+                    prox_flag[0] = False
+                    compass_holder[0] = waypoint_cmp
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(len(delivered), 1)
+                    self.assertIn(key_needle, delivered[0].text)
+
+                    # 4. Negative reverse speed (-130) & negative reverse throttle (-0.80) -> fires
+                    delivered.clear()
+                    clock_val[0] = 140.0
+                    compass_holder[0] = None
+                    prox_flag[0] = True
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='-130', throttle_desired=-0.80, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(len(delivered), 1)
+                    self.assertIn(key_needle, delivered[0].text)
+
+                    # 5. Pure reverse high speed (-130) with zero throttle (0.0) -> fires via parse_normal_space_speed_ms
+                    delivered.clear()
+                    clock_val[0] = 160.0
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='-130', throttle_desired=0.0, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(len(delivered), 1)
+                    self.assertIn(key_needle, delivered[0].text)
+
+                    # 6. Zero throttle_desired=0.0 must NOT fall back to throttle_ratio=0.95
+                    delivered.clear()
+                    clock_val[0] = 180.0
+                    w._flight_hud_samples.put(SimpleNamespace(
+                        speed_text='90', throttle_desired=0.0, throttle_ratio=0.95,
+                        heat_text=None, cruise_alignment=None, target_name=None, target_distance=None,
+                    ))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
+                    # 7. Supercruise speed string ('1.50c') with 0.0 throttle parses speed_ms as None -> no warning
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='1.50c', throttle_desired=0.0, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
+                    # 8. Open space (prox_active=False, waypoint_active=False) -> muted
+                    clock_val[0] = 200.0
+                    prox_flag[0] = False
+                    compass_holder[0] = None
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='-130', throttle_desired=-0.80, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
+                    # 9. Supercruise muting gate -> muted
+                    clock_val[0] = 220.0
+                    prox_flag[0] = True
+                    set_flags((1 << 24) | (1 << 4))
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
+                    # 10. Docked muting gate -> muted
+                    clock_val[0] = 240.0
+                    set_flags((1 << 24) | (1 << 0))
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
+                    # 11. Combat muting gate (hardpoints deployed / _last_beacon_mode_decision.is_combat) -> muted
+                    clock_val[0] = 260.0
+                    set_flags((1 << 24) | (1 << 6))
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
+                    clock_val[0] = 280.0
+                    set_flags(1 << 24)
+                    w._last_beacon_mode_decision = SimpleNamespace(is_combat=True)
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+                    w._last_beacon_mode_decision = None
+
+                    # 12. Quiet verbosity muting gate -> muted
+                    clock_val[0] = 300.0
+                    w.controller.verbosity = 'quiet'
+                    w._flight_hud_samples.put(HudTelemetrySnapshot(speed_text='90', throttle_desired=0.75, validated=True))
+                    FlightMonitorsMixin._poll_flight_monitor(w)
+                    self.assertEqual(delivered, [])
+
 
 if __name__ == '__main__':
     unittest.main()

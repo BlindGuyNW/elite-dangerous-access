@@ -2228,6 +2228,186 @@ class ProductWorkerTests(unittest.TestCase):
                 self.assertFalse(self.worker._star_blocks_forward_path)
                 self.assertTrue(self.worker.pause())
 
+    def test_died_resurrect_loadgame_reset_post_jump_avoidance_and_drain_queues_ko_en(self):
+        from types import SimpleNamespace
+        from elite_access.accessibility import AccessibilityEngine
+        from elite_access.compass_align_assist import CompassAlignAssist
+        from elite_access.official_data import OfficialOrigin, OfficialSample
+        from elite_access.post_jump_avoidance import PostJumpAvoidanceAssist
+
+        class _NullReader:
+            def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                return None
+
+            def read_compass(self, context):
+                return None
+
+            def close(self):
+                return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                ui_provider = UIProvider(
+                    self.root,
+                    host_check=self.worker.acquisition_host_check,
+                    _reader_factory=lambda _p: _NullReader(),
+                )
+                orig_provider_factory = self.worker.provider_factory
+                self.worker.provider_factory = lambda _p=ui_provider: _p
+                self.assertTrue(self.worker.start_cycle())
+                orig_pja = self.worker.post_jump_avoidance
+                orig_ca = self.worker.compass_align
+                try:
+                    real_engine = AccessibilityEngine(
+                        expected_build_id=self.worker.install['build_id'],
+                        expected_session_id=self.config['session_id'],
+                    )
+                    run_id = 'a' * 32
+                    real_engine.bind_official_reader('journal', run_id)
+                    self.worker.engine = real_engine
+                    self.worker.controller = AssistiveController(real_engine, mode='product')
+                    self.worker.dashboard = ShipDashboard(real_engine)
+                    self.worker._proximity_audio_enabled = False
+                    speech = self.attach_mock_speech()
+
+                    rev = {'n': 0}
+
+                    def _make_sample(payload):
+                        rev['n'] += 1
+                        raw = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
+                        sha = hashlib.sha256(raw).hexdigest()
+                        origin = OfficialOrigin(
+                            source='journal', reader_run_id=run_id, path='C:\\fake\\Journal.log',
+                            device_id='0x1', file_id='0x2', identity_method='os.fstat.st_dev_st_ino',
+                            continuity_epoch=1, continuity_reason='initial',
+                            start_offset=0, end_offset=len(raw),
+                            raw_sha256=sha, canonical_payload_sha256=sha,
+                            read_started_monotonic_ns=rev['n'] * 100,
+                            read_completed_monotonic_ns=rev['n'] * 100 + 10,
+                            read_completed_at=payload['timestamp'], revision=rev['n'],
+                        )
+                        return OfficialSample(payload, origin)
+
+                    pending = []
+
+                    class _FakeJournalReader:
+                        reader_run_id = run_id
+
+                        def poll_samples(self, **_kw):
+                            out = list(pending)
+                            pending.clear()
+                            return out
+
+                        def drain_diagnostics(self):
+                            return []
+
+                    self.worker.readers = [('journal', _FakeJournalReader())]
+
+                    pja_sent = []
+                    ca_sent = []
+                    clk_s = [200.0]
+
+                    def _pja_sender(k, m, d):
+                        pja_sent.append((k, m, d))
+                        clk_s[0] += d
+                        return True
+
+                    def _ca_sender(k, m, d):
+                        ca_sent.append((k, m, d))
+                        clk_s[0] += d
+                        return True
+
+                    pja = PostJumpAvoidanceAssist(
+                        key_sender=_pja_sender,
+                        on_complete=self.worker._on_post_jump_complete,
+                        on_abort=self.worker._on_post_jump_abort,
+                        enabled=True,
+                        clock_ns=lambda: int(clk_s[0] * 1_000_000_000),
+                    )
+                    pja._ensure_thread_locked = lambda: None
+                    ca = CompassAlignAssist(
+                        key_sender=_ca_sender,
+                        on_escape_aligned=self.worker._on_escape_aligned,
+                        clock_ns=lambda: int(clk_s[0] * 1_000_000_000),
+                    )
+                    ca._ensure_thread_locked = lambda: None
+                    self.worker.post_jump_avoidance = pja
+                    self.worker.compass_align = ca
+
+                    for ev_payload in (
+                        {'timestamp': common.now(), 'event': 'Died'},
+                        {'timestamp': common.now(), 'event': 'Resurrect', 'Option': 'rebuy', 'Cost': 0},
+                        {'timestamp': common.now(), 'event': 'LoadGame', 'Ship': 'SideWinder'},
+                    ):
+                        with self.subTest(event=ev_payload['event']):
+                            clk_s[0] += 10.0
+                            pja.update_context(supercruise=True, docked=False, gui_focus=0, foreground=True)
+                            pja.on_hyperspace_start(star_class='DA')
+                            self.assertTrue(pja.on_hyperspace_arrival())
+                            self.assertEqual(pja.step_once()[0], 'stop_speed')
+                            clk_s[0] += 0.30
+                            self.assertEqual(pja.step_once()[0], 'pitch_up')
+                            self.assertTrue(pja.active)
+
+                            ca.update_context(docked=False, gui_focus=0, dashboard_open=False, foreground=True)
+                            ca.set_escape_vector_mode(True)
+                            ca.update_compass(SimpleNamespace(
+                                active=True, in_front=True, off_axis_deg=20.0, azimuth_deg=20.0, elevation_deg=0.0,
+                            ))
+                            self.worker._escape_align_active = True
+                            self.worker._escape_align_is_jump = True
+                            self.worker._escape_probe_active = True
+                            self.worker._seamless_beacon_auto_active = False
+                            ui_provider.set_compass_streaming(True, callback=self.worker._on_compass_sample)
+                            self.assertTrue(ui_provider._compass_streaming)
+
+                            # Seed pending callback queues just before Died/Resurrect/LoadGame.
+                            self.worker._post_jump_complete_queue.put('seamless_ready')
+                            self.worker._post_jump_abort_queue.put(('timeout', {'phase': 'pitch_away'}))
+                            self.worker._escape_aligned_queue.put(True)
+                            speech.enqueue.reset_mock()
+                            pja_before = len(pja_sent)
+                            ca_before = len(ca_sent)
+
+                            pending.append(_make_sample(ev_payload))
+                            with patch('elite_access.runtime.dashboard_sync.foreground_pid', return_value=self.identity['pid']):
+                                self.worker.poll()
+
+                            self.assertFalse(pja.active)
+                            self.assertEqual(pja.status()['phase'], 'idle')
+                            self.assertFalse(ca.status()['escape_vector_mode'])
+                            self.assertFalse(self.worker._escape_align_active)
+                            self.assertFalse(self.worker._escape_align_is_jump)
+                            self.assertFalse(self.worker._escape_probe_active)
+                            self.assertFalse(ui_provider._compass_streaming)
+                            self.assertTrue(self.worker._post_jump_complete_queue.empty())
+                            self.assertTrue(self.worker._post_jump_abort_queue.empty())
+                            self.assertTrue(self.worker._escape_aligned_queue.empty())
+
+                            # Subsequent step_once() must emit zero keys and zero stale speech.
+                            self.assertIsNone(pja.step_once())
+                            self.assertIsNone(ca.step_once())
+                            self.assertEqual(len(pja_sent), pja_before)
+                            self.assertEqual(len(ca_sent), ca_before)
+                            delivered_msgs = [m for call in speech.enqueue.call_args_list for m in call.args[0]]
+                            delivered_keys = [m.key for m in delivered_msgs]
+                            delivered_texts = [m.text for m in delivered_msgs]
+                            for msg_key in delivered_keys:
+                                self.assertFalse(msg_key.startswith('flight:post_jump_avoidance_'), delivered_keys)
+                                self.assertNotEqual(msg_key, 'flight:escape_vector_aligned', delivered_keys)
+                            for forbidden in (
+                                '감속 완료', 'Dethrottled', '3D 비콘 활성', '3D beacon active',
+                                '정렬 완료', 'aligned', '시간 초과', 'timed out',
+                            ):
+                                self.assertFalse(any(forbidden in txt for txt in delivered_texts), delivered_texts)
+                finally:
+                    pja.close()
+                    ca.close()
+                    self.worker.post_jump_avoidance = orig_pja
+                    self.worker.compass_align = orig_ca
+                    self.worker.provider_factory = orig_provider_factory
+                    self.assertTrue(self.worker.pause())
+
     def test_sync_dashboard_context_memoizes_and_invalidates_on_star_block_or_destroyed(self):
         from elite_access.accessibility import AccessibilityEngine
 

@@ -41,6 +41,7 @@ class EnhancedBeaconSyncMixin:
         if getattr(self, 'engine', None) is None:
             return
         ctx = self._snapshot_enhanced_context(from_callback=False)
+        in_game_now = bool(ctx.get('in_game', True))
         docked_now = bool(ctx['docked'])
         supercruise_now = bool(ctx['supercruise'])
         docking_comp_now = bool(ctx.get('docking_computer', False))
@@ -48,7 +49,8 @@ class EnhancedBeaconSyncMixin:
         dash_open_now = bool(ctx['dash_open'])
         is_fg_now = bool(ctx['is_fg'])
         cockpit_clear = (
-            not docked_now
+            in_game_now
+            and not docked_now
             and gui_focus_now in (None, 0)
             and not dash_open_now
             and is_fg_now
@@ -228,6 +230,7 @@ class EnhancedBeaconSyncMixin:
             if isinstance(cached, dict):
                 return cached
             return {
+                'in_game': False,
                 'docked': False,
                 'supercruise': False,
                 'glide': False,
@@ -268,7 +271,15 @@ class EnhancedBeaconSyncMixin:
         )
         ctrl = getattr(self, 'controller', None)
         pja = getattr(self, 'post_jump_avoidance', None)
+        in_game_fn = getattr(self, '_is_in_game_cockpit', None)
+        vehicle_val = _val('context.vehicle')
+        in_game_now = (
+            (bool(in_game_fn()) and vehicle_val != 'on_foot')
+            if callable(in_game_fn)
+            else (vehicle_val in ('ship', 'srv', 'fighter'))
+        )
         ctx = {
+            'in_game': in_game_now,
             'docked': docked_now,
             'supercruise': supercruise_now,
             'glide': glide_now,
@@ -312,6 +323,7 @@ class EnhancedBeaconSyncMixin:
         is_bg = from_callback or (owner_tid is not None and threading.get_ident() != owner_tid)
         ctx = self._snapshot_enhanced_context(from_callback=is_bg)
 
+        in_game_now = bool(ctx.get('in_game', True))
         docked_now = bool(ctx['docked'])
         supercruise_now = bool(ctx['supercruise'])
         glide_now = bool(ctx['glide'])
@@ -363,6 +375,23 @@ class EnhancedBeaconSyncMixin:
 
         with enh_lock:
             if stop_ev is not None and stop_ev.is_set():
+                return None
+            if not in_game_now:
+                existing_snd = getattr(self, 'collider_soundscape', None)
+                if existing_snd is not None:
+                    existing_snd.update_context(
+                        docked=docked_now,
+                        gui_focus=gui_focus_now,
+                        dashboard_open=dash_open_now,
+                        foreground=False,
+                    )
+                    existing_snd.update_colliders(())
+                    if not is_bg and isinstance(getattr(self, 'state', None), dict):
+                        self.state['collider_soundscape'] = existing_snd.status()
+                ca = getattr(self, 'compass_align', None)
+                if ca is not None:
+                    ca.update_compass(None)
+                self._latest_enhanced_solution = None
                 return None
             raw_cmp = compass_snap if compass_snap is not None else getattr(self, '_latest_raw_compass_snap', None)
             rad_snap = getattr(self, '_latest_radar_snap', None)
@@ -417,7 +446,8 @@ class EnhancedBeaconSyncMixin:
 
             # 1. Update 3D collider soundscape (muted during normal-space docking computer)
             cockpit_clear = (
-                not docked_now
+                in_game_now
+                and not docked_now
                 and gui_focus_now in (None, 0)
                 and not dash_open_now
                 and is_fg_now
@@ -521,8 +551,16 @@ class EnhancedBeaconSyncMixin:
             last_dec is not None
             and (getattr(last_dec, 'is_combat', False) or getattr(last_dec, 'suppress_nav_whispers', False))
         )
+        in_game_fn = getattr(self, '_is_in_game_cockpit', None)
+        vehicle_val = self._read_valid_state('context.vehicle')
+        in_game_now = (
+            (bool(in_game_fn()) and vehicle_val != 'on_foot')
+            if callable(in_game_fn)
+            else True
+        )
         can_speak = bool(
-            sb is not None
+            in_game_now
+            and sb is not None
             and sb.enabled
             and not combat_suppress
             and not (dash_gate is not None and dash_gate.is_open)

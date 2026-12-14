@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import tempfile
 import threading
 import time
@@ -543,6 +544,375 @@ class LauncherControllerTests(unittest.TestCase):
                 self.assertEqual(snap.last_error, 'steam unavailable')
                 fake_desktop.ensure_live_horizons.assert_not_called()
                 fake_desktop.call.assert_not_called()
+
+    def test_external_settings_reload_on_idle_pause_reattach_and_live_worker_ko_and_en(self):
+        for start_lang, next_lang in (('ko', 'en'), ('en', 'ko')):
+            with self.subTest(start_lang=start_lang, next_lang=next_lang):
+                save_launcher_settings(
+                    self.project,
+                    LauncherSettings(
+                        language=start_lang,
+                        verbosity='normal',
+                        auto_attach=True,
+                        install_root=r'C:\Disk\OldRoot',
+                    ),
+                )
+                created: list[_FakeWorker] = []
+                lock_free_in_apply: list[bool] = []
+                ctrl_holder: list[LauncherController] = []
+
+                class _LockCheckingWorker(_FakeWorker):
+                    def apply_settings(self, settings: LauncherSettings) -> None:
+                        super().apply_settings(settings)
+                        c = ctrl_holder[0]
+                        result_box: list[bool] = []
+
+                        def probe_lock():
+                            acquired = c._lock.acquire(blocking=False)
+                            if acquired:
+                                c._lock.release()
+                            result_box.append(acquired)
+
+                        t = threading.Thread(target=probe_lock, daemon=True)
+                        t.start()
+                        t.join(timeout=1.0)
+                        lock_free_in_apply.append(bool(result_box and result_box[0]))
+
+                def make_worker(config, *, on_state_change=None):
+                    w = _LockCheckingWorker(config, on_state_change=on_state_change)
+                    created.append(w)
+                    return w
+
+                ctrl = LauncherController(
+                    self.project,
+                    install_root=r'C:\Cli\InstallRoot',
+                    worker_factory=make_worker,
+                    process_finder=lambda _exe: [{'pid': 4242, 'creation': 1, 'path': r'C:\Games\EliteDangerous64.exe'}],
+                    preset_status_fn=lambda **_kw: {'active': True, 'ship_preset': 'EliteAccessKeyboard'},
+                    speech_factory=lambda: Mock(available=Mock(return_value=True), name='prism'),
+                )
+                ctrl_holder.append(ctrl)
+                ctrl.POLL_WAIT_SECONDS = 0.03
+                self.addCleanup(ctrl.shutdown)
+
+                ctrl.start()
+                self.assertTrue(_wait_until(lambda: ctrl.snapshot().phase == 'connected' and len(created) == 1))
+                self.assertEqual(created[0].config['settings']['language'], start_lang)
+                self.assertEqual(created[0].config['install_root'], r'C:\Cli\InstallRoot')
+
+                # Live disk reload (same byte length for 'ko' <-> 'en') pushes to running worker without holding _lock
+                save_launcher_settings(
+                    self.project,
+                    LauncherSettings(
+                        language=next_lang,
+                        verbosity='verbose',
+                        auto_attach=True,
+                        install_root=r'C:\Disk\OverrideAttempt',
+                    ),
+                )
+                self.assertTrue(ctrl._reload_settings_from_disk_if_changed())
+                self.assertEqual(lock_free_in_apply, [True])
+                self.assertEqual(ctrl.snapshot().settings.language, next_lang)
+                self.assertEqual(ctrl.snapshot().settings.verbosity, 'verbose')
+                self.assertEqual(ctrl.snapshot().settings.install_root, r'C:\Cli\InstallRoot')
+                self.assertEqual(i18n.get_language_setting(), next_lang)
+                self.assertEqual(created[0].applied_settings[-1].language, next_lang)
+                self.assertEqual(created[0].applied_settings[-1].verbosity, 'verbose')
+
+                # Pause, overwrite settings on disk while paused (with auto_attach=True), verify pause stays intact
+                ctrl.pause_mod()
+                self.assertTrue(_wait_until(lambda: ctrl.snapshot().phase == 'paused'))
+                save_launcher_settings(
+                    self.project,
+                    LauncherSettings(
+                        language=start_lang,
+                        verbosity='quiet',
+                        proximity_audio_enabled=False,
+                        auto_attach=True,
+                        install_root=r'C:\Disk\AnotherOverride',
+                    ),
+                )
+                self.assertTrue(_wait_until(lambda: ctrl.snapshot().settings.language == start_lang))
+                time.sleep(0.08)
+                self.assertEqual(ctrl.snapshot().phase, 'paused')
+                self.assertFalse(ctrl.snapshot().active_or_waiting)
+                self.assertEqual(ctrl.snapshot().settings.verbosity, 'quiet')
+                self.assertFalse(ctrl.snapshot().settings.proximity_audio_enabled)
+                self.assertEqual(ctrl.snapshot().settings.install_root, r'C:\Cli\InstallRoot')
+                self.assertEqual(i18n.get_language_setting(), start_lang)
+                self.assertEqual(len(created), 1)
+
+                # Resume -> 2nd worker receives fresh disk settings + preserved CLI install_root
+                ctrl.start_or_resume()
+                self.assertTrue(_wait_until(lambda: len(created) == 2 and ctrl.snapshot().phase == 'connected'))
+                self.assertEqual(created[1].config['settings']['language'], start_lang)
+                self.assertEqual(created[1].config['settings']['verbosity'], 'quiet')
+                self.assertFalse(created[1].config['settings']['proximity_audio_enabled'])
+                self.assertEqual(created[1].config['install_root'], r'C:\Cli\InstallRoot')
+
+                # Overwrite disk settings right before reconnect_mod() -> 3rd worker picks it up
+                save_launcher_settings(
+                    self.project,
+                    LauncherSettings(
+                        language=next_lang,
+                        verbosity='normal',
+                        auto_attach=True,
+                    ),
+                )
+                ctrl.reconnect_mod()
+                self.assertTrue(_wait_until(lambda: len(created) == 3 and ctrl.snapshot().phase == 'connected'))
+                self.assertEqual(created[2].config['settings']['language'], next_lang)
+                self.assertEqual(created[2].config['settings']['verbosity'], 'normal')
+                self.assertEqual(i18n.get_language_setting(), next_lang)
+                ctrl.shutdown()
+
+    def test_external_stop_pauses_without_auto_reattach_and_reloads_settings_ko_and_en(self):
+        for start_lang, next_lang in (('ko', 'en'), ('en', 'ko')):
+            with self.subTest(start_lang=start_lang, next_lang=next_lang):
+                save_launcher_settings(self.project, LauncherSettings(language=start_lang, auto_attach=True))
+                created: list[_FakeWorker] = []
+
+                def make_worker(config, *, on_state_change=None):
+                    w = _FakeWorker(config, on_state_change=on_state_change, exit_reason='requested')
+                    created.append(w)
+                    return w
+
+                ctrl = LauncherController(
+                    self.project,
+                    worker_factory=make_worker,
+                    process_finder=lambda _exe: [{'pid': 4242, 'creation': 1, 'path': r'C:\Games\EliteDangerous64.exe'}],
+                    preset_status_fn=lambda **_kw: {'active': True, 'ship_preset': 'EliteAccessKeyboard'},
+                    speech_factory=lambda: Mock(available=Mock(return_value=True), name='prism'),
+                )
+                ctrl.POLL_WAIT_SECONDS = 0.03
+                self.addCleanup(ctrl.shutdown)
+
+                ctrl.start()
+                self.assertTrue(_wait_until(lambda: ctrl.snapshot().phase == 'connected' and len(created) == 1))
+
+                # Simulate CLI `access.py stop` updating disk language before or as worker exits cleanly
+                created[0].request_stop()
+                self.assertTrue(_wait_until(lambda: ctrl.snapshot().phase == 'paused'))
+                time.sleep(0.18)
+                snap = ctrl.snapshot()
+                self.assertEqual(snap.phase, 'paused')
+                self.assertFalse(snap.active_or_waiting)
+                self.assertEqual(len(created), 1)
+                if start_lang == 'ko':
+                    self.assertTrue(any('외부 중지 요청' in line for line in snap.log_lines))
+                else:
+                    self.assertTrue(any('external stop request' in line for line in snap.log_lines))
+
+                # Disk language change while externally stopped does not trigger auto-reattach,
+                # and subsequent start_or_resume() spawns worker #2 with the reloaded language.
+                save_launcher_settings(self.project, LauncherSettings(language=next_lang, auto_attach=True))
+                self.assertTrue(_wait_until(lambda: ctrl.snapshot().settings.language == next_lang))
+                time.sleep(0.08)
+                self.assertEqual(len(created), 1)
+                self.assertEqual(ctrl.snapshot().phase, 'paused')
+                self.assertEqual(i18n.get_language_setting(), next_lang)
+
+                ctrl.start_or_resume()
+                self.assertTrue(_wait_until(lambda: len(created) == 2 and ctrl.snapshot().phase == 'connected'))
+                self.assertEqual(created[1].config['settings']['language'], next_lang)
+                ctrl.shutdown()
+
+    def test_external_active_product_runner_coexistence_avoids_duplicate_worker_ko_and_en(self):
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang):
+                save_launcher_settings(self.project, LauncherSettings(language=lang, auto_attach=True))
+                created: list[_FakeWorker] = []
+
+                def make_worker(config, *, on_state_change=None):
+                    w = _FakeWorker(config, on_state_change=on_state_change)
+                    created.append(w)
+                    return w
+
+                ext_pid = os.getpid() + 5000
+                ext_state_box = {
+                    'state': {
+                        'mode': 'product',
+                        'running': True,
+                        'phase': 'product_observing',
+                        'session_id': f'ext-session-{lang}',
+                        'runner': {'pid': ext_pid, 'creation': 99},
+                        'game': {'pid': 4242, 'creation': 1},
+                        'build_id': 'ed5a8f8cd10f9a80' * 4,
+                        'nvda': 'available',
+                        'speech_backend': 'prism',
+                    },
+                }
+
+                with patch(
+                    'elite_access.launcher_controller.runtime_manager.read_state',
+                    side_effect=lambda _proj: dict(ext_state_box['state']),
+                ):
+                    ctrl = LauncherController(
+                        self.project,
+                        worker_factory=make_worker,
+                        process_finder=lambda _exe: [{'pid': 4242, 'creation': 1, 'path': r'C:\Games\EliteDangerous64.exe'}],
+                        preset_status_fn=lambda **_kw: {'active': True, 'ship_preset': 'EliteAccessKeyboard'},
+                        speech_factory=lambda: Mock(available=Mock(return_value=True), name='prism'),
+                    )
+                    ctrl.POLL_WAIT_SECONDS = 0.03
+                    self.addCleanup(ctrl.shutdown)
+
+                    ctrl.start()
+                    self.assertTrue(_wait_until(
+                        lambda: ctrl.snapshot().phase == 'connected'
+                        and ctrl.snapshot().attach_mode == 'external_runner',
+                    ))
+                    # Multiple poll cycles must NOT spawn a duplicate worker or spam logs
+                    time.sleep(0.15)
+                    snap = ctrl.snapshot()
+                    self.assertEqual(len(created), 0)
+                    self.assertIsNone(ctrl._worker)
+                    self.assertTrue(snap.active_or_waiting)
+                    self.assertEqual(snap.attach_mode, 'external_runner')
+                    if lang == 'ko':
+                        sync_logs = [l for l in snap.log_lines if '외부 접근성 실행기' in l]
+                        self.assertIn('외부 접근성 실행기 연결됨', snap.status_text)
+                    else:
+                        sync_logs = [l for l in snap.log_lines if 'External accessibility runner' in l]
+                        self.assertIn('external accessibility runner active', snap.status_text)
+                    self.assertEqual(len(sync_logs), 1)
+
+                    # Pausing while observing an external runner clears stale external_runner attach_mode
+                    ctrl.pause_mod()
+                    self.assertTrue(_wait_until(
+                        lambda: ctrl.snapshot().phase == 'paused'
+                        and ctrl.snapshot().attach_mode is None,
+                    ))
+                    self.assertFalse(ctrl.snapshot().active_or_waiting)
+                    ctrl.start_or_resume()
+                    self.assertTrue(_wait_until(
+                        lambda: ctrl.snapshot().phase == 'connected'
+                        and ctrl.snapshot().attach_mode == 'external_runner',
+                    ))
+
+                    # Once external runner ends, controller cleanly attaches an in-process worker
+                    ext_state_box['state'] = {
+                        'mode': 'product',
+                        'running': False,
+                        'phase': 'closed',
+                        'session_id': f'ext-session-{lang}',
+                        'runner': {'pid': ext_pid, 'creation': 99},
+                    }
+                    self.assertTrue(_wait_until(
+                        lambda: len(created) == 1
+                        and ctrl.snapshot().phase == 'connected'
+                        and ctrl.snapshot().attach_mode == 'attached_readonly',
+                    ))
+                    ctrl.shutdown()
+
+    def test_external_product_runner_state_filters_non_matching_states(self):
+        ctrl = LauncherController(
+            self.project,
+            process_finder=lambda _exe: [],
+            preset_status_fn=lambda **_kw: {'active': False, 'ship_preset': 'KeyboardMouseOnly'},
+        )
+        self.addCleanup(ctrl.shutdown)
+        ext_pid = os.getpid() + 5000
+        non_matching = [
+            {'phase': 'idle', 'running': False},
+            {'mode': 'research', 'running': True, 'phase': 'observing', 'runner': {'pid': ext_pid}},
+            {'mode': 'product', 'running': False, 'phase': 'product_observing', 'runner': {'pid': ext_pid}},
+            {'mode': 'product', 'running': True, 'phase': 'closed', 'runner': {'pid': ext_pid}},
+            {'mode': 'product', 'running': True, 'phase': 'failed', 'runner': {'pid': ext_pid}},
+            {'mode': 'product', 'running': True, 'phase': 'interrupted', 'runner': {'pid': ext_pid}},
+            {'mode': 'product', 'running': True, 'phase': 'product_observing', 'runner': {'pid': os.getpid()}},
+            {'mode': 'product', 'running': True, 'phase': 'product_observing', 'runner': None},
+        ]
+        for candidate in non_matching:
+            with self.subTest(candidate=candidate):
+                with patch(
+                    'elite_access.launcher_controller.runtime_manager.read_state',
+                    return_value=candidate,
+                ):
+                    self.assertIsNone(ctrl._external_product_runner_state())
+
+    def test_external_runner_phase_mapping_accurate_without_spawning_duplicate_ko_and_en(self):
+        expected_map = [
+            ('waiting_for_game', 'waiting_for_game', True),
+            ('launching', 'launching_game', True),
+            ('preflight', 'connecting', True),
+            ('product_starting', 'connecting', True),
+            ('product_observing', 'connected', True),
+            ('product_stopped', 'paused', False),
+            ('product_recovery_required', 'stopping', False),
+        ]
+        for lang in ('ko', 'en'):
+            for ext_phase, expected_ctrl_phase, expected_active in expected_map:
+                with self.subTest(lang=lang, ext_phase=ext_phase):
+                    save_launcher_settings(self.project, LauncherSettings(language=lang, auto_attach=True))
+                    created: list[_FakeWorker] = []
+                    ext_pid = os.getpid() + 6000
+                    ext_state = {
+                        'mode': 'product',
+                        'running': True,
+                        'phase': ext_phase,
+                        'session_id': f'ext-{lang}-{ext_phase}',
+                        'runner': {'pid': ext_pid, 'creation': 77},
+                    }
+                    with patch(
+                        'elite_access.launcher_controller.runtime_manager.read_state',
+                        return_value=ext_state,
+                    ):
+                        ctrl = LauncherController(
+                            self.project,
+                            worker_factory=lambda cfg, *, on_state_change=None: created.append(
+                                _FakeWorker(cfg, on_state_change=on_state_change)
+                            ) or created[-1],
+                            process_finder=lambda _exe: [],
+                            preset_status_fn=lambda **_kw: {'active': False, 'ship_preset': 'KeyboardMouseOnly'},
+                        )
+                        ctrl.POLL_WAIT_SECONDS = 0.03
+                        self.addCleanup(ctrl.shutdown)
+                        ctrl.start()
+                        self.assertTrue(_wait_until(
+                            lambda: ctrl.snapshot().phase == expected_ctrl_phase
+                            and ctrl.snapshot().attach_mode == 'external_runner',
+                        ))
+                        snap = ctrl.snapshot()
+                        self.assertEqual(snap.active_or_waiting, expected_active)
+                        self.assertEqual(len(created), 0)
+                        ctrl.shutdown()
+
+    def test_update_setting_revision_prevents_stale_concurrent_disk_reload_revert(self):
+        save_launcher_settings(self.project, LauncherSettings(language='ko', verbosity='quiet', auto_attach=False))
+        ctrl = LauncherController(
+            self.project,
+            process_finder=lambda _exe: [],
+            preset_status_fn=lambda **_kw: {'active': False, 'ship_preset': 'KeyboardMouseOnly'},
+        )
+        self.addCleanup(ctrl.shutdown)
+
+        entered_read = threading.Event()
+        release_read = threading.Event()
+        stale_settings = LauncherSettings(language='ko', verbosity='normal', auto_attach=False)
+
+        def slow_stale_read(*_args, **_kwargs):
+            entered_read.set()
+            self.assertTrue(release_read.wait(2.0))
+            return True, 'stale-sha256-digest', stale_settings
+
+        reload_results: list[bool] = []
+        with patch('elite_access.launcher_controller.load_settings_if_changed', side_effect=slow_stale_read):
+            t = threading.Thread(
+                target=lambda: reload_results.append(ctrl._reload_settings_from_disk_if_changed(notify=False)),
+                daemon=True,
+            )
+            t.start()
+            self.assertTrue(entered_read.wait(2.0))
+            ctrl.update_setting(language='en', verbosity='verbose')
+            release_read.set()
+            t.join(timeout=2.0)
+
+        self.assertEqual(reload_results, [False])
+        snap = ctrl.snapshot()
+        self.assertEqual(snap.settings.language, 'en')
+        self.assertEqual(snap.settings.verbosity, 'verbose')
+        self.assertEqual(i18n.get_language_setting(), 'en')
 
 
 if __name__ == '__main__':

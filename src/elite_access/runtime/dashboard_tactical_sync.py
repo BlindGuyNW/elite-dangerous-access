@@ -23,10 +23,12 @@ class DashboardTacticalSyncMixin:
         docking_granted: bool,
         docking_mon_active: bool,
         docking_pad_live: bool,
+        frontend_blocked: bool = False,
         fsd_charging_now: bool,
         gui_focus,
         horizon_err: str | None,
         hyperdrive_now: bool,
+        in_game: bool | None = None,
         interdicted_now: bool,
         is_fg: bool,
         landed_now: bool,
@@ -39,10 +41,12 @@ class DashboardTacticalSyncMixin:
         scooping_now: bool,
         supercruise_now: bool,
         ui_text_input: bool,
-        vehicle_ctx: str,
+        vehicle_ctx: str | None,
         want_escape_align: bool,
         want_escape_probe: bool,
     ) -> None:
+        in_game_now = bool(vehicle_ctx in ('ship', 'srv', 'fighter', 'on_foot')) if in_game is None else bool(in_game)
+        beacons_fg = bool(is_fg and in_game_now and vehicle_ctx != 'on_foot')
         if want_escape_align != self._escape_align_active:
             self._escape_align_active = want_escape_align
             if want_escape_align:
@@ -66,7 +70,7 @@ class DashboardTacticalSyncMixin:
                     docked=docked_now,
                     gui_focus=gui_focus,
                     dashboard_open=dash_open,
-                    foreground=is_fg,
+                    foreground=beacons_fg,
                     suspended=(post_jump_active or interdicted_now),
                     orbital_active=(self._orbital_monitor_active and self._orbital_hud_live),
                     orbital_pitch_deg=self._last_orbital_pitch_deg,
@@ -112,7 +116,8 @@ class DashboardTacticalSyncMixin:
                 )
 
         want_orbital_monitor = (
-            isinstance(self.provider, UIProvider)
+            in_game_now
+            and isinstance(self.provider, UIProvider)
             and vehicle_ctx == 'ship'
             and not docked_now
             and not landed_now
@@ -129,7 +134,7 @@ class DashboardTacticalSyncMixin:
                     interval_s=0.14,
                 )
             if not want_orbital_monitor:
-                if self.horizon_beacon is not None:
+                if self.horizon_beacon is not None and callable(getattr(self.horizon_beacon, 'update_orbital', None)):
                     self.horizon_beacon.update_orbital(None)
                 if docked_now or landed_now or not near_planet_now:
                     self.attitude_monitor.reset()
@@ -155,7 +160,7 @@ class DashboardTacticalSyncMixin:
                 landed=landed_now,
                 gui_focus=gui_focus,
                 dashboard_open=dash_open,
-                foreground=is_fg,
+                foreground=beacons_fg,
             )
             self.state['horizon_beacon'] = self.horizon_beacon.status()
 
@@ -164,7 +169,7 @@ class DashboardTacticalSyncMixin:
         boost_vk, boost_unmod = self._resolve_boost_guard_target()
         if hasattr(self.dashboard_gate, 'configure_boost_guard'):
             guard_reason = None
-            if (not docked_now and not supercruise_now and vehicle_ctx == 'ship'
+            if (in_game_now and not docked_now and not supercruise_now and vehicle_ctx == 'ship'
                     and gui_focus in (None, 0) and not dash_open):
                 if docking_pad_live:
                     guard_reason = 'docking_pad'
@@ -194,7 +199,8 @@ class DashboardTacticalSyncMixin:
                 else:
                     ui_live_for_cancel = bool(getattr(self.provider, 'has_active_ui_context', lambda: False)())
             flight_repeat_active = bool(
-                is_fg
+                in_game_now
+                and is_fg
                 and vehicle_ctx in ('ship', 'fighter')
                 and not docked_now
                 and not landed_now
@@ -215,7 +221,8 @@ class DashboardTacticalSyncMixin:
 
         # Pure-RPM manual docking pad alignment monitor & audio beacon
         want_docking_monitor = (
-            isinstance(self.provider, UIProvider)
+            in_game_now
+            and isinstance(self.provider, UIProvider)
             and vehicle_ctx == 'ship'
             and not docked_now
             and not supercruise_now
@@ -238,7 +245,7 @@ class DashboardTacticalSyncMixin:
             )
             dock_beacon = getattr(self, 'docking_beacon', None)
             if not want_docking_monitor:
-                if dock_beacon is not None:
+                if dock_beacon is not None and callable(getattr(dock_beacon, 'update_pad', None)):
                     dock_beacon.update_pad(None)
                 if docked_now or supercruise_now:
                     self._docking_pad_live = False
@@ -263,7 +270,7 @@ class DashboardTacticalSyncMixin:
                 docked=docked_now,
                 gui_focus=gui_focus,
                 dashboard_open=dash_open,
-                foreground=is_fg,
+                foreground=beacons_fg,
             )
             dock_status = dock_beacon.status()
             self.state['docking_beacon'] = dock_status
@@ -307,7 +314,8 @@ class DashboardTacticalSyncMixin:
         # Combat & survival Scaleform HUD monitor (HUDRing, TargetSights, Interdiction, FuelScoop, Notifications, HyperspaceInfo)
         hardpoints_now = _is_true('controls.hardpoints')
         want_cs_monitor = (
-            isinstance(self.provider, UIProvider)
+            in_game_now
+            and isinstance(self.provider, UIProvider)
             and vehicle_ctx == 'ship'
             and not docked_now
             and gui_focus in (None, 0)
@@ -349,7 +357,8 @@ class DashboardTacticalSyncMixin:
         # Pure-RPM CollisionWarning obstacle avoidance + 3D flight trajectory monitor
         ship_dead = bool(getattr(self, '_ship_destroyed', False))
         want_collision_monitor = (
-            isinstance(self.provider, UIProvider)
+            in_game_now
+            and isinstance(self.provider, UIProvider)
             and vehicle_ctx == 'ship'
             and not docked_now
             and not ship_dead
@@ -379,7 +388,8 @@ class DashboardTacticalSyncMixin:
 
         # Pure-RPM RadarRenderSystem 3D radar monitor (stars/bodies + ships in both SC & normal space)
         want_radar_monitor = (
-            isinstance(self.provider, UIProvider)
+            in_game_now
+            and isinstance(self.provider, UIProvider)
             and vehicle_ctx == 'ship'
             and not docked_now
             and not ship_dead
@@ -446,7 +456,9 @@ class DashboardTacticalSyncMixin:
         prox_beacon = getattr(self, 'proximity_beacon', None)
         if prox_beacon is not None:
             hard_suppressed = bool(
-                docked_now
+                (not in_game_now)
+                or vehicle_ctx == 'on_foot'
+                or docked_now
                 or gui_focus not in (None, 0)
                 or dash_open
                 or not is_fg
@@ -465,7 +477,7 @@ class DashboardTacticalSyncMixin:
                 docked=docked_now,
                 gui_focus=gui_focus,
                 dashboard_open=dash_open,
-                foreground=is_fg,
+                foreground=beacons_fg,
             )
             self.state['collider_soundscape'] = collider_snd.status()
         enh_sol_cur = getattr(self, '_latest_enhanced_solution', None)
@@ -482,7 +494,7 @@ class DashboardTacticalSyncMixin:
                     docked=docked_now,
                     gui_focus=gui_focus,
                     dashboard_open=dash_open,
-                    foreground=is_fg,
+                    foreground=beacons_fg,
                 )
                 self.state['spatial_beacon'] = self.spatial_beacon.status()
             if getattr(self, 'combat_audio', None) is not None:
@@ -490,7 +502,7 @@ class DashboardTacticalSyncMixin:
                     docked=docked_now,
                     gui_focus=gui_focus,
                     dashboard_open=dash_open,
-                    foreground=is_fg,
+                    foreground=beacons_fg,
                 )
                 self.state['combat_audio'] = self.combat_audio.status()
             if self.compass_align is not None:
@@ -501,7 +513,7 @@ class DashboardTacticalSyncMixin:
                     docked=docked_now,
                     gui_focus=gui_focus,
                     dashboard_open=dash_open,
-                    foreground=is_fg,
+                    foreground=beacons_fg,
                     suspended=(post_jump_active or interdicted_now or star_blocks or detour_active_now or combat_blocks_align),
                     orbital_active=(self._orbital_monitor_active and self._orbital_hud_live),
                     orbital_pitch_deg=self._last_orbital_pitch_deg,
@@ -528,4 +540,6 @@ class DashboardTacticalSyncMixin:
                 post_jump_active=post_jump_active,
                 ui_text_input=ui_text_input,
                 bindings_fp=self._bindings_fingerprint(),
+                in_game=in_game_now,
+                frontend_blocked=frontend_blocked,
             )

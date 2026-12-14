@@ -51,6 +51,16 @@ class PollLoopMixin:
             ca.update_hostiles(())
         self.obstacle_advisor.reset()
         self.star_avoidance.reset()
+        pja = getattr(self, 'post_jump_avoidance', None)
+        if callable(getattr(pja, 'reset', None)):
+            pja.reset()
+        had_escape_stream = bool(self._escape_align_active or self._escape_probe_active)
+        ca_align = getattr(self, 'compass_align', None)
+        if callable(getattr(ca_align, 'set_escape_vector_mode', None)):
+            ca_align.set_escape_vector_mode(False)
+        self._escape_align_active = False
+        self._escape_align_is_jump = False
+        self._escape_probe_active = False
         self._whisper_gate.reset()
         self._docking_granted_active = False
         self._docking_pad_number = None
@@ -71,6 +81,10 @@ class PollLoopMixin:
         self._drain_queue(self._combat_survival_samples)
         self._drain_queue(self._collision_samples)
         self._drain_queue(self._radar_samples)
+        for q_name in ('_post_jump_complete_queue', '_post_jump_abort_queue', '_escape_aligned_queue'):
+            q = getattr(self, q_name, None)
+            if q is not None:
+                self._drain_queue(q)
         if self.horizon_beacon is not None:
             self.horizon_beacon.update_orbital(None)
         if self.docking_beacon is not None:
@@ -81,6 +95,15 @@ class PollLoopMixin:
         reset_enh = getattr(self, '_reset_enhanced_beacon_state', None)
         if callable(reset_enh):
             reset_enh(clear_seamless=True)
+        if had_escape_stream and isinstance(self.provider, UIProvider):
+            still_streaming = bool(
+                (self.spatial_beacon is not None and self.spatial_beacon.enabled)
+                or self._interdiction_auto_beacon_active
+                or self._scoop_auto_beacon_active
+                or getattr(self, '_seamless_beacon_auto_active', False)
+            )
+            if not still_streaming:
+                self.provider.set_compass_streaming(False, callback=None)
         gate = getattr(self, 'dashboard_gate', None)
         if gate is not None and hasattr(gate, 'configure_boost_guard'):
             if getattr(gate, '_boost_guard_reason', None) in ('docking', 'docking_pad'):

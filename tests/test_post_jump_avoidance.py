@@ -641,6 +641,149 @@ class PostJumpAvoidanceStateMachineTests(unittest.TestCase):
         self.assertEqual(res_c[0], 'cruise_speed')
         self.assertEqual(assist.status()['phase'], 'clear_space')
 
+    def test_reset_aborts_silently_stops_keys_and_allows_fresh_arrival_ko_en(self):
+        from elite_access.i18n import use_language
+
+        for lang in ('ko', 'en'):
+            for target_phase in ('pitch_away', 'clear_space'):
+                with self.subTest(lang=lang, target_phase=target_phase), use_language(lang):
+                    clk = _ManualClock(50.0)
+                    sent: list[tuple[str, tuple[str, ...], float]] = []
+                    completed: list[str] = []
+                    aborted: list[tuple[str, dict]] = []
+
+                    def sender(key, mods, dur):
+                        sent.append((key, mods, dur))
+                        clk.advance(dur)
+                        return True
+
+                    assist = PostJumpAvoidanceAssist(
+                        key_sender=sender,
+                        on_complete=completed.append,
+                        on_abort=lambda r, info: aborted.append((r, info)),
+                        bindings=_elite_access_bindings(),
+                        enabled=True,
+                        clock_ns=clk,
+                    )
+                    assist._ensure_thread_locked = lambda: None
+                    assist.set_ship_name('Sidewinder')
+                    assist.update_context(
+                        supercruise=True, docked=False, gui_focus=0,
+                        dashboard_open=False, foreground=True, scooping_fuel=True,
+                        overheating=True, interdicted=False, escape_vector_active=False,
+                    )
+                    assist.on_hyperspace_start(star_class='DA')
+                    self.assertTrue(assist.on_hyperspace_arrival())
+                    self.assertEqual(assist.step_once()[0], 'stop_speed')
+                    clk.advance(0.30)
+
+                    if target_phase == 'pitch_away':
+                        res = assist.step_once()
+                        self.assertEqual(res[0], 'pitch_up')
+                    else:
+                        for _ in range(10):
+                            res = assist.step_once()
+                            clk.advance(0.10)
+                            if res is not None and res[0] == 'cruise_speed':
+                                break
+                    self.assertEqual(assist.status()['phase'], target_phase)
+                    self.assertTrue(assist.active)
+
+                    sent_before_reset = len(sent)
+                    assist.reset()
+
+                    self.assertFalse(assist.active)
+                    self.assertEqual(assist.status()['phase'], 'idle')
+                    self.assertEqual(assist.status()['last_reason'], 'session_reset')
+                    self.assertEqual(aborted, [])
+                    self.assertEqual(completed, [])
+                    self.assertIsNone(assist._gui_focus)
+                    self.assertFalse(assist._supercruise)
+                    self.assertFalse(assist._fsd_jump)
+                    self.assertFalse(assist._docked)
+                    self.assertFalse(assist._scooping_fuel)
+                    self.assertFalse(assist._overheating)
+                    self.assertFalse(assist._interdicted)
+                    self.assertFalse(assist._escape_vector_active)
+                    self.assertTrue(assist.enabled)
+                    self.assertEqual(assist.status()['ship_name'], 'Sidewinder')
+
+                    # Subsequent step_once() calls emit zero keys.
+                    clk.advance(1.0)
+                    self.assertIsNone(assist.step_once())
+                    self.assertEqual(len(sent), sent_before_reset)
+
+                    # Fresh jump arrival works immediately once flight context resumes.
+                    assist.update_context(supercruise=True, docked=False, gui_focus=0, foreground=True)
+                    assist.on_hyperspace_start(star_class='G')
+                    self.assertTrue(assist.on_hyperspace_arrival())
+                    self.assertTrue(assist.active)
+                    self.assertEqual(assist.step_once()[0], 'stop_speed')
+
+    def test_explicit_gui_focus_none_clears_stale_panel_while_omitted_preserves_ko_en(self):
+        from elite_access.i18n import use_language
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # 1. PostJumpAvoidanceAssist
+                assist, clk, sent, _completed = self._make_assist()
+                assist.update_context(gui_focus=6)
+                self.assertEqual(assist._gui_focus, 6)
+
+                # Partial update_context omitting gui_focus preserves stale 6.
+                assist.update_context(scooping_fuel=True)
+                self.assertEqual(assist._gui_focus, 6)
+                self.assertFalse(assist.on_hyperspace_arrival())
+                self.assertEqual(assist.status()['last_reason'], 'context_ineligible')
+
+                # Explicit gui_focus=None clears stale focus so arrival + dethrottle succeed.
+                assist.update_context(gui_focus=None)
+                self.assertIsNone(assist._gui_focus)
+                self.assertTrue(assist.on_hyperspace_arrival())
+                res = assist.step_once()
+                self.assertIsNotNone(res)
+                self.assertEqual(res[0], 'stop_speed')
+                self.assertEqual([k for k, _m, _d in sent], ['Key_X'])
+
+                # 2. CompassAlignAssist
+                ca_sent = []
+                ca_clk = _ManualClock(20.0)
+                align = CompassAlignAssist(
+                    key_sender=lambda k, m, d: (ca_sent.append((k, d)), True)[1],
+                    clock_ns=ca_clk,
+                )
+                # Prevent background thread from racing synchronous step_once() calls.
+                align._ensure_thread_locked = lambda: None
+                align.set_enabled(True)
+                align.update_context(
+                    docked=False, gui_focus=6, dashboard_open=False,
+                    foreground=True, suspended=True,
+                )
+                snap = SimpleNamespace(
+                    active=True, in_front=True, off_axis_deg=15.0,
+                    azimuth_deg=15.0, elevation_deg=0.0,
+                )
+                align.update_compass(snap)
+                self.assertEqual(align._gui_focus, 6)
+
+                # Partial update_context omitting gui_focus preserves 6.
+                align.update_context(suspended=False)
+                self.assertEqual(align._gui_focus, 6)
+                with align._lock:
+                    self.assertFalse(align._should_poll_locked())
+                self.assertIsNone(align.step_once())
+                self.assertEqual(ca_sent, [])
+
+                # Explicit gui_focus=None clears stale focus so steering pulse fires.
+                align.update_context(gui_focus=None)
+                self.assertIsNone(align._gui_focus)
+                with align._lock:
+                    self.assertTrue(align._should_poll_locked())
+                pulse = align.step_once()
+                self.assertIsNotNone(pulse)
+                self.assertEqual(len(ca_sent), 1)
+                align.close()
+
 
 if __name__ == '__main__':
     unittest.main()

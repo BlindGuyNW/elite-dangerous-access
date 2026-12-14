@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import struct
+import time
 from typing import Any
 
 from elite_access.native_client import NativeReadError
@@ -42,6 +43,10 @@ _MAX_SENSOR_NODES_VISITED = 192
 _MAX_PACKET_COMMANDS = 1024
 _MAX_PACKET_READ_BUDGET = 860
 _MAX_TRANSFORM_PACKET_RETRIES = 4
+_MAX_VTABLE_MISMATCH_SKIPS = _MAX_SENSOR_CONTACTS
+_MAX_LOCKED_ISOLATED_RETRIES = 3
+_NON_ENTITY_XFORM_TTL_S = 8.0
+_MAX_NON_ENTITY_XFORM_CACHE = 256
 _MAX_COMPONENT_SLOT = 256
 _HIDDEN_CONTACT_MASK = 0x800
 _MAX_WORLD_COORD_ABS = 1e8
@@ -200,6 +205,71 @@ def _discard_packet(session: Any) -> None:
             pass
 
 
+def _resolve_now_mono(now_mono: float | None) -> float:
+    if now_mono is not None and not isinstance(now_mono, bool) and isinstance(now_mono, (int, float)):
+        val = float(now_mono)
+        if math.isfinite(val):
+            return val
+    return time.monotonic()
+
+
+def _cache_epoch(cache: Any) -> tuple[Any, Any, Any]:
+    return (
+        getattr(cache, 'pid', None),
+        getattr(cache, 'creation', None),
+        getattr(cache, 'radar_sys_addr', None),
+    )
+
+
+def _sync_non_entity_cache(cache: Any | None, now: float) -> dict[int, float] | None:
+    if cache is None:
+        return None
+    epoch = _cache_epoch(cache)
+    ptrs = getattr(cache, '_non_entity_xform_ptrs', None)
+    prev_epoch = getattr(cache, '_non_entity_xform_epoch', None)
+    if not isinstance(ptrs, dict) or prev_epoch != epoch:
+        ptrs = {}
+        try:
+            setattr(cache, '_non_entity_xform_ptrs', ptrs)
+            setattr(cache, '_non_entity_xform_epoch', epoch)
+        except AttributeError:
+            return None
+    else:
+        expired = [
+            ptr
+            for ptr, recorded_at in ptrs.items()
+            if not (
+                not isinstance(recorded_at, bool)
+                and isinstance(recorded_at, (int, float))
+                and 0.0 <= (now - float(recorded_at)) < _NON_ENTITY_XFORM_TTL_S
+            )
+        ]
+        for ptr in expired:
+            ptrs.pop(ptr, None)
+    return ptrs
+
+
+def _record_non_entity_ptr(ptrs: dict[int, float] | None, base_ptr: int, now: float) -> None:
+    if ptrs is None or not _is_plausible_user_ptr(base_ptr):
+        return
+    if base_ptr not in ptrs and len(ptrs) >= _MAX_NON_ENTITY_XFORM_CACHE:
+        expired = [
+            ptr
+            for ptr, recorded_at in ptrs.items()
+            if not (
+                not isinstance(recorded_at, bool)
+                and isinstance(recorded_at, (int, float))
+                and 0.0 <= (now - float(recorded_at)) < _NON_ENTITY_XFORM_TTL_S
+            )
+        ]
+        for ptr in expired:
+            ptrs.pop(ptr, None)
+        while len(ptrs) >= _MAX_NON_ENTITY_XFORM_CACHE:
+            oldest_ptr = min(ptrs, key=lambda p: float(ptrs[p]))
+            ptrs.pop(oldest_ptr, None)
+    ptrs[base_ptr] = now
+
+
 def _enrich_contacts_transforms(
     session: Any,
     raw_contacts: list[tuple[int, int, float, bool, int]],
@@ -216,23 +286,40 @@ def _enrich_contacts_transforms(
     our_right: tuple[float, float, float],
     our_up: tuple[float, float, float],
     our_fwd: tuple[float, float, float],
+    cache: Any | None = None,
+    now_mono: float | None = None,
 ) -> dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]]:
     """Resolve contact Entity -> TransformComponent in an isolated Phase 2 fast packet.
 
     Uses collector-valid ``object_fields(base_ptr, ent_vt, ((0x10, 16),))`` followed by
-    strictly owner-anchored ``session.read`` calls. If a single contact has a mismatched
-    entity vtable and aborts the Phase 2 fast packet, that contact is skipped and the
-    remaining contacts are retried cleanly without ever invalidating Phase 1 data.
+    strictly owner-anchored ``session.read`` calls. Permanent ``object_vtable_mismatch``
+    contacts are recorded in a bounded TTL negative cache on ``cache`` (keyed by
+    ``(pid, creation, radar_sys_addr)``) so crowded normal-space instances do not
+    re-exhaust packet retries at 20 Hz, while transient aborts (e.g. ``unstable_double_read``)
+    still permit remaining unlocked contacts to enrich and always preserve an isolated
+    locked-target retry fallback.
     """
-    candidates = [idx for idx, item in enumerate(raw_contacts) if _is_plausible_user_ptr(item[4])]
+    now = _resolve_now_mono(now_mono)
+    non_entity_ptrs = _sync_non_entity_cache(cache, now)
+    candidates = [
+        idx
+        for idx, item in enumerate(raw_contacts)
+        if _is_plausible_user_ptr(item[4]) and (non_entity_ptrs is None or item[4] not in non_entity_ptrs)
+    ]
     if not candidates:
         return {}
 
     sm_off = tid_xform * 16
 
-    def _run_batch(indices: list[int]) -> tuple[dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] | None, int | None]:
+    def _run_batch(
+        indices: list[int],
+    ) -> tuple[
+        dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] | None,
+        int | None,
+        str | None,
+    ]:
         if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False) or getattr(session, 'packet_id', None) is not None:
-            return (None, None)
+            return (None, None, None)
         out: dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] = {}
         packet_open = False
         reads_used = 0
@@ -324,37 +411,80 @@ def _enrich_contacts_transforms(
             validated = _end_packet(session)
             packet_open = False
             if not validated:
-                return (None, None)
-            return (out, None)
-        except PacketAnchorChanged:
+                return (None, None, None)
+            return (out, None, None)
+        except PacketAnchorChanged as exc:
             packet_open = False
-            return (None, cur_idx)
+            reason = getattr(exc, 'reason', None) or 'packet_anchor_changed'
+            return (None, cur_idx, reason)
         except (NativeReadError, OSError, RuntimeError, ValueError, KeyError, struct.error):
-            return (None, None)
+            return (None, None, None)
         finally:
             if packet_open:
                 _discard_packet(session)
 
-    skip: set[int] = set()
-    for _attempt in range(_MAX_TRANSFORM_PACKET_RETRIES):
-        batch_indices = [idx for idx in candidates if idx not in skip]
-        if not batch_indices:
-            return {}
-        res, failed_idx = _run_batch(batch_indices)
-        if res is not None:
-            return res
-        if failed_idx is None:
-            break
-        skip.add(failed_idx)
+    batch_skip: set[int] = set()
+    permanent_non_entity_indices: set[int] = set()
+    session_non_entity_ptrs: set[int] = set()
+    batch_out: dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] = {}
+    perm_skips = 0
+    transient_attempts = 0
 
-    # Final fallback: if repeated non-entity contacts exhausted batch retries, still try
-    # resolving the locked contact on its own in one small isolated packet.
-    locked_idx = next((idx for idx in candidates if idx not in skip and raw_contacts[idx][3]), None)
-    if locked_idx is not None:
-        res, _ = _run_batch([locked_idx])
+    while True:
+        batch_indices = [
+            idx
+            for idx in candidates
+            if idx not in batch_skip and raw_contacts[idx][4] not in session_non_entity_ptrs
+        ]
+        if not batch_indices:
+            break
+        res, failed_idx, reason = _run_batch(batch_indices)
         if res is not None:
-            return res
-    return {}
+            batch_out = res
+            break
+        if reason is None:
+            break
+        if reason == 'object_vtable_mismatch':
+            if failed_idx is None:
+                break
+            batch_skip.add(failed_idx)
+            permanent_non_entity_indices.add(failed_idx)
+            failed_ptr = raw_contacts[failed_idx][4]
+            session_non_entity_ptrs.add(failed_ptr)
+            _record_non_entity_ptr(non_entity_ptrs, failed_ptr, now)
+            perm_skips += 1
+            if perm_skips >= _MAX_VTABLE_MISMATCH_SKIPS:
+                break
+        else:
+            if failed_idx is not None:
+                batch_skip.add(failed_idx)
+            transient_attempts += 1
+            if transient_attempts >= _MAX_TRANSFORM_PACKET_RETRIES:
+                break
+
+    # Always allow an isolated [locked_idx] fallback with bounded transient retries whenever
+    # the locked target was not resolved by the batch and was not rejected by object_vtable_mismatch.
+    locked_idx = next((idx for idx in candidates if raw_contacts[idx][3]), None)
+    if (
+        locked_idx is not None
+        and locked_idx not in batch_out
+        and locked_idx not in permanent_non_entity_indices
+        and raw_contacts[locked_idx][4] not in session_non_entity_ptrs
+    ):
+        for _locked_attempt in range(_MAX_LOCKED_ISOLATED_RETRIES):
+            l_res, _l_failed, l_reason = _run_batch([locked_idx])
+            if l_res is not None:
+                batch_out.update(l_res)
+                break
+            if l_reason is None:
+                break
+            if l_reason == 'object_vtable_mismatch':
+                permanent_non_entity_indices.add(locked_idx)
+                failed_ptr = raw_contacts[locked_idx][4]
+                session_non_entity_ptrs.add(failed_ptr)
+                _record_non_entity_ptr(non_entity_ptrs, failed_ptr, now)
+                break
+    return batch_out
 
 
 def read_sensor_snapshot(
@@ -363,6 +493,7 @@ def read_sensor_snapshot(
     radar_obj_addr: int,
     build_id: str | None,
     cache: Any | None = None,
+    now_mono: float | None = None,
 ) -> SensorSnapshot | None:
     """Read normal-space ``SensorSystem`` contacts using pure RPM.
 
@@ -567,6 +698,7 @@ def read_sensor_snapshot(
 
     # 5) Phase 2: Resolve contact Entity -> TransformComponent in an isolated fast packet
     # using collector-valid object_fields(base_ptr, ent_vt, ...) after Phase 1 has validated.
+    now = _resolve_now_mono(now_mono)
     enriched_map = _enrich_contacts_transforms(
         session,
         raw_contacts,
@@ -582,6 +714,8 @@ def read_sensor_snapshot(
         our_right=our_right,
         our_up=our_up,
         our_fwd=our_fwd,
+        cache=cache if cache_matches_build else None,
+        now_mono=now,
     )
     contacts: list[SensorContact] = []
     for idx, (handle_obj, flags, dist_f14, is_locked, _base_ptr) in enumerate(raw_contacts):

@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import re
 import time
 from types import SimpleNamespace
 
 from ..protocol import SpeechLease, SpeechMessage
 from .collector_loader import _root_hub_mod
+
+
+_NAV_DISTANCE_TOKEN_RE = re.compile(
+    r'(?:<\s*)?\d[\d,]*(?:\.\d+)?\s*(?:m|km|Mm|Ls|kLs|Ly)\b',
+    re.IGNORECASE,
+)
 
 
 class TransitionsMixin:
@@ -80,6 +87,51 @@ class TransitionsMixin:
             if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
                 return False
         return True
+
+    @staticmethod
+    def _is_nav_distance_only_refresh(prev_obs, snapshot) -> bool:
+        """True when only live distance tokens changed on the same cockpit Navigation row."""
+        if prev_obs is None or snapshot is None:
+            return False
+        if getattr(snapshot, 'root_class', None) not in ('CockpitExternalPanelApp', 'CockpitLeftPanelApp'):
+            return False
+        if getattr(snapshot, 'popup_label', None) is not None:
+            return False
+        sec_name = getattr(snapshot, 'section_name', None)
+        sec_label = getattr(snapshot, 'section_label', None)
+        ctl_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
+        is_explicit_nav_section = sec_name in ('LocationPanelNew', 'locationPanel')
+        is_dynamic_nav_row = (
+            (sec_name is None or (isinstance(sec_name, str) and sec_name.startswith('instance')))
+            and (sec_label in ('Navigation', '내비게이션') or ctl_cls == 'LocationRow')
+        )
+        if not (is_explicit_nav_section or is_dynamic_nav_row):
+            return False
+        for attr in (
+            'screen_kind', 'root_class', 'screen_label', 'section_name', 'section_label',
+            'popup_label', 'control_name', 'control_class', 'focused_index',
+            'slot_id', 'enabled', 'toggled', 'expanded',
+            'is_text_input', 'input_value', 'is_editing', 'description',
+        ):
+            if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
+                return False
+        prev_texts = getattr(prev_obs, 'texts', None)
+        cur_texts = getattr(snapshot, 'texts', None)
+        if not prev_texts or not cur_texts or len(prev_texts) != len(cur_texts):
+            return False
+        if prev_texts == cur_texts:
+            return False
+        if not all(isinstance(t, str) for t in prev_texts) or not all(isinstance(t, str) for t in cur_texts):
+            return False
+        norm_prev = tuple(
+            re.sub(r'\s+', ' ', _NAV_DISTANCE_TOKEN_RE.sub('', t)).strip()
+            for t in prev_texts
+        )
+        norm_cur = tuple(
+            re.sub(r'\s+', ' ', _NAV_DISTANCE_TOKEN_RE.sub('', t)).strip()
+            for t in cur_texts
+        )
+        return bool(any(norm_prev) and norm_prev == norm_cur)
 
     @staticmethod
     def _needs_mission_category_settle(snapshot) -> bool:
@@ -239,6 +291,22 @@ class TransitionsMixin:
                 self._current_snapshot = snapshot
                 self._current_completed_ns = completed_ns
                 self._current_stamp = stamp
+                now_ti = bool(getattr(snapshot, 'is_text_input', False))
+                ti_changed = (now_ti != self._in_text_input)
+                self._in_text_input = now_ti
+                if ti_changed:
+                    self.publication_ready.set()
+                self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+                return False
+            if self._is_nav_distance_only_refresh(self._prev_announced, snapshot):
+                self._transition_candidate_sig = None
+                self._transition_candidate_since_ns = None
+                self._transition_confirm_pending = False
+                self._current_snapshot = snapshot
+                self._current_completed_ns = completed_ns
+                self._current_stamp = stamp
+                self._announced_sig = snapshot.signature
+                self._prev_announced = snapshot
                 now_ti = bool(getattr(snapshot, 'is_text_input', False))
                 ti_changed = (now_ti != self._in_text_input)
                 self._in_text_input = now_ti

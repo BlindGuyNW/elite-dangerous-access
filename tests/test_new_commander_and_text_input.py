@@ -1325,7 +1325,9 @@ class TextInputDashboardBypassTests(unittest.TestCase):
                 self.assertTrue(provider.stop().complete)
 
     def test_product_worker_blocks_slash_dashboard_while_ui_provider_in_text_input(self):
+        from datetime import datetime, timezone
         from elite_access import runtime as product
+        from elite_access.protocol import Observation
 
         worker = product.ProductWorker.__new__(product.ProductWorker)
         worker.dashboard_gate = DashboardKeyGate()
@@ -1376,16 +1378,40 @@ class TextInputDashboardBypassTests(unittest.TestCase):
         worker.provider.latest_compass_snapshot.return_value = None
 
         with patch('elite_access.runtime.dashboard_sync.foreground_pid', return_value=101):
-            # Even with gui_focus=None (front-end NewCommanderScreen2), '/' and Numpad '/' pass through!
+            # Out-of-game frontend (NewCommanderScreen2 / unseeded pre-LoadGame): '/' and Numpad '/'
+            # stay blocked both while typing and after leaving text input.
             worker._sync_dashboard_context()
+            self.assertTrue(worker.dashboard_gate.status()['in_game_blocked'])
             self.assertTrue(worker.dashboard_gate.status()['text_input_blocked'])
             self.assertFalse(worker.dashboard_gate.handle_key(VK_OEM_2, True))
             self.assertFalse(worker.dashboard_gate.handle_key(VK_DIVIDE, True))
             self.assertFalse(worker.dashboard_gate.is_open)
 
-            # Leaving text input (catalog rev unchanged!) immediately invalidates sync_key and re-enables '/'!
             ti_flag['active'] = False
             worker._sync_dashboard_context()
+            self.assertTrue(worker.dashboard_gate.status()['in_game_blocked'])
+            self.assertFalse(worker.dashboard_gate.status()['text_input_blocked'])
+            self.assertFalse(worker.dashboard_gate.handle_key(VK_OEM_2, True))
+            self.assertFalse(worker.dashboard_gate.is_open)
+
+            # In active cockpit gameplay (InMainShip): text input blocks '/', and leaving text input
+            # (catalog rev unchanged!) immediately invalidates sync_key and re-enables '/'!
+            now_iso = datetime.now(timezone.utc).isoformat()
+            worker.engine.consume(Observation(
+                'a' * 64, 's1', 1, now_iso, 'status', 'Status',
+                {'event': 'Status', 'timestamp': now_iso, 'Flags': (1 << 24), 'GuiFocus': 0},
+            ))
+            ti_flag['active'] = True
+            worker._sync_dashboard_context()
+            self.assertFalse(worker.dashboard_gate.status()['in_game_blocked'])
+            self.assertTrue(worker.dashboard_gate.status()['text_input_blocked'])
+            self.assertFalse(worker.dashboard_gate.handle_key(VK_OEM_2, True))
+            self.assertFalse(worker.dashboard_gate.handle_key(VK_DIVIDE, True))
+            self.assertFalse(worker.dashboard_gate.is_open)
+
+            ti_flag['active'] = False
+            worker._sync_dashboard_context()
+            self.assertFalse(worker.dashboard_gate.status()['in_game_blocked'])
             self.assertFalse(worker.dashboard_gate.status()['text_input_blocked'])
             self.assertTrue(worker.dashboard_gate.handle_key(VK_OEM_2, True))
             self.assertTrue(worker.dashboard_gate.is_open)

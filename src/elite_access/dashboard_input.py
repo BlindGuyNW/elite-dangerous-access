@@ -54,6 +54,7 @@ class DashboardKeyGate:
         self._lock = threading.Lock()
         self._clock = _clock
         self._open = False
+        self._in_game_blocked = False
         self._text_input_blocked = False
         self._toggle_vk = toggle_vk
         self._require_alt = require_alt
@@ -81,6 +82,7 @@ class DashboardKeyGate:
                 'open': self._open,
                 'toggle_vk': self._toggle_vk,
                 'require_alt': self._require_alt,
+                'in_game_blocked': self._in_game_blocked,
                 'text_input_blocked': self._text_input_blocked,
                 'toggle_attempts': self._toggle_attempts,
                 'last_reject_reason': self._last_reject_reason,
@@ -100,12 +102,18 @@ class DashboardKeyGate:
             return self._open
 
     def configure(self, *, toggle_vk: int | None = None, require_alt: bool | None = None,
-                  text_input_blocked: bool | None = None) -> None:
+                  text_input_blocked: bool | None = None,
+                  in_game_blocked: bool | None = None) -> None:
         with self._lock:
             if toggle_vk is not None:
                 self._toggle_vk = toggle_vk
             if require_alt is not None:
                 self._require_alt = bool(require_alt)
+            if in_game_blocked is not None:
+                self._in_game_blocked = bool(in_game_blocked)
+                if self._in_game_blocked:
+                    self._held_flight_repeat_vks.clear()
+                    self._boost_override_until = 0.0
             if text_input_blocked is not None:
                 self._text_input_blocked = bool(text_input_blocked)
 
@@ -256,6 +264,9 @@ class DashboardKeyGate:
                 if not self._open and self._text_input_blocked:
                     self._last_reject_reason = 'text_input_blocked'
                     return False
+                if not self._open and self._in_game_blocked:
+                    self._last_reject_reason = 'not_in_game'
+                    return False
                 self._last_reject_reason = None
                 self._open = not self._open
                 if self._open:
@@ -272,6 +283,7 @@ class DashboardKeyGate:
                     return True
                 # One-stroke flight telemetry hotkeys: Left Alt + letter.
                 if (left_alt_down and not right_alt_down and not shift_down
+                        and not self._in_game_blocked
                         and not self._text_input_blocked and 0x41 <= vk <= 0x5A):
                     topic = FLIGHT_HOTKEY_MAP.get(chr(vk).lower())
                     if topic is not None:
@@ -279,7 +291,8 @@ class DashboardKeyGate:
                         self._enqueue(f'hud:{topic}')
                         return True
                 # Tab boost misfire safety guard (near stations / landing gear deployed).
-                if (not self._text_input_blocked and not alt_down and not ctrl_down and not shift_down
+                if (not self._in_game_blocked and not self._text_input_blocked
+                        and not alt_down and not ctrl_down and not shift_down
                         and self._boost_guard_enabled and self._boost_guard_active
                         and vk == self._boost_guard_vk):
                     now = float(self._clock())
@@ -300,6 +313,7 @@ class DashboardKeyGate:
                 # (e.g., turn countdowns) is not cancelled at 30 Hz.
                 if (
                     self._flight_repeat_active
+                    and not self._in_game_blocked
                     and not self._text_input_blocked
                     and not alt_down
                     and not ctrl_down

@@ -16,7 +16,13 @@ from ..ui import UIProvider
 class HotkeysMixin:
     """Mixin handling player-triggered keyboard hotkeys and beacon toggles."""
 
+    def _hotkey_out_of_game_blocked(self) -> bool:
+        fn = getattr(self, '_has_explicit_out_of_game_evidence', None)
+        return bool(callable(fn) and fn())
+
     def _handle_compass_angle_hotkey(self):
+        if self._hotkey_out_of_game_blocked():
+            return
         snap = None
         if isinstance(self.provider, UIProvider):
             snap = self.provider.request_compass_snapshot(timeout=0.5)
@@ -92,6 +98,8 @@ class HotkeysMixin:
         })
 
     def _handle_compass_beacon_toggle(self):
+        if self._hotkey_out_of_game_blocked():
+            return
         self._ensure_beacon_and_align()
 
         enabled = self.spatial_beacon.toggle()
@@ -216,6 +224,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_route_status_hotkey(self):
+        if self._hotkey_out_of_game_blocked():
+            return
         _val = self._read_valid_state
 
         fuel_cap = None
@@ -243,6 +253,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_ship_messages_hotkey(self):
+        if self._hotkey_out_of_game_blocked():
+            return
         snap = None
         if isinstance(self.provider, UIProvider):
             snap = self.provider.request_ship_computer_snapshot(timeout=0.6)
@@ -269,6 +281,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_objectives_hotkey(self):
+        if self._hotkey_out_of_game_blocked():
+            return
         snap = None
         if isinstance(self.provider, UIProvider):
             snap = self.provider.request_ship_computer_snapshot(timeout=0.6)
@@ -293,6 +307,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_planetary_status_hotkey(self):
+        if self._hotkey_out_of_game_blocked():
+            return
         from native.scaleform.hud.orbital import format_orbital_hud
 
         _val = self._read_valid_state
@@ -327,6 +343,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_attitude_beacon_toggle(self):
+        if self._hotkey_out_of_game_blocked():
+            return
         from native.scaleform.hud.orbital import format_pitch_korean, format_roll_korean
 
         self._horizon_beacon_enabled = not self._horizon_beacon_enabled
@@ -399,6 +417,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_docking_status_hotkey(self) -> None:
+        if self._hotkey_out_of_game_blocked():
+            return
         _val = self._read_valid_state
 
         landing_gear_now = _val('controls.landing_gear') is True
@@ -479,6 +499,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_radar_status_hotkey(self) -> None:
+        if self._hotkey_out_of_game_blocked():
+            return
         if self.engine is None:
             return
         snap = (
@@ -511,6 +533,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_combat_status_hotkey(self) -> None:
+        if self._hotkey_out_of_game_blocked():
+            return
         _val = self._read_valid_state
 
         docked_now = _val('vehicle.docked') is True
@@ -560,6 +584,8 @@ class HotkeysMixin:
         self.deliver([msg])
 
     def _handle_hud_hotkey(self, topic: str):
+        if self._hotkey_out_of_game_blocked():
+            return
         if topic == 'compass_beacon':
             self._handle_compass_beacon_toggle()
             return

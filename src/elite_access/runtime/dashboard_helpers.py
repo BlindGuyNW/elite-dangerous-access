@@ -9,8 +9,50 @@ import time
 from ..dashboard import resolve_dashboard_toggle_binding
 from ..dashboard_input import VK_TAB
 from ..i18n import pick, t
-from ..state_catalog import state_entry_value
+from ..state_catalog import state_entry_primary_invalidated, state_entry_value
 from ..ui import UIProvider
+
+
+_FRONTEND_SCREEN_KINDS = frozenset({
+    'main_menu',
+    'options',
+    'commander_creation',
+    'avatar_editor',
+    'menu',
+    'insurance_menu',
+})
+_FRONTEND_ROOT_CLASSES = frozenset({
+    'MainMenuApp',
+    'OptionScreen2App',
+    'LocalisationOptionsScreenApp',
+    'InitialInteractiveScreenApp',
+    'BasicMenuApp',
+    'DeathInsuranceMenu2App',
+})
+_AVATAR_EDITOR_ROOT_CLASSES = frozenset({
+    'AvatarEditorApp',
+    'AvatarEditorScreenApp',
+    'CommanderCreatorApp',
+    'HumanoidEditorApp',
+})
+_COCKPIT_VEHICLES = ('ship', 'srv', 'fighter')
+_IN_GAME_VEHICLES = ('ship', 'srv', 'fighter', 'on_foot')
+_NON_BRIDGEABLE_STATUS_INVALIDATION_REASONS = frozenset({
+    'journal_shutdown_record',
+    'journal_context_transition:LoadGame',
+    'journal_context_transition:Died',
+    'journal_context_transition:Disembark',
+    'journal_context_transition:Resurrect',
+})
+_SAMPLE_QUEUE_ATTRS = (
+    '_flight_hud_samples',
+    '_ship_computer_samples',
+    '_orbital_samples',
+    '_docking_samples',
+    '_combat_survival_samples',
+    '_collision_samples',
+    '_radar_samples',
+)
 
 
 class DashboardHelpersMixin:
@@ -20,6 +62,195 @@ class DashboardHelpersMixin:
         if self.engine is None:
             return None
         return state_entry_value(self.engine.read_state(state_id))
+
+    def _provider_frontend_blocked(self) -> bool:
+        provider = getattr(self, 'provider', None)
+        if not isinstance(provider, UIProvider):
+            return False
+        lock = getattr(provider, '_lock', None)
+        if lock is None:
+            return False
+        try:
+            with lock:
+                snap = getattr(provider, '_current_snapshot', None)
+        except Exception:
+            return False
+        if snap is None:
+            return False
+        screen_kind = getattr(snap, 'screen_kind', None)
+        root_class = getattr(snap, 'root_class', None)
+        is_avatar_editor = (
+            (type(screen_kind) is str and screen_kind == 'avatar_editor')
+            or (type(root_class) is str and root_class in _AVATAR_EDITOR_ROOT_CLASSES)
+        )
+        if is_avatar_editor:
+            engine = getattr(self, 'engine', None)
+            if (
+                engine is not None
+                and not getattr(engine, '_official_stream_ended', False)
+                and getattr(engine, 'session_active', True)
+                and not getattr(self, '_awaiting_cockpit_location', False)
+                and not getattr(self, '_ship_destroyed', False)
+            ):
+                read_state_fn = getattr(engine, 'read_state', None)
+                if callable(read_state_fn):
+                    ctx_entry = read_state_fn('context.vehicle')
+                    if state_entry_value(ctx_entry) in _IN_GAME_VEHICLES:
+                        return False
+                    if self._is_transient_cockpit_invalidation(engine, ctx_entry):
+                        return False
+            return True
+        if type(screen_kind) is str and screen_kind in _FRONTEND_SCREEN_KINDS:
+            return True
+        if type(root_class) is str and root_class in _FRONTEND_ROOT_CLASSES:
+            return True
+        return False
+
+    def _last_known_vehicle_context(self) -> str | None:
+        engine = getattr(self, 'engine', None)
+        if engine is None:
+            return None
+        lk_fn = getattr(engine, 'last_known_status_snapshot', None)
+        if not callable(lk_fn):
+            return None
+        snap = lk_fn()
+        if snap is None:
+            return None
+        payload = getattr(snap, 'payload', None)
+        if not isinstance(payload, dict):
+            return None
+        flags = payload.get('Flags')
+        flags2 = payload.get('Flags2')
+        if type(flags2) is int and (flags2 & 1):
+            return 'on_foot'
+        if type(flags) is not int:
+            return None
+        matched = []
+        if flags & (1 << 24):
+            matched.append('ship')
+        if flags & (1 << 25):
+            matched.append('fighter')
+        if flags & (1 << 26):
+            matched.append('srv')
+        return matched[0] if len(matched) == 1 else None
+
+    def _is_transient_cockpit_invalidation(self, engine, ctx_entry) -> bool:
+        if ctx_entry is None or getattr(ctx_entry, 'status', None) != 'last_known':
+            return False
+        if not state_entry_primary_invalidated(ctx_entry):
+            return False
+        reason = getattr(ctx_entry, 'reason', None)
+        if isinstance(reason, str) and reason in _NON_BRIDGEABLE_STATUS_INVALIDATION_REASONS:
+            return False
+        return self._last_known_vehicle_context() in _IN_GAME_VEHICLES
+
+    def _has_explicit_out_of_game_evidence(self) -> bool:
+        engine = getattr(self, 'engine', None)
+        if (
+            engine is None
+            or getattr(engine, '_official_stream_ended', False)
+            or not getattr(engine, 'session_active', True)
+        ):
+            return True
+        if getattr(self, '_awaiting_cockpit_location', False) or getattr(self, '_ship_destroyed', False):
+            return True
+        if self._provider_frontend_blocked():
+            return True
+        read_state_fn = getattr(engine, 'read_state', None)
+        if not callable(read_state_fn):
+            return False
+        ctx_entry = read_state_fn('context.vehicle')
+        ctx_val = state_entry_value(ctx_entry)
+        if ctx_val in _IN_GAME_VEHICLES:
+            return False
+        if self._is_transient_cockpit_invalidation(engine, ctx_entry):
+            return False
+        last_seq = getattr(engine, '_last_seq', 0)
+        has_status = getattr(engine, '_status', None) is not None
+        if (type(last_seq) is int and last_seq > 0) or has_status:
+            return True
+        return False
+
+    def _is_in_game_cockpit(self) -> bool:
+        engine = getattr(self, 'engine', None)
+        if (
+            engine is None
+            or getattr(engine, '_official_stream_ended', False)
+            or not getattr(engine, 'session_active', True)
+        ):
+            return False
+        if getattr(self, '_awaiting_cockpit_location', False) or getattr(self, '_ship_destroyed', False):
+            return False
+        if self._provider_frontend_blocked():
+            return False
+        read_state_fn = getattr(engine, 'read_state', None)
+        if not callable(read_state_fn):
+            return False
+        ctx_entry = read_state_fn('context.vehicle')
+        ctx_val = state_entry_value(ctx_entry)
+        if ctx_val in _IN_GAME_VEHICLES:
+            return True
+        return self._is_transient_cockpit_invalidation(engine, ctx_entry)
+
+    def _in_game_sync_cache_sig(self, *, rev: int | None, frontend_blocked: bool) -> tuple | None:
+        engine = getattr(self, 'engine', None)
+        if engine is None or rev is None:
+            return None
+        return (
+            id(engine),
+            id(getattr(engine, '_catalog', None)),
+            rev,
+            getattr(engine, '_last_seq', 0),
+            bool(getattr(engine, 'session_active', True)),
+            bool(getattr(engine, '_official_stream_ended', False)),
+            bool(getattr(self, '_awaiting_cockpit_location', False)),
+            bool(getattr(self, '_ship_destroyed', False)),
+            bool(frontend_blocked),
+        )
+
+    def _peek_cached_in_game_cockpit(self, *, rev: int | None, frontend_blocked: bool) -> bool:
+        engine = getattr(self, 'engine', None)
+        if (
+            engine is None
+            or getattr(engine, '_official_stream_ended', False)
+            or not getattr(engine, 'session_active', True)
+            or getattr(self, '_awaiting_cockpit_location', False)
+            or getattr(self, '_ship_destroyed', False)
+            or frontend_blocked
+        ):
+            return False
+        cache_sig = self._in_game_sync_cache_sig(rev=rev, frontend_blocked=frontend_blocked)
+        if cache_sig is not None:
+            cached = getattr(self, '_in_game_sync_cache', None)
+            if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == cache_sig:
+                return bool(cached[1])
+        return bool(getattr(self, '_was_in_game_cockpit', False))
+
+    def _store_in_game_sync_cache(self, *, rev: int | None, frontend_blocked: bool, in_game: bool) -> None:
+        cache_sig = self._in_game_sync_cache_sig(rev=rev, frontend_blocked=frontend_blocked)
+        if cache_sig is not None:
+            self._in_game_sync_cache = (cache_sig, bool(in_game))
+
+    def _drain_in_game_sample_queues(self) -> None:
+        drain_fn = getattr(self, '_drain_queue', None)
+        for attr in _SAMPLE_QUEUE_ATTRS:
+            q = getattr(self, attr, None)
+            if q is None:
+                continue
+            if callable(drain_fn):
+                drain_fn(q)
+            else:
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                    except Exception:
+                        break
+        self._latest_radar_snap = None
+        self._latest_radar_snap_mono = 0.0
+        self._latest_radar_target_pos = None
+        self._latest_radar_target_mono = 0.0
+        self._latest_collision_snap = None
+        self._latest_collision_snap_mono = 0.0
 
     def _engine_catalog_revision(self) -> int | None:
         engine = self.engine
@@ -212,6 +443,8 @@ class DashboardHelpersMixin:
         post_jump_active: bool,
         ui_text_input: bool,
         bindings_fp: tuple,
+        in_game: bool = False,
+        frontend_blocked: bool = False,
     ) -> tuple:
         sc_mon = getattr(self, 'ship_computer_monitor', None)
         prox_or_impact = bool(
@@ -251,6 +484,8 @@ class DashboardHelpersMixin:
             bool(getattr(self, '_docking_monitor_active', False)),
             bool(ui_text_input),
             ui_live_for_cancel,
+            bool(in_game),
+            bool(frontend_blocked),
             bindings_fp,
         )
 
@@ -374,6 +609,12 @@ class DashboardHelpersMixin:
             if cmd == 'force_close':
                 self.dashboard.close(silent=True)
                 self.refresh_speech()
+                continue
+            if not self._is_in_game_cockpit():
+                if getattr(self.dashboard, 'is_open', False):
+                    self.dashboard.close(silent=True)
+                    self.refresh_speech()
+                self.dashboard_gate.close_from_worker()
                 continue
             if cmd == 'boost_guard_blocked':
                 reason = self.state.get('dashboard_gate', {}).get('boost_guard_reason')

@@ -419,6 +419,345 @@ class RadarBridgeTests(unittest.TestCase):
             self.assertEqual(s.scan_calls, 0)
             self.assertEqual(s.begin_calls, 0)
 
+    def test_multi_view_and_pair_bounds_above_8_and_invalid_entries_skipped(self):
+        mem: dict[int, bytes] = {}
+        sys_addr = 0x300000
+        views_arr = 0x310000
+        view_base = 0x320000
+        pairs_base = 0x330000
+        rinst_inactive = 0x340000
+        rinst_live = 0x341000
+        robj_live = 0x342000
+        blip_buf = 0x350000
+        bracket_buf = 0x351000
+
+        sys_buf = bytearray(0x100)
+        struct.pack_into('<QQ', sys_buf, RADAR_VIEWS_OFFSET, 10, views_arr)
+        mem[sys_addr] = bytes(sys_buf)
+
+        # 10 views (>8): view 0 invalid ptr (0), view 1 empty pairs, views 2..8 inactive pairs,
+        # view 9 has 12 pairs (>8) with null pairs at 0..9 and visible cockpit pair at index 10.
+        vptrs = [0, view_base + 0x100]
+        for idx in range(2, 10):
+            vptrs.append(view_base + idx * 0x100)
+        mem[views_arr] = struct.pack('<10Q', *vptrs)
+
+        # Inactive rinst (+0x2D0 == 0)
+        rinst_off = bytearray(RADAR_INST_READ_SIZE)
+        rinst_off[RADAR_VISIBLE_OFFSET] = 0
+        mem[rinst_inactive] = bytes(rinst_off)
+
+        # Live rinst (+0x2D0 == 1) with 1 hostile pyramid blip and target bracket
+        rinst_on = bytearray(RADAR_INST_READ_SIZE)
+        rinst_on[RADAR_VISIBLE_OFFSET] = 1
+        mem[blip_buf] = struct.pack('<7f', 0.95, 0.01, 0.01, 1.0, 0.25, 0.1, 0.7)
+        struct.pack_into('<QQQ', rinst_on, 0x60, 1, 1, blip_buf)
+        mem[bracket_buf] = struct.pack('<8f', 1.0, 0.1, 0.1, 1.0, 0.25, 0.1, 0.7, 1.0)
+        struct.pack_into('<QQQ', rinst_on, 0x168, 1, 1, bracket_buf)
+        mem[rinst_live] = bytes(rinst_on)
+
+        # View 1: 0 pairs (skipped cleanly)
+        vb1 = bytearray(0x80)
+        struct.pack_into('<QQ', vb1, VIEW_PAIRS_OFFSET, 0, pairs_base + 0x100)
+        mem[view_base + 0x100] = bytes(vb1)
+
+        # Views 2..8: 1 inactive pair with (0, rinst_inactive)
+        for idx in range(2, 9):
+            vb = bytearray(0x80)
+            parr = pairs_base + idx * 0x200
+            struct.pack_into('<QQ', vb, VIEW_PAIRS_OFFSET, 1, parr)
+            mem[view_base + idx * 0x100] = bytes(vb)
+            mem[parr] = struct.pack('<QQ', 0, rinst_inactive)
+
+        # View 9: 12 pairs (>8), pair 0..9 skipped/inactive, pair 10 active, pair 11 inactive
+        vb9 = bytearray(0x80)
+        parr9 = pairs_base + 9 * 0x200
+        struct.pack_into('<QQ', vb9, VIEW_PAIRS_OFFSET, 12, parr9)
+        mem[view_base + 9 * 0x100] = bytes(vb9)
+        pair_entries = [(0, 0), (0, rinst_inactive)] + [(0, 0)] * 8 + [(robj_live, rinst_live), (0, rinst_inactive)]
+        mem[parr9] = b''.join(struct.pack('<QQ', ro, ri) for ro, ri in pair_entries)
+
+        game = {'pid': 55, 'creation': 't0'}
+        sess = _FakeSession(mem, [sys_addr], game=game)
+        snap = read_radar_snapshot(sess, game=game, cache=RadarBridgeCache(), now_mono=10.0)
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        self.assertTrue(snap.visible)
+        self.assertEqual(snap.radar_sys_addr, sys_addr)
+        self.assertEqual(snap.radar_inst_addr, rinst_live)
+        self.assertEqual(snap.radar_obj_addr, robj_live)
+        self.assertEqual(snap.view_count, 10)
+        self.assertEqual(snap.pair_count, 12)
+        self.assertEqual(len(snap.blips), 1)
+        self.assertTrue(snap.blips[0].targeted)
+
+        # Counts exceeding _MAX_VIEWS/_MAX_PAIRS (e.g. 36) are bounded safely rather than dropped
+        sys_buf_big = bytearray(0x100)
+        struct.pack_into('<QQ', sys_buf_big, RADAR_VIEWS_OFFSET, 36, views_arr)
+        mem[sys_addr] = bytes(sys_buf_big)
+        vptrs_big = vptrs + [0] * 22  # 32 entries read (10..31 are null and skipped)
+        mem[views_arr] = struct.pack('<32Q', *vptrs_big)
+        struct.pack_into('<QQ', vb9, VIEW_PAIRS_OFFSET, 36, parr9)
+        mem[view_base + 9 * 0x100] = bytes(vb9)
+        mem[parr9] = b''.join(struct.pack('<QQ', ro, ri) for ro, ri in (pair_entries + [(0, 0)] * 20))
+
+        snap_big = read_radar_snapshot(_FakeSession(mem, [sys_addr], game=game), game=game, cache=RadarBridgeCache(), now_mono=11.0)
+        self.assertIsNotNone(snap_big)
+        assert snap_big is not None
+        self.assertTrue(snap_big.visible)
+        self.assertEqual(snap_big.radar_inst_addr, rinst_live)
+
+    def test_multi_hit_scan_prefers_visible_system_and_throttled_rescan_recovers(self):
+        mem_hid, sys_hid = _build_radar_mem(visible=False)
+        mem_vis, sys_vis_orig = _build_radar_mem(
+            visible=True,
+            solid_cubes=[(1.0, 0.118, 0.0, 1.0, 0.1, 0.0, 0.8)],
+        )
+        # Relocate visible system cleanly to a distinct address block (0x400000+)
+        sys_vis = 0x400000
+        views_arr_v = 0x410000
+        view_v = 0x420000
+        pairs_v = 0x430000
+        rinst_v = 0x440000
+        blip_v = 0x450000
+
+        merged_mem = dict(mem_hid)
+        sys_buf_v = bytearray(0x100)
+        struct.pack_into('<QQ', sys_buf_v, RADAR_VIEWS_OFFSET, 1, views_arr_v)
+        merged_mem[sys_vis] = bytes(sys_buf_v)
+        merged_mem[views_arr_v] = struct.pack('<Q', view_v)
+        vb_v = bytearray(0x80)
+        struct.pack_into('<QQ', vb_v, VIEW_PAIRS_OFFSET, 1, pairs_v)
+        merged_mem[view_v] = bytes(vb_v)
+        merged_mem[pairs_v] = struct.pack('<QQ', 0x435000, rinst_v)
+        rinst_buf_v = bytearray(RADAR_INST_READ_SIZE)
+        rinst_buf_v[RADAR_VISIBLE_OFFSET] = 1
+        merged_mem[blip_v] = struct.pack('<7f', 1.0, 0.118, 0.0, 1.0, 0.1, 0.0, 0.8)
+        struct.pack_into('<QQQ', rinst_buf_v, 0x30, 1, 1, blip_v)
+        merged_mem[rinst_v] = bytes(rinst_buf_v)
+
+        game = {'pid': 77, 'creation': 't0'}
+
+        # 1) Multi-hit initial scan: [sys_hid, sys_vis] selects sys_vis instead of locking onto sys_hid
+        sess_multi = _FakeSession(merged_mem, [sys_hid, sys_vis], game=game)
+        cache_multi = RadarBridgeCache()
+        snap_multi = read_radar_snapshot(sess_multi, game=game, cache=cache_multi, now_mono=10.0)
+        self.assertIsNotNone(snap_multi)
+        assert snap_multi is not None
+        self.assertTrue(snap_multi.visible)
+        self.assertEqual(snap_multi.radar_sys_addr, sys_vis)
+        self.assertEqual(cache_multi.radar_sys_addr, sys_vis)
+        self.assertEqual(len(snap_multi.blips), 1)
+
+        # 2) Cached sys_hid stuck visible=False triggers throttled re-scan after cooldown without wiping cache
+        sess_rescan = _FakeSession(merged_mem, [sys_hid], game=game)
+        cache_rescan = RadarBridgeCache(scan_cooldown_s=2.0)
+        snap0 = read_radar_snapshot(sess_rescan, game=game, cache=cache_rescan, now_mono=20.0)
+        self.assertIsNotNone(snap0)
+        assert snap0 is not None
+        self.assertFalse(snap0.visible)
+        self.assertEqual(cache_rescan.radar_sys_addr, sys_hid)
+        self.assertEqual(sess_rescan.scan_calls, 1)
+
+        # Secondary visible RadarRenderSystem appears, but within cooldown (< 2.0s) no re-scan occurs
+        sess_rescan.hits = [sys_hid, sys_vis]
+        snap1 = read_radar_snapshot(sess_rescan, game=game, cache=cache_rescan, now_mono=21.0)
+        self.assertIsNotNone(snap1)
+        assert snap1 is not None
+        self.assertFalse(snap1.visible)
+        self.assertEqual(sess_rescan.scan_calls, 1)
+        self.assertEqual(cache_rescan.radar_sys_addr, sys_hid)
+
+        # Past cooldown (>= 2.0s): throttled re-scan finds sys_vis, updates cache, and returns visible=True
+        snap2 = read_radar_snapshot(sess_rescan, game=game, cache=cache_rescan, now_mono=22.5)
+        self.assertIsNotNone(snap2)
+        assert snap2 is not None
+        self.assertTrue(snap2.visible)
+        self.assertEqual(snap2.radar_sys_addr, sys_vis)
+        self.assertEqual(cache_rescan.radar_sys_addr, sys_vis)
+        self.assertEqual(sess_rescan.scan_calls, 2)
+
+        # 3) When re-scan finds no visible candidate, cached radar_sys_addr is preserved (not wiped)
+        sess_still_hid = _FakeSession(mem_hid, [sys_hid], game=game)
+        cache_keep = RadarBridgeCache(scan_cooldown_s=1.0)
+        self.assertFalse(read_radar_snapshot(sess_still_hid, game=game, cache=cache_keep, now_mono=30.0).visible)
+        self.assertEqual(cache_keep.radar_sys_addr, sys_hid)
+        snap_keep = read_radar_snapshot(sess_still_hid, game=game, cache=cache_keep, now_mono=31.5)
+        self.assertIsNotNone(snap_keep)
+        assert snap_keep is not None
+        self.assertFalse(snap_keep.visible)
+        self.assertEqual(cache_keep.radar_sys_addr, sys_hid)
+        self.assertEqual(sess_still_hid.scan_calls, 2)
+
+    def test_hidden_radar_with_stale_buckets_stays_fail_closed_and_populates_diagnostics(self):
+        import json
+
+        # Simulate Esc Pause Menu: rinst +0x2D0 == 0 while prior-frame bucket counts remain non-zero.
+        mem, sys_addr = _build_radar_mem(
+            visible=False,
+            hazard_spheres=[(1.0, 0.1, 0.0, 1.0, 0.2, 0.0, 0.5, 0.2)],
+            body_spheres=[(1.0, 0.5, 0.0, 1.0, -0.4, 0.0, 0.6, 0.1)],
+            solid_cubes=[
+                (1.0, 0.118, 0.0, 1.0, 0.2, 0.1, 0.6),
+                (0.247, 0.247, 0.247, 1.0, -0.3, 0.0, 0.4),
+            ],
+            solid_pyramids=[(0.95, 0.01, 0.01, 1.0, 0.4, 0.3, 0.5)],
+            target_brackets=[(0.95, 0.01, 0.01, 1.0, 0.4, 0.3, 0.5, 1.0)],
+        )
+        game = {'pid': 88, 'creation': 't0'}
+        snap = read_radar_snapshot(_FakeSession(mem, [sys_addr], game=game), game=game, cache=RadarBridgeCache(), now_mono=5.0)
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        # CRITICAL: Must remain visible=False fail-closed!
+        self.assertFalse(snap.visible)
+        self.assertEqual(snap.spheres, ())
+        self.assertEqual(snap.blips, ())
+        self.assertIsNone(snap.targeted_position)
+
+        rec = snap.to_record()
+        self.assertFalse(rec['visible'])
+        self.assertEqual(rec['blip_count'], 0)
+        self.assertEqual(rec['sphere_count'], 0)
+        self.assertEqual(rec['raw_visible_byte'], 0)
+        self.assertEqual(rec['raw_blip_count'], 3)
+        self.assertEqual(rec['raw_sphere_count'], 2)
+        self.assertEqual(rec['raw_bracket_count'], 1)
+        self.assertEqual(rec['view_count'], 1)
+        self.assertEqual(rec['pair_count'], 1)
+        self.assertEqual(rec['radar_sys_addr'], hex(sys_addr))
+        self.assertEqual(rec['radar_inst_addr'], hex(0x140000))
+        self.assertEqual(rec['radar_obj_addr'], hex(0x135000))
+        json.dumps(rec)
+
+    def test_max_radar_inst_reads_cap_across_multi_view_stays_within_packet_budget(self):
+        from native.radar_bridge import (
+            BLIP_BUCKETS,
+            SPHERE_BUCKETS,
+            _MAX_RADAR_INST_READS,
+            _MAX_VIEWS,
+            _PACKET_MAX_COMMANDS,
+        )
+
+        # Invariant: worst-case single-packet commands never exceed _PACKET_MAX_COMMANDS.
+        worst_case_cmds = 1 + 1 + (2 * _MAX_VIEWS) + _MAX_RADAR_INST_READS + len(SPHERE_BUCKETS) + len(BLIP_BUCKETS) + 1
+        self.assertLessEqual(worst_case_cmds, _PACKET_MAX_COMMANDS)
+
+        # 25 views x 10 inactive pairs = 250 pairs (> _MAX_RADAR_INST_READS = 224)
+        mem: dict[int, bytes] = {}
+        sys_addr = 0x500000
+        views_arr = 0x510000
+        view_base = 0x520000
+        pairs_base = 0x530000
+        rinst_inactive = 0x540000
+
+        rinst_off = bytearray(RADAR_INST_READ_SIZE)
+        rinst_off[RADAR_VISIBLE_OFFSET] = 0
+        mem[rinst_inactive] = bytes(rinst_off)
+
+        sys_buf = bytearray(0x100)
+        struct.pack_into('<QQ', sys_buf, RADAR_VIEWS_OFFSET, 25, views_arr)
+        mem[sys_addr] = bytes(sys_buf)
+
+        vptrs = [view_base + idx * 0x100 for idx in range(25)]
+        mem[views_arr] = struct.pack('<25Q', *vptrs)
+        for idx in range(25):
+            vb = bytearray(0x80)
+            parr = pairs_base + idx * 0x200
+            struct.pack_into('<QQ', vb, VIEW_PAIRS_OFFSET, 10, parr)
+            mem[view_base + idx * 0x100] = bytes(vb)
+            mem[parr] = b''.join(struct.pack('<QQ', 0, rinst_inactive) for _ in range(10))
+
+        class _BudgetTrackingSession(_FakeSession):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.last_max_commands = 0
+                self.packet_commands = 0
+                self.rinst_reads = 0
+
+            def begin(self, max_reads: int, max_ms: int, *, fast: bool = True):
+                super().begin(max_reads, max_ms, fast=fast)
+                self.last_max_commands = max_reads
+                self.packet_commands = 0
+
+            def read(self, addr: int, size: int, *_args):
+                self.packet_commands += 1
+                if self.packet_commands > self.last_max_commands:
+                    raise NativeReadError('packet_command_limit_exceeded')
+                if addr == rinst_inactive and size == RADAR_INST_READ_SIZE:
+                    self.rinst_reads += 1
+                return super().read(addr, size, *_args)
+
+        game = {'pid': 91, 'creation': 't0'}
+        sess = _BudgetTrackingSession(mem, [sys_addr], game=game)
+        snap = read_radar_snapshot(sess, game=game, cache=RadarBridgeCache(), now_mono=10.0)
+        self.assertIsNotNone(snap)
+        assert snap is not None
+        self.assertFalse(snap.visible)
+        self.assertEqual(sess.last_max_commands, _PACKET_MAX_COMMANDS)
+        self.assertEqual(sess.rinst_reads, _MAX_RADAR_INST_READS)
+        self.assertLessEqual(sess.packet_commands, sess.last_max_commands)
+
+    def test_custom_invisible_rescan_cooldown_distinct_from_scan_cooldown(self):
+        mem_hid, sys_hid = _build_radar_mem(visible=False)
+        sys_vis = 0x600000
+        views_v = 0x610000
+        view_v = 0x620000
+        pairs_v = 0x630000
+        rinst_v = 0x640000
+        blip_v = 0x650000
+
+        merged_mem = dict(mem_hid)
+        sys_buf_v = bytearray(0x100)
+        struct.pack_into('<QQ', sys_buf_v, RADAR_VIEWS_OFFSET, 1, views_v)
+        merged_mem[sys_vis] = bytes(sys_buf_v)
+        merged_mem[views_v] = struct.pack('<Q', view_v)
+        vb_v = bytearray(0x80)
+        struct.pack_into('<QQ', vb_v, VIEW_PAIRS_OFFSET, 1, pairs_v)
+        merged_mem[view_v] = bytes(vb_v)
+        merged_mem[pairs_v] = struct.pack('<QQ', 0x635000, rinst_v)
+        rinst_buf_v = bytearray(RADAR_INST_READ_SIZE)
+        rinst_buf_v[RADAR_VISIBLE_OFFSET] = 1
+        merged_mem[blip_v] = struct.pack('<7f', 1.0, 0.118, 0.0, 1.0, 0.1, 0.0, 0.8)
+        struct.pack_into('<QQQ', rinst_buf_v, 0x30, 1, 1, blip_v)
+        merged_mem[rinst_v] = bytes(rinst_buf_v)
+
+        game = {'pid': 92, 'creation': 't0'}
+
+        # 1) invisible_rescan_cooldown_s shorter than scan_cooldown_s (1.2s vs 10.0s)
+        sess_fast = _FakeSession(merged_mem, [sys_hid], game=game)
+        cache_fast = RadarBridgeCache(scan_cooldown_s=10.0, invisible_rescan_cooldown_s=1.2)
+        self.assertFalse(read_radar_snapshot(sess_fast, game=game, cache=cache_fast, now_mono=10.0).visible)
+        self.assertEqual(sess_fast.scan_calls, 1)
+
+        sess_fast.hits = [sys_hid, sys_vis]
+        self.assertFalse(read_radar_snapshot(sess_fast, game=game, cache=cache_fast, now_mono=10.8).visible)
+        self.assertEqual(sess_fast.scan_calls, 1)
+
+        snap_fast = read_radar_snapshot(sess_fast, game=game, cache=cache_fast, now_mono=11.3)
+        self.assertIsNotNone(snap_fast)
+        assert snap_fast is not None
+        self.assertTrue(snap_fast.visible)
+        self.assertEqual(cache_fast.radar_sys_addr, sys_vis)
+        self.assertEqual(sess_fast.scan_calls, 2)
+
+        # 2) invisible_rescan_cooldown_s longer than scan_cooldown_s (5.0s vs 0.5s)
+        sess_slow = _FakeSession(merged_mem, [sys_hid], game=game)
+        cache_slow = RadarBridgeCache(scan_cooldown_s=0.5, invisible_rescan_cooldown_s=5.0)
+        self.assertFalse(read_radar_snapshot(sess_slow, game=game, cache=cache_slow, now_mono=20.0).visible)
+        self.assertEqual(sess_slow.scan_calls, 1)
+
+        sess_slow.hits = [sys_hid, sys_vis]
+        # Elapsed 2.0s >= scan_cooldown_s (0.5s), but < invisible_rescan_cooldown_s (5.0s) -> no re-scan yet
+        self.assertFalse(read_radar_snapshot(sess_slow, game=game, cache=cache_slow, now_mono=22.0).visible)
+        self.assertEqual(sess_slow.scan_calls, 1)
+
+        snap_slow = read_radar_snapshot(sess_slow, game=game, cache=cache_slow, now_mono=25.5)
+        self.assertIsNotNone(snap_slow)
+        assert snap_slow is not None
+        self.assertTrue(snap_slow.visible)
+        self.assertEqual(cache_slow.radar_sys_addr, sys_vis)
+        self.assertEqual(sess_slow.scan_calls, 2)
+
 
 def _raw_mem_read(mem: dict[int, bytes], addr: int, size: int, *, module_base: int = 0, mod_mem: dict[int, bytes] | None = None) -> bytes:
     if mod_mem and module_base > 0 and addr >= module_base:

@@ -1,8 +1,10 @@
 """Ship-computer, flight-state, and planetary attitude monitor pollers."""
 from __future__ import annotations
 
+import math
 import time
 
+from ..flight_monitor import parse_normal_space_speed_ms
 from ..fuel_estimate import format_fuel_runtime
 from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick
@@ -306,11 +308,20 @@ class FlightMonitorsMixin:
         speed_ms = None
         raw_spd = getattr(latest, 'speed_text', None)
         if isinstance(raw_spd, str) and raw_spd.strip():
-            self._latest_hud_speed_text = raw_spd.strip()
-            try:
-                speed_ms = float(raw_spd.replace(',', '').strip())
-            except ValueError:
-                speed_ms = None
+            cleaned_spd = raw_spd.strip()
+            self._latest_hud_speed_text = cleaned_spd
+            speed_ms = parse_normal_space_speed_ms(cleaned_spd.replace(',', '').strip())
+        throttle_val = getattr(latest, 'throttle_desired', None)
+        if throttle_val is None:
+            throttle_val = getattr(latest, 'throttle_ratio', None)
+        if (
+            not isinstance(throttle_val, bool)
+            and isinstance(throttle_val, (int, float))
+            and math.isfinite(float(throttle_val))
+        ):
+            throttle_ratio = float(throttle_val)
+        else:
+            throttle_ratio = None
         align_up = (getattr(latest, 'cruise_alignment', None) or '').strip().upper()
         if supercruise_now and ('IMPACT' in align_up or impact_now):
             self._last_sc_impact_mono = time.monotonic()
@@ -324,7 +335,7 @@ class FlightMonitorsMixin:
         coach_alerts = [] if combat_now else self.flight_monitor.evaluate_maneuver_coaching(
             latest_cmp,
             speed_ms=speed_ms,
-            throttle_ratio=getattr(latest, 'throttle_ratio', None),
+            throttle_ratio=throttle_ratio,
             prox_active=(prox_now or impact_now),
             waypoint_active=(getattr(latest_cmp, 'source', 'compass') == 'waypoint' if latest_cmp is not None else False),
             supercruise=supercruise_now,

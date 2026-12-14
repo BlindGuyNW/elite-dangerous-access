@@ -15,7 +15,17 @@ import re
 import time
 from typing import Any, Callable
 
-from .combat_arbiter import format_precision_speed_warning, format_roll_pitch_coaching
+from .flight_coaching import (
+    MANEUVER_ROLL_PITCH_BEHIND_OFF_DEG,
+    MANEUVER_ROLL_PITCH_COOLDOWN_S,
+    MANEUVER_ROLL_PITCH_HOLD_S,
+    MANEUVER_ROLL_PITCH_MAX_EL_DEG,
+    MANEUVER_ROLL_PITCH_MIN_AZ_DEG,
+    PRECISION_SPEED_COOLDOWN_S,
+    PRECISION_SPEED_WARN_MS,
+    PRECISION_THROTTLE_WARN_RATIO,
+    ManeuverCoachingMonitor,
+)
 from .i18n import format_duration_short, pick, plural_en, t
 
 
@@ -24,14 +34,6 @@ WHISPER_VERTICAL_REPEAT_COOLDOWN_S = 4.5
 WHISPER_VERTICAL_FLIP_HYSTERESIS_S = 2.2
 WHISPER_VERTICAL_JUMP_DEG = 15.0
 WHISPER_ALIGNED_SUPPRESS_DEG = 8.0
-MANEUVER_ROLL_PITCH_MIN_AZ_DEG = 55.0
-MANEUVER_ROLL_PITCH_MAX_EL_DEG = 45.0
-MANEUVER_ROLL_PITCH_BEHIND_OFF_DEG = 75.0
-MANEUVER_ROLL_PITCH_HOLD_S = 1.5
-MANEUVER_ROLL_PITCH_COOLDOWN_S = 20.0
-PRECISION_SPEED_WARN_MS = 115.0
-PRECISION_THROTTLE_WARN_RATIO = 0.65
-PRECISION_SPEED_COOLDOWN_S = 12.0
 _CLOCK_12_RE = re.compile(r"(?:^|[^0-9])12(?:\s*시|\s*o['’]?clock\b)", re.IGNORECASE)
 _CLOCK_6_RE = re.compile(r"(?:^|[^0-9])6(?:\s*시|\s*o['’]?clock\b)", re.IGNORECASE)
 
@@ -443,9 +445,7 @@ class FlightStateMonitor:
         self._blocked_dir: int = 0
         self._last_blocked_alert_at: float = -1e9
         # Normal-space maneuver & low-speed precision coaching
-        self._roll_pitch_offset_since: float | None = None
-        self._last_roll_pitch_coach_at: float = -1e9
-        self._last_precision_speed_warn_at: float = -1e9
+        self._maneuver_coaching = ManeuverCoachingMonitor()
 
     @staticmethod
     def _normalize_name(name: str | None) -> str | None:
@@ -519,9 +519,7 @@ class FlightStateMonitor:
         self._blocked_since = None
         self._blocked_dir = 0
         self._last_blocked_alert_at = -1e9
-        self._roll_pitch_offset_since = None
-        self._last_roll_pitch_coach_at = -1e9
-        self._last_precision_speed_warn_at = -1e9
+        self._maneuver_coaching.reset()
 
     def _reset_scoop_tracking(self) -> None:
         self._scoop_out_of_cone_announced = False
@@ -1009,59 +1007,16 @@ class FlightStateMonitor:
         bindings: Any = None,
     ) -> list[tuple[str, int, str]]:
         """Evaluate normal-space Roll+Pitch maneuver and low-speed precision coaching cues."""
-        if docked or supercruise or verbosity == 'quiet':
-            self._roll_pitch_offset_since = None
-            return []
-
         now = time.monotonic() if now_mono is None else float(now_mono)
-        alerts: list[tuple[str, int, str]] = []
-
-        # 1. Roll + Pitch maneuver coaching when target/waypoint remains far off-axis laterally or behind.
-        if (
-            compass_snap is not None
-            and bool(getattr(compass_snap, 'active', False))
-            and not bool(getattr(compass_snap, 'aligned', False))
-        ):
-            in_front = bool(getattr(compass_snap, 'in_front', True))
-            az_raw = getattr(compass_snap, 'azimuth_deg', None)
-            el_raw = getattr(compass_snap, 'elevation_deg', None)
-            off_raw = getattr(compass_snap, 'off_axis_deg', None)
-            large_lateral = (
-                isinstance(az_raw, (int, float))
-                and isinstance(el_raw, (int, float))
-                and abs(float(az_raw)) >= MANEUVER_ROLL_PITCH_MIN_AZ_DEG
-                and abs(float(el_raw)) <= MANEUVER_ROLL_PITCH_MAX_EL_DEG
-            )
-            large_behind = (
-                not in_front
-                and isinstance(off_raw, (int, float))
-                and float(off_raw) >= MANEUVER_ROLL_PITCH_BEHIND_OFF_DEG
-            )
-            if large_lateral or large_behind:
-                if self._roll_pitch_offset_since is None or now < self._roll_pitch_offset_since:
-                    self._roll_pitch_offset_since = now
-                elif (
-                    (now - self._roll_pitch_offset_since) >= MANEUVER_ROLL_PITCH_HOLD_S
-                    and (now - self._last_roll_pitch_coach_at) >= MANEUVER_ROLL_PITCH_COOLDOWN_S
-                ):
-                    self._last_roll_pitch_coach_at = now
-                    alerts.append((format_roll_pitch_coaching(bindings), 50, 'flight:maneuver_roll_pitch'))
-            else:
-                self._roll_pitch_offset_since = None
-        else:
-            self._roll_pitch_offset_since = None
-
-        # 2. Low-speed precision warning near obstacles or active course waypoints.
-        high_speed = (
-            (isinstance(speed_ms, (int, float)) and float(speed_ms) >= PRECISION_SPEED_WARN_MS)
-            or (isinstance(throttle_ratio, (int, float)) and abs(float(throttle_ratio)) >= PRECISION_THROTTLE_WARN_RATIO)
+        return self._maneuver_coaching.evaluate(
+            compass_snap,
+            speed_ms=speed_ms,
+            throttle_ratio=throttle_ratio,
+            prox_active=prox_active,
+            waypoint_active=waypoint_active,
+            supercruise=supercruise,
+            docked=docked,
+            verbosity=verbosity,
+            now_mono=now,
+            bindings=bindings,
         )
-        if (
-            (prox_active or waypoint_active)
-            and high_speed
-            and (now - self._last_precision_speed_warn_at) >= PRECISION_SPEED_COOLDOWN_S
-        ):
-            self._last_precision_speed_warn_at = now
-            alerts.append((format_precision_speed_warning(bindings), 65, 'flight:precision_speed_warning'))
-
-        return alerts

@@ -14,69 +14,43 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
-import time
-import uuid
 from typing import Any, Callable
 
-from . import i18n
+from . import i18n, runtime_manager
 from .desktop import Desktop, DesktopCancelled
 from .environment import discover_install
 from .keyboard_preset import apply_keyboard_preset, keyboard_preset_status, restore_keyboard_preset
-from .launcher_help import _SHORTCUT_HELP_EN, _SHORTCUT_HELP_KO
 from .launcher_settings import LauncherSettings, load_launcher_settings, save_launcher_settings
-from .runtime import PRODUCT_ACTIVE, PRODUCT_RECOVERY, PRODUCT_STOPPED, ProductWorker
+from .launcher_sync_helpers import (
+    PHASE_LABELS_KR,
+    VERBOSITY_LABELS_KR,
+    apply_runner_telemetry_locked,
+    build_product_worker_config,
+    classify_worker_exit,
+    cleanup_aborted_worker,
+    format_last_error,
+    format_nvda_status,
+    format_settings_saved_log,
+    format_worker_attach_log,
+    format_worker_exit_log,
+    language_label,
+    load_settings_if_changed,
+    map_external_runner_phase,
+    merge_launcher_settings,
+    phase_label,
+    read_external_product_runner_state,
+    read_settings_file_sha256,
+    render_launcher_status_text,
+    shortcut_help_text,
+    verbosity_label,
+)
+from .runtime import PRODUCT_ACTIVE, PRODUCT_RECOVERY, ProductWorker
 from .speech_service import PrismBackend
 from .windows import processes
 
 
 KST = timezone(timedelta(hours=9))
 _UNSET = object()
-
-_PHASE_LABELS: dict[str, tuple[str, str]] = {
-    'idle': ('대기 중', 'Idle'),
-    'waiting_for_game': ('게임 실행 대기 중', 'Waiting for game'),
-    'launching_game': ('Steam으로 런처 여는 중', 'Opening launcher via Steam'),
-    'connecting': ('실행 중인 게임에 연결 중', 'Connecting to running game'),
-    'connected': ('연결됨 (접근성 안내 활성)', 'Connected (accessibility active)'),
-    'paused': ('일시정지 (게임 유지)', 'Paused (game kept running)'),
-    'stopping': ('정리 중', 'Stopping'),
-    'error': ('오류 발생', 'Error'),
-}
-
-_VERBOSITY_LABELS: dict[str, tuple[str, str]] = {
-    'quiet': ('조용함 (quiet)', 'Quiet'),
-    'normal': ('보통 (normal)', 'Normal'),
-    'verbose': ('자세함 (verbose)', 'Verbose'),
-}
-
-_LANGUAGE_LABELS: dict[str, tuple[str, str]] = {
-    'auto': ('자동 (Windows)', 'Auto (Windows)'),
-    'ko': ('한국어', 'Korean'),
-    'en': ('English', 'English'),
-}
-
-# Explicit Korean lookup aliases retained for backward compatibility.
-PHASE_LABELS_KR: dict[str, str] = {key: pair[0] for key, pair in _PHASE_LABELS.items()}
-VERBOSITY_LABELS_KR: dict[str, str] = {key: pair[0] for key, pair in _VERBOSITY_LABELS.items()}
-
-
-def phase_label(phase: str, *, lang: str | None = None) -> str:
-    pair = _PHASE_LABELS.get(phase)
-    return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else phase
-
-
-def verbosity_label(verbosity: str, *, lang: str | None = None) -> str:
-    pair = _VERBOSITY_LABELS.get(verbosity)
-    return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else verbosity
-
-
-def language_label(code: str, *, lang: str | None = None) -> str:
-    pair = _LANGUAGE_LABELS.get(code)
-    return i18n.pick(pair[0], pair[1], lang=lang) if pair is not None else code
-
-
-def shortcut_help_text(*, lang: str | None = None) -> str:
-    return i18n.pick(_SHORTCUT_HELP_KO, _SHORTCUT_HELP_EN, lang=lang)
 
 
 def __getattr__(name: str) -> Any:
@@ -140,9 +114,12 @@ class LauncherController:
         self._discover_install_fn = discover_install_fn
         self._desktop_factory = desktop_factory
 
+        self._cli_install_root = install_root.strip() if isinstance(install_root, str) and install_root.strip() else None
         self._settings = load_launcher_settings(self.project)
-        if install_root and install_root != self._settings.install_root:
-            self._settings = replace(self._settings, install_root=install_root)
+        self._settings_revision: int = 0
+        self._settings_file_sha256: str | None = self._read_settings_file_sha256()
+        if self._cli_install_root and self._cli_install_root != self._settings.install_root:
+            self._settings = replace(self._settings, install_root=self._cli_install_root)
         i18n.set_language(self._settings.language)
 
         self._phase = 'idle'
@@ -160,6 +137,7 @@ class LauncherController:
 
         self._desired_active = False
         self._reconnect_requested = False
+        self._external_runner_logged: tuple[int | None, str | None] | None = None
         self._closing = threading.Event()
         self._wake = threading.Event()
         self._launch_stop = threading.Event()
@@ -185,38 +163,10 @@ class LauncherController:
         self._last_error_detail = detail
 
     def _format_last_error_locked(self) -> str | None:
-        code = self._last_error_code
-        if code is None:
-            return None
-        if code == 'launcher_login_required':
-            return i18n.pick(
-                '런처 로그인이 필요합니다. 런처에서 로그인한 뒤 실행해 주세요.',
-                'Launcher login is required. Please sign in through the launcher and try again.',
-            )
-        if code == 'launcher_not_ready':
-            return i18n.t(
-                '런처가 게임 실행 준비 상태가 아닙니다 (현재 버튼: {button}).',
-                'Launcher is not ready to start the game (current button: {button}).',
-                button=self._last_error_detail or i18n.pick('미확인', 'unknown'),
-            )
-        if code == 'multiple_game_processes':
-            return i18n.pick(
-                '게임 프로세스가 여러 개 실행 중이어서 연결할 수 없습니다.',
-                'Cannot attach because multiple game processes are running.',
-            )
-        return self._last_error_detail
+        return format_last_error(self._last_error_code, self._last_error_detail)
 
     def _format_nvda_status_locked(self) -> str:
-        state = self._nvda_state
-        if state == 'available':
-            return i18n.t('정상 ({backend})', 'OK ({backend})', backend=self._nvda_detail or 'prism')
-        if state == 'unavailable':
-            return i18n.pick('연결되지 않음', 'Not connected')
-        if state == 'delivery_failed':
-            return i18n.pick('전달 오류', 'Delivery error')
-        if state == 'error':
-            return i18n.t('오류 ({err})', 'Error ({err})', err=self._nvda_detail or 'Error')
-        return i18n.pick('미확인', 'Not checked')
+        return format_nvda_status(self._nvda_state, self._nvda_detail)
 
     def set_on_update(self, callback: Callable[[LauncherSnapshot], None] | None) -> None:
         with self._lock:
@@ -270,46 +220,21 @@ class LauncherController:
         with self._lock:
             phase = self._phase
             label = phase_label(phase)
-            if self._game_detected and self._game_pid is not None:
-                game_txt = i18n.t('실행 중 (PID {pid})', 'Running (PID {pid})', pid=self._game_pid)
-            elif self._game_detected:
-                game_txt = i18n.pick('실행 중', 'Running')
-            else:
-                game_txt = i18n.pick('실행되지 않음', 'Not running')
-            if self._attach_mode == 'attached_readonly' and phase == 'connected':
-                game_txt += i18n.pick(' — 읽기 전용 무중단 연결', ' — read-only live attach')
-            if self._preset_active:
-                preset_txt = i18n.pick('EliteAccessKeyboard 적용됨', 'EliteAccessKeyboard active')
-            elif self._preset_ship_name:
-                preset_txt = i18n.t(
-                    '미적용 (현재: {name})',
-                    'Not applied (current: {name})',
-                    name=self._preset_ship_name,
-                )
-            else:
-                preset_txt = i18n.pick('미적용', 'Not applied')
             nvda_status = self._format_nvda_status_locked()
             last_error = self._format_last_error_locked()
-            lines = [
-                i18n.t('모드 상태: {label}', 'Mod status: {label}', label=label),
-                i18n.t('게임 상태: {game}', 'Game status: {game}', game=game_txt),
-                i18n.t('음성 출력(NVDA/Prism): {nvda}', 'Speech output (NVDA/Prism): {nvda}', nvda=nvda_status),
-                i18n.t('키보드 프리셋: {preset}', 'Keyboard preset: {preset}', preset=preset_txt),
-                i18n.t(
-                    '안내량: {verb}',
-                    'Verbosity: {verb}',
-                    verb=verbosity_label(self._settings.verbosity),
-                ),
-                i18n.t(
-                    '언어: {language}',
-                    'Language: {language}',
-                    language=language_label(self._settings.language),
-                ),
-            ]
-            if self._build_id:
-                lines.append(i18n.t('게임 빌드: {bid}...', 'Game build: {bid}...', bid=self._build_id[:16]))
-            if last_error:
-                lines.append(i18n.t('최근 오류: {err}', 'Last error: {err}', err=last_error))
+            status_text = render_launcher_status_text(
+                phase=phase,
+                label=label,
+                game_detected=self._game_detected,
+                game_pid=self._game_pid,
+                attach_mode=self._attach_mode,
+                preset_active=self._preset_active,
+                preset_ship_name=self._preset_ship_name,
+                nvda_status=nvda_status,
+                settings=self._settings,
+                build_id=self._build_id,
+                last_error=last_error,
+            )
             active_or_waiting = self._desired_active and phase in {
                 'waiting_for_game', 'launching_game', 'connecting', 'connected',
             }
@@ -325,7 +250,7 @@ class LauncherController:
                 preset_ship_name=self._preset_ship_name,
                 settings=self._settings,
                 last_error=last_error,
-                status_text='\r\n'.join(lines),
+                status_text=status_text,
                 log_lines=tuple(self._logs),
                 active_or_waiting=active_or_waiting,
             )
@@ -345,6 +270,7 @@ class LauncherController:
         self._emit_update()
 
     def start_or_resume(self) -> None:
+        self._reload_settings_from_disk_if_changed(notify=False)
         with self._lock:
             self._desired_active = True
             self._clear_error_locked()
@@ -400,39 +326,25 @@ class LauncherController:
         seamless_post_jump_beacon: bool | None = None,
     ) -> LauncherSettings:
         with self._lock:
-            merged = self._settings.to_dict()
-            for key, val in (
-                ('verbosity', verbosity),
-                ('horizon_beacon_enabled', horizon_beacon_enabled),
-                ('post_jump_avoidance_enabled', post_jump_avoidance_enabled),
-                ('auto_attach', auto_attach),
-                ('language', language),
-                ('proximity_audio_enabled', proximity_audio_enabled),
-                ('seamless_post_jump_beacon', seamless_post_jump_beacon),
-            ):
-                if val is not None:
-                    merged[key] = val
-            updated = LauncherSettings.from_mapping(merged)
+            updated = merge_launcher_settings(
+                self._settings,
+                verbosity=verbosity,
+                horizon_beacon_enabled=horizon_beacon_enabled,
+                post_jump_avoidance_enabled=post_jump_avoidance_enabled,
+                auto_attach=auto_attach,
+                language=language,
+                proximity_audio_enabled=proximity_audio_enabled,
+                seamless_post_jump_beacon=seamless_post_jump_beacon,
+            )
             self._settings = save_launcher_settings(self.project, updated)
+            self._settings_revision += 1
+            self._settings_file_sha256 = self._read_settings_file_sha256()
             worker = self._worker
         if language is not None:
             i18n.set_language(self._settings.language)
         if worker is not None and hasattr(worker, 'apply_settings'):
             worker.apply_settings(self._settings)
-        horizon_txt = i18n.pick('켜짐', 'on') if self._settings.horizon_beacon_enabled else i18n.pick('꺼짐', 'off')
-        proximity_txt = i18n.pick('켜짐', 'on') if self._settings.proximity_audio_enabled else i18n.pick('꺼짐', 'off')
-        avoid_txt = i18n.pick('켜짐', 'on') if self._settings.post_jump_avoidance_enabled else i18n.pick('꺼짐', 'off')
-        self._append_log(
-            i18n.t(
-                '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}).',
-                'Settings saved (verbosity={verbosity}, language={language}, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}).',
-                verbosity=self._settings.verbosity,
-                language=language_label(self._settings.language),
-                horizon=horizon_txt,
-                proximity=proximity_txt,
-                post_jump=avoid_txt,
-            ),
-        )
+        self._append_log(format_settings_saved_log(self._settings))
         return self._settings
 
     def apply_preset(self) -> dict[str, Any]:
@@ -632,25 +544,10 @@ class LauncherController:
 
     def _on_worker_state(self, worker_state: dict) -> None:
         wphase = worker_state.get('phase')
-        game = worker_state.get('game')
-        nvda = worker_state.get('nvda')
         with self._lock:
-            if isinstance(game, dict) and isinstance(game.get('pid'), int):
-                self._game_detected = True
-                self._game_pid = game['pid']
+            apply_runner_telemetry_locked(self, worker_state)
             if worker_state.get('game_attach_mode'):
                 self._attach_mode = str(worker_state['game_attach_mode'])
-            if worker_state.get('build_id'):
-                self._build_id = str(worker_state['build_id'])
-            if nvda == 'available':
-                self._nvda_state = 'available'
-                self._nvda_detail = str(worker_state.get('speech_backend') or 'prism')
-            elif nvda == 'unavailable':
-                self._nvda_state = 'unavailable'
-                self._nvda_detail = None
-            elif nvda == 'delivery_failed':
-                self._nvda_state = 'delivery_failed'
-                self._nvda_detail = None
             if wphase == PRODUCT_ACTIVE:
                 self._phase = 'connected'
                 self._clear_error_locked()
@@ -666,37 +563,98 @@ class LauncherController:
 
     @staticmethod
     def _cleanup_aborted_worker(worker: Any) -> None:
-        if worker is None:
-            return
-        if hasattr(worker, 'request_stop'):
-            try:
-                worker.request_stop()
-            except Exception:
-                pass
-        if hasattr(worker, 'close'):
-            try:
-                worker.close()
-            except Exception:
-                pass
+        cleanup_aborted_worker(worker)
+
+    def _read_settings_file_sha256(self) -> str | None:
+        return read_settings_file_sha256(self.project)
+
+    def _reload_settings_from_disk_if_changed(self, *, notify: bool = True) -> bool:
+        with self._lock:
+            start_rev = self._settings_revision
+            prev_sha = self._settings_file_sha256
+            cli_root = self._cli_install_root
+
+        changed_on_disk, digest, loaded = load_settings_if_changed(
+            self.project, prev_sha, cli_install_root=cli_root,
+        )
+        if not changed_on_disk or loaded is None:
+            return False
+
+        with self._lock:
+            if self._settings_revision != start_rev or digest == self._settings_file_sha256:
+                return False
+            self._settings_file_sha256 = digest
+            if loaded == self._settings:
+                return False
+            prev_lang = self._settings.language
+            self._settings = loaded
+            self._settings_revision += 1
+            new_lang = self._settings.language
+            new_settings = self._settings
+            worker = self._worker
+
+        if new_lang != prev_lang:
+            i18n.set_language(new_lang)
+        if worker is not None and hasattr(worker, 'apply_settings'):
+            worker.apply_settings(new_settings)
+        if notify:
+            self._emit_update()
+        return True
+
+    def _external_product_runner_state(self) -> dict[str, Any] | None:
+        return read_external_product_runner_state(
+            self.project, read_state_fn=runtime_manager.read_state,
+        )
+
+    def _sync_external_runner_state(self, ext_state: dict[str, Any]) -> bool:
+        ext_runner = ext_state.get('runner') or {}
+        ext_pid = ext_runner.get('pid')
+        ext_session = ext_state.get('session_id')
+        ext_key = (ext_pid, str(ext_session) if ext_session is not None else None)
+        ext_phase = map_external_runner_phase(ext_state.get('phase'))
+        should_log = False
+        with self._lock:
+            if self._closing.is_set():
+                self._phase = 'idle'
+                aborted = True
+            elif not self._desired_active:
+                self._phase = 'paused'
+                if self._attach_mode == 'external_runner':
+                    self._attach_mode = None
+                aborted = True
+            else:
+                aborted = False
+                self._phase = ext_phase
+                self._attach_mode = 'external_runner'
+                self._clear_error_locked()
+                apply_runner_telemetry_locked(self, ext_state)
+                if self._external_runner_logged != ext_key:
+                    self._external_runner_logged = ext_key
+                    should_log = True
+        if aborted:
+            self._emit_update()
+            return self._closing.is_set()
+        if should_log:
+            self._append_log(
+                i18n.t(
+                    '외부 접근성 실행기(PID {pid})가 이미 실행 중이어서 상태를 동기화합니다.',
+                    'External accessibility runner (PID {pid}) is already active; syncing status.',
+                    pid=ext_pid,
+                ),
+            )
+        else:
+            self._emit_update()
+        return False
 
     def _build_worker_config(self) -> dict[str, Any]:
-        session_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex[:8]
-        return {
-            'mode': 'product',
-            'session_id': session_id,
-            'project': str(self.project),
-            'install_root': self._settings.install_root,
-            'observe_existing': False,
-            'attach_existing': True,
-            'auto_launch': False,
-            'exit_on_stop': True,
-            'launch_token': uuid.uuid4().hex,
-            'background': False,
-            'settings': self._settings.to_dict(),
-        }
+        self._reload_settings_from_disk_if_changed(notify=False)
+        with self._lock:
+            settings_snapshot = self._settings
+        return build_product_worker_config(self.project, settings_snapshot)
 
     def _supervisor_loop(self) -> None:
         while not self._closing.is_set():
+            self._reload_settings_from_disk_if_changed(notify=False)
             with self._lock:
                 want_active = self._desired_active
                 reconnecting = self._reconnect_requested
@@ -707,11 +665,27 @@ class LauncherController:
                 self._game_detected = bool(found)
                 self._game_pid = found[0].get('pid') if len(found) == 1 else None
 
+            ext_state = self._external_product_runner_state()
+            if ext_state is None:
+                with self._lock:
+                    self._external_runner_logged = None
+                    if self._attach_mode == 'external_runner':
+                        self._attach_mode = None
+
             if not want_active:
                 with self._lock:
                     if self._phase not in {'idle', 'paused'}:
                         self._phase = 'paused'
+                    if self._attach_mode == 'external_runner':
+                        self._attach_mode = None
                 self._emit_update()
+                self._wake.wait(self.POLL_WAIT_SECONDS)
+                self._wake.clear()
+                continue
+
+            if ext_state is not None:
+                if self._sync_external_runner_state(ext_state):
+                    break
                 self._wake.wait(self.POLL_WAIT_SECONDS)
                 self._wake.clear()
                 continue
@@ -752,22 +726,7 @@ class LauncherController:
                 if self._closing.is_set():
                     break
                 continue
-            if reconnecting:
-                self._append_log(
-                    i18n.t(
-                        '실행 중인 게임(PID {pid})에 다시 연결합니다.',
-                        'Reconnecting to running game (PID {pid}).',
-                        pid=found[0]['pid'],
-                    ),
-                )
-            else:
-                self._append_log(
-                    i18n.t(
-                        '실행 중인 게임(PID {pid})을 감지해 연결합니다.',
-                        'Detected running game (PID {pid}); attaching.',
-                        pid=found[0]['pid'],
-                    ),
-                )
+            self._append_log(format_worker_attach_log(found[0]['pid'], reconnecting=reconnecting))
 
             config = self._build_worker_config()
             worker = None
@@ -794,51 +753,28 @@ class LauncherController:
                     continue
                 worker.run()
                 wstate = getattr(worker, 'state', {}) or {}
-                last_err = wstate.get('last_error')
-                stop_reason = wstate.get('stop_reason')
                 with self._lock:
                     self._worker = None
-                    still_want = self._desired_active
-                    want_reconn = self._reconnect_requested
-                    if self._closing.is_set():
-                        self._phase = 'idle'
-                    elif want_reconn:
-                        self._phase = 'connecting'
-                    elif not still_want:
-                        self._phase = 'paused'
-                    elif stop_reason == 'game_exited':
-                        self._phase = 'waiting_for_game'
+                    outcome = classify_worker_exit(
+                        wstate,
+                        closing=self._closing.is_set(),
+                        desired_active=self._desired_active,
+                        reconnect_requested=self._reconnect_requested,
+                    )
+                    self._phase = outcome.phase
+                    self._desired_active = outcome.desired_active
+                    if outcome.clear_game:
                         self._game_detected = False
                         self._game_pid = None
+                    if outcome.clear_attach_mode:
                         self._attach_mode = None
-                    elif last_err:
-                        self._phase = 'error'
-                        self._set_error_locked('raw', str(last_err))
-                        self._desired_active = False
-                    else:
-                        self._phase = 'paused' if not still_want else 'waiting_for_game'
-                if stop_reason == 'game_exited':
-                    self._append_log(
-                        i18n.pick(
-                            '게임이 종료되었습니다. 다음 실행을 자동으로 대기합니다.',
-                            'Game exited. Waiting automatically for the next launch.',
-                        ),
-                    )
-                elif last_err and not self._closing.is_set():
-                    self._append_log(
-                        i18n.t(
-                            '연결이 중단되었습니다: {err}',
-                            'Connection interrupted: {err}',
-                            err=last_err,
-                        ),
-                    )
-                elif not self._closing.is_set() and not want_reconn and not still_want:
-                    self._append_log(
-                        i18n.pick(
-                            '접근성 안내를 일시정지했습니다 (게임은 계속 실행됩니다).',
-                            'Paused accessibility guidance (game keeps running).',
-                        ),
-                    )
+                    if outcome.error_text:
+                        self._set_error_locked('raw', outcome.error_text)
+                if outcome.external_stopped:
+                    self._reload_settings_from_disk_if_changed(notify=False)
+                exit_log = format_worker_exit_log(outcome)
+                if exit_log:
+                    self._append_log(exit_log)
                 self._emit_update()
             except Exception as error:
                 with self._lock:

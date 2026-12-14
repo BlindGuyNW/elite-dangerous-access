@@ -2609,6 +2609,328 @@ class CollectorResolutionTests(unittest.TestCase):
                     stop.set()
                     self.assertTrue(prov.stop().complete)
 
+    def test_nav_row_distance_only_refresh_dedups_and_preserves_repeat_focus_popup_reopen_ko_en(self):
+        from elite_access.input_observation import InputEpochGate
+
+        def _nav_snap(
+            texts,
+            *,
+            root_class='CockpitExternalPanelApp',
+            screen_label='외부 패널',
+            section_name='LocationPanelNew',
+            section_label='내비게이션',
+            popup_label=None,
+            control_name='navRow0',
+            control_class='LocationRow',
+            focused_index=0,
+            slot_id=None,
+            enabled=True,
+            toggled=None,
+            expanded=None,
+            description=None,
+        ):
+            return UIFocusSnapshot(
+                screen_kind='cockpit_panel',
+                root_class=root_class,
+                screen_label=screen_label,
+                section_name=section_name,
+                section_label=section_label,
+                popup_label=popup_label,
+                control_name=control_name,
+                control_class=control_class,
+                texts=texts,
+                description=description,
+                focused_index=focused_index,
+                enabled=enabled,
+                toggled=toggled,
+                expanded=expanded,
+                gui_focus=2,
+                slot_id=slot_id,
+            )
+
+        # 1. Helper unit checks: scoped roots/sections, all distance formats, and strict identity guards.
+        for root_cls in ('CockpitExternalPanelApp', 'CockpitLeftPanelApp'):
+            for sec_nm in ('LocationPanelNew', 'locationPanel', 'instance1062'):
+                base = _nav_snap(
+                    ('Coelho Station', '9.80Mm'),
+                    root_class=root_cls,
+                    section_name=sec_nm,
+                    section_label='Navigation',
+                    control_name=None,
+                    control_class='components.itemRenderers::LocationRow',
+                )
+                for dist in ('9.83Mm', '10.00Mm', '1,234.56 km', '< 1.00Mm', '850km', '450m', '12.4Ls', '2.5kLs', '4.30Ly', '4.30LY'):
+                    tick = _nav_snap(
+                        ('Coelho Station', dist),
+                        root_class=root_cls,
+                        section_name=sec_nm,
+                        section_label='Navigation',
+                        control_name=None,
+                        control_class='components.itemRenderers::LocationRow',
+                    )
+                    self.assertTrue(
+                        UIProvider._is_nav_distance_only_refresh(base, tick),
+                        f'Expected True for {root_cls}/{sec_nm} distance={dist}',
+                    )
+
+        # Dynamic Scaleform instance containers on non-Navigation tabs (e.g. Contacts / Transactions) must NOT suppress.
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            _nav_snap(
+                ('Pirate Ship', '1.20km'),
+                section_name='instance2048',
+                section_label='Contacts',
+                control_name=None,
+                control_class='components.itemRenderers::ContactRow',
+            ),
+            _nav_snap(
+                ('Pirate Ship', '1.10km'),
+                section_name='instance2048',
+                section_label='Contacts',
+                control_name=None,
+                control_class='components.itemRenderers::ContactRow',
+            ),
+        ))
+        # Popups with identical popup_label must never be suppressed by nav-row distance dedup.
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            _nav_snap(('Robinson Town', '149Ls'), section_name='instance1062', section_label='Navigation', popup_label='Info'),
+            _nav_snap(('Robinson Town', '148Ls'), section_name='instance1062', section_label='Navigation', popup_label='Info'),
+        ))
+
+        base = _nav_snap(('Coelho Station', '9.80Mm'))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(None, base))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(base, None))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(base, base))
+        # Wrong root_class or wrong section_name must never suppress (e.g. Station Market prices/timers).
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            _nav_snap(('Water', '100m'), root_class='TradeCargoMenu2App', section_name='LocationPanelNew'),
+            _nav_snap(('Water', '105m'), root_class='TradeCargoMenu2App', section_name='LocationPanelNew'),
+        ))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            _nav_snap(('Courier Mission', '9.80Mm'), section_name='MissionManagementNew'),
+            _nav_snap(('Courier Mission', '9.83Mm'), section_name='MissionManagementNew'),
+        ))
+        # Pure-distance tuple without non-distance identity token must not suppress silently.
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            _nav_snap(('9.80Mm',)),
+            _nav_snap(('9.83Mm',)),
+        ))
+        # Changed focus identity / tag / destination name must NOT suppress.
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            base, _nav_snap(('Coelho Station', '9.83Mm'), focused_index=1),
+        ))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            base, _nav_snap(('Coelho Station', '9.83Mm'), popup_label='Info'),
+        ))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            base, _nav_snap(('Coelho Station', '9.83Mm'), description='Locked'),
+        ))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            base, _nav_snap(('Coelho Station', '9.83Mm', 'Target')),
+        ))
+        self.assertFalse(UIProvider._is_nav_distance_only_refresh(
+            base, _nav_snap(('Mawson Dock', '9.83Mm')),
+        ))
+
+        # 2. Live UIProvider worker test in both KO and EN.
+        for lang, screen_lbl, nav_lbl, info_lbl, ord1, ord2 in (
+            ('ko', '외부 패널', '내비게이션', '정보', '1번째', '2번째'),
+            ('en', 'External Panel', 'Navigation', 'Info', 'item 1', 'item 2'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                tick_distances = (
+                    '9.83Mm',
+                    '10.00Mm',
+                    '1,234.56 km',
+                    '< 1.00Mm',
+                    '850km',
+                    '450m',
+                    '12.4Ls',
+                    '2.5kLs',
+                    '4.30Ly',
+                )
+                row0_init = _nav_snap(
+                    ('Coelho Station', '9.80Mm'),
+                    screen_label=screen_lbl,
+                    section_label=nav_lbl,
+                    focused_index=0,
+                )
+                row0_ticks = [
+                    _nav_snap(
+                        ('Coelho Station', d),
+                        screen_label=screen_lbl,
+                        section_label=nav_lbl,
+                        focused_index=0,
+                    )
+                    for d in tick_distances
+                ]
+                row1 = _nav_snap(
+                    ('Nav Beacon', '1.20Ls'),
+                    screen_label=screen_lbl,
+                    section_label=nav_lbl,
+                    control_name='navRow1',
+                    focused_index=1,
+                )
+                row0_return = _nav_snap(
+                    ('Coelho Station', '10.1Mm'),
+                    screen_label=screen_lbl,
+                    section_label=nav_lbl,
+                    focused_index=0,
+                )
+                row0_popup = _nav_snap(
+                    ('Coelho Station', '10.2Mm'),
+                    screen_label=screen_lbl,
+                    section_label=nav_lbl,
+                    popup_label=info_lbl,
+                    focused_index=0,
+                )
+                row0_popup_closed = _nav_snap(
+                    ('Coelho Station', '10.3Mm'),
+                    screen_label=screen_lbl,
+                    section_label=nav_lbl,
+                    popup_label=None,
+                    focused_index=0,
+                )
+                row0_reopened = _nav_snap(
+                    ('Coelho Station', '10.5Mm'),
+                    screen_label=screen_lbl,
+                    section_label=nav_lbl,
+                    focused_index=0,
+                )
+
+                lock = threading.Lock()
+                ticks_done = threading.Event()
+                absent_done = threading.Event()
+                state = {'queue': [row0_init], 'tick_mode': False, 'absent_target': 0}
+
+                class _NavTickerReader:
+                    def read_focus(self, context, *, gui_focus=None, should_abort=None):
+                        with lock:
+                            q = state['queue']
+                            if len(q) > 1:
+                                item = q.pop(0)
+                            else:
+                                item = q[0]
+                            if state['tick_mode'] and len(q) == 1 and item is row0_ticks[-1]:
+                                ticks_done.set()
+                            if state['absent_target'] > 0 and item is None:
+                                state['absent_target'] -= 1
+                                if state['absent_target'] == 0:
+                                    absent_done.set()
+                        return None if item is None else (item, time.monotonic_ns())
+
+                    def close(self):
+                        return CLOSED
+
+                def _wait_msg(prov):
+                    deadline = time.monotonic() + 1.5
+                    while time.monotonic() < deadline:
+                        if prov.publication_ready.wait(0.05):
+                            msgs = prov.poll_messages(verified_only=True)
+                            if msgs:
+                                return msgs[0]
+                    self.fail('Timed out waiting for UIProvider message')
+
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                prov = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _NavTickerReader(),
+                )
+                prov.IDLE_POLL_SECONDS = 0.01
+                prov.SETTLE_POLL_SECONDS = 0.005
+                prov.ABSENT_POLL_SECONDS = 0.01
+                prov.bind_input_gate(gate)
+                prov.set_gui_focus(2)
+                stop = threading.Event()
+                prov.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    # 1. Initial focus announces full panel + section + row + distance + ordinal.
+                    m0 = _wait_msg(prov)
+                    self.assertEqual(m0.text, f'{screen_lbl}, {nav_lbl}, Coelho Station, 9.80Mm, {ord1}')
+                    prov.message_started(m0)
+                    prov.message_finished(m0, {'outcome': 'completed', 'status_code': 0}, True)
+                    prov.publication_ready.clear()
+
+                    # 2. Feed 9 ticking distance updates across m/km/Mm/Ls/kLs/Ly with zero key presses.
+                    with lock:
+                        state['queue'] = list(row0_ticks)
+                        state['tick_mode'] = True
+                    self.assertTrue(ticks_done.wait(1.5))
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline and prov._current_snapshot is not row0_ticks[-1]:
+                        time.sleep(0.005)
+                    self.assertIs(prov._current_snapshot, row0_ticks[-1])
+                    self.assertEqual(prov.poll_messages(verified_only=True), [])
+                    self.assertFalse(prov.publication_ready.is_set())
+
+                    # 3. Repeat speaks the freshest silent distance (4.30Ly) immediately.
+                    rep = prov.repeat_messages()
+                    self.assertEqual(len(rep), 1)
+                    self.assertEqual(rep[0].text, f'{screen_lbl}, {nav_lbl}, Coelho Station, 4.30Ly, {ord1}')
+
+                    # 4. Focus move row 0 -> row 1 -> row 0 announces immediately with fresh distances.
+                    with lock:
+                        state['tick_mode'] = False
+                        state['queue'] = [row1]
+                    gate.event(ord('S'), True)
+                    gate.event(ord('S'), False)
+                    m1 = _wait_msg(prov)
+                    self.assertEqual(m1.text, f'Nav Beacon, 1.20Ls, {ord2}')
+                    prov.message_started(m1)
+                    prov.message_finished(m1, {'outcome': 'completed', 'status_code': 0}, True)
+                    prov.publication_ready.clear()
+
+                    with lock:
+                        state['queue'] = [row0_return]
+                    gate.event(ord('W'), True)
+                    gate.event(ord('W'), False)
+                    m2 = _wait_msg(prov)
+                    self.assertEqual(m2.text, f'Coelho Station, 10.1Mm, {ord1}')
+                    prov.message_started(m2)
+                    prov.message_finished(m2, {'outcome': 'completed', 'status_code': 0}, True)
+                    prov.publication_ready.clear()
+
+                    # 5. Opening and closing row detail popup announces immediately.
+                    with lock:
+                        state['queue'] = [row0_popup]
+                    gate.event(ord(' '), True)
+                    gate.event(ord(' '), False)
+                    m_pop = _wait_msg(prov)
+                    self.assertEqual(m_pop.text, f'{info_lbl}, Coelho Station, 10.2Mm, {ord1}')
+                    prov.message_started(m_pop)
+                    prov.message_finished(m_pop, {'outcome': 'completed', 'status_code': 0}, True)
+                    prov.publication_ready.clear()
+
+                    with lock:
+                        state['queue'] = [row0_popup_closed]
+                    gate.event(0x08, True)
+                    gate.event(0x08, False)
+                    m_pop_close = _wait_msg(prov)
+                    self.assertEqual(m_pop_close.text, f'{nav_lbl}, Coelho Station, 10.3Mm, {ord1}')
+                    prov.message_started(m_pop_close)
+                    prov.message_finished(m_pop_close, {'outcome': 'completed', 'status_code': 0}, True)
+                    prov.publication_ready.clear()
+
+                    # 6. Closing panel (None x3 -> _absent_streak >= 3) and re-opening announces full header + fresh distance.
+                    with lock:
+                        state['absent_target'] = 4
+                        state['queue'] = [None]
+                    self.assertTrue(absent_done.wait(1.5))
+                    deadline = time.monotonic() + 1.0
+                    while time.monotonic() < deadline and prov._prev_announced is not None:
+                        time.sleep(0.005)
+                    self.assertIsNone(prov._prev_announced)
+                    with lock:
+                        state['queue'] = [row0_reopened]
+                    m_reopen = _wait_msg(prov)
+                    self.assertEqual(m_reopen.text, f'{screen_lbl}, {nav_lbl}, Coelho Station, 10.5Mm, {ord1}')
+                finally:
+                    stop.set()
+                    self.assertTrue(prov.stop().complete)
+
 
 if __name__ == '__main__':
     unittest.main()

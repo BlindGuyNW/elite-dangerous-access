@@ -68,6 +68,31 @@ class DashboardSyncMixin:
             and self.provider.in_text_input()
         )
         bindings_fp = self._bindings_fingerprint()
+        frontend_blocked = (
+            bool(self._provider_frontend_blocked())
+            if callable(getattr(self, '_provider_frontend_blocked', None))
+            else False
+        )
+        if callable(getattr(self, '_peek_cached_in_game_cockpit', None)):
+            in_game_key = bool(self._peek_cached_in_game_cockpit(rev=rev, frontend_blocked=frontend_blocked))
+        else:
+            in_game_key = bool(
+                not getattr(self.engine, '_official_stream_ended', False)
+                and getattr(self.engine, 'session_active', True)
+                and not getattr(self, '_awaiting_cockpit_location', False)
+                and not getattr(self, '_ship_destroyed', False)
+                and not frontend_blocked
+                and getattr(self, '_was_in_game_cockpit', True)
+            )
+        stream_ended = bool(
+            getattr(self.engine, '_official_stream_ended', False)
+            or not getattr(self.engine, 'session_active', True)
+        )
+        if not stream_ended:
+            self._shutdown_teardown_done = False
+        shutdown_teardown_pending = bool(
+            stream_ended and not getattr(self, '_shutdown_teardown_done', False)
+        )
         docking_granted = bool(getattr(self, '_docking_granted_active', False))
         docking_pad_live = bool(getattr(self, '_docking_pad_live', False))
         docking_mon_active = bool(getattr(self, '_docking_monitor_active', False))
@@ -79,10 +104,12 @@ class DashboardSyncMixin:
             post_jump_active=post_jump_active,
             ui_text_input=ui_text_input,
             bindings_fp=bindings_fp,
+            in_game=in_game_key,
+            frontend_blocked=frontend_blocked,
         )
         pre_rad_h, _pre_a, pre_rad_tgt_ship, _pre_th = self._radar_combat_flags()
         hud_topic_upgrade_needed = bool(
-            (pre_rad_h or pre_rad_tgt_ship) and getattr(self, '_hud_monitor_topic', None) != 'all'
+            in_game_key and (pre_rad_h or pre_rad_tgt_ship) and getattr(self, '_hud_monitor_topic', None) != 'all'
         )
         if (rev is not None and not fsd_charging_active and not compass_streaming
                 and not post_jump_active and not self._prev_fsd_jump_flag
@@ -91,6 +118,7 @@ class DashboardSyncMixin:
                 and not docking_err_pending and not proximity_err_pending
                 and not combat_audio_err_pending
                 and not hud_topic_upgrade_needed
+                and not shutdown_teardown_pending
                 and sync_key == self._last_dashboard_sync_key):
             return
         if horizon_err:
@@ -160,27 +188,113 @@ class DashboardSyncMixin:
                     'text': err_text,
                 })
         ctx_val = self._read_valid_state('context.vehicle')
-        vehicle_ctx = ctx_val if isinstance(ctx_val, str) else 'ship'
+        vehicle_ctx = ctx_val if isinstance(ctx_val, str) else None
+        if callable(getattr(self, '_is_in_game_cockpit', None)):
+            in_game = bool(self._is_in_game_cockpit())
+        else:
+            in_game = bool(
+                vehicle_ctx in ('ship', 'srv', 'fighter')
+                and not getattr(self.engine, '_official_stream_ended', False)
+                and getattr(self.engine, 'session_active', True)
+                and not getattr(self, '_awaiting_cockpit_location', False)
+                and not getattr(self, '_ship_destroyed', False)
+                and not frontend_blocked
+            )
+        if callable(getattr(self, '_store_in_game_sync_cache', None)):
+            self._store_in_game_sync_cache(rev=rev, frontend_blocked=frontend_blocked, in_game=in_game)
+        effective_vehicle = vehicle_ctx
+        if in_game and effective_vehicle is None and callable(getattr(self, '_last_known_vehicle_context', None)):
+            effective_vehicle = self._last_known_vehicle_context()
         # Status.json only rewrites when GuiFocus/Flags/Fuel change, not on W/S
         # movement inside a panel. StateCatalog marks entries 'last_known' after
         # 5s; retain the last non-invalidated GuiFocus across that TTL.
         gui_val = self._read_valid_state('navigation.gui_focus')
         gui_focus = gui_val if type(gui_val) is int else None
         toggle_vk, require_alt = self._resolve_toggle_binding(vehicle_ctx)
-        self._check_odyssey_on_foot_warning(vehicle_ctx)
-        # Never intercept '/' or Left Alt HUD hotkeys while Comms (GuiFocus=3),
-        # Galaxy Map search (GuiFocus=6), or any Scaleform text input control is focused.
+        self._check_odyssey_on_foot_warning(vehicle_ctx or '')
+        # Never intercept '/' or Left Alt HUD hotkeys while outside cockpit gameplay,
+        # in Comms (GuiFocus=3), Galaxy Map search (GuiFocus=6), or Scaleform text input.
         self.dashboard_gate.configure(
             toggle_vk=toggle_vk,
             require_alt=require_alt,
             text_input_blocked=(gui_focus in (3, 6) or ui_text_input),
+            in_game_blocked=(not in_game),
         )
+        if not in_game:
+            dash_obj = getattr(self, 'dashboard', None)
+            if dash_obj is not None and getattr(dash_obj, 'is_open', False):
+                dash_obj.close(silent=True)
+                if callable(getattr(self, 'refresh_speech', None)):
+                    self.refresh_speech()
+            if dash_open:
+                self.dashboard_gate.force_close()
+                dash_open = False
+        was_in_game = bool(getattr(self, '_was_in_game_cockpit', False))
+        if (was_in_game and not in_game) or stream_ended:
+            if callable(getattr(self, '_drain_in_game_sample_queues', None)):
+                self._drain_in_game_sample_queues()
+        self._was_in_game_cockpit = in_game
+        if stream_ended and not getattr(self, '_shutdown_teardown_done', False):
+            self._manual_beacon_enabled = False
+            self._horizon_beacon_enabled = False
+            self._seamless_beacon_auto_active = False
+            self._scoop_auto_beacon_active = False
+            self._interdiction_auto_beacon_active = False
+            self._escape_align_active = False
+            self._escape_align_is_jump = False
+            self._escape_probe_active = False
+            self._last_beacon_mode_decision = None
+            self._last_crosshair_locked = False
+            if callable(getattr(self, '_reset_turn_countdown', None)):
+                self._reset_turn_countdown(drain_speech=True)
+            if self.spatial_beacon is not None:
+                if hasattr(self.spatial_beacon, 'set_combat_state'):
+                    self.spatial_beacon.set_combat_state(pursuit=False, yield_to_crosshair=False)
+                if getattr(self.spatial_beacon, 'enabled', False):
+                    self.spatial_beacon.set_enabled(False)
+            if self.horizon_beacon is not None:
+                if hasattr(self.horizon_beacon, 'update_orbital'):
+                    self.horizon_beacon.update_orbital(None)
+                if getattr(self.horizon_beacon, 'enabled', False):
+                    self.horizon_beacon.set_enabled(False)
+            if combat_audio_chk is not None:
+                if getattr(combat_audio_chk, 'enabled', False):
+                    combat_audio_chk.set_enabled(False)
+                combat_audio_chk.update_crosshair(None)
+                combat_audio_chk.update_hostiles(())
+            if dock_beacon_chk is not None:
+                if hasattr(dock_beacon_chk, 'update_pad'):
+                    dock_beacon_chk.update_pad(None)
+                if getattr(dock_beacon_chk, 'enabled', False):
+                    dock_beacon_chk.set_enabled(False)
+            if prox_beacon_chk is not None:
+                if hasattr(prox_beacon_chk, 'update_proximity'):
+                    prox_beacon_chk.update_proximity(0, impact=False, suppressed=True)
+                if getattr(prox_beacon_chk, 'enabled', False):
+                    prox_beacon_chk.set_enabled(False)
+            collider_snd_chk = getattr(self, 'collider_soundscape', None)
+            if collider_snd_chk is not None:
+                if hasattr(collider_snd_chk, 'update_colliders'):
+                    collider_snd_chk.update_colliders(())
+                if getattr(collider_snd_chk, 'enabled', False):
+                    collider_snd_chk.set_enabled(False)
+            if self.compass_align is not None:
+                if hasattr(self.compass_align, 'set_escape_vector_mode'):
+                    self.compass_align.set_escape_vector_mode(False)
+                if self.compass_align.status().get('enabled'):
+                    self.compass_align.set_enabled(False)
+            if self.post_jump_avoidance is not None and callable(getattr(self.post_jump_avoidance, 'reset', None)):
+                self.post_jump_avoidance.reset()
+            if isinstance(self.provider, UIProvider) and getattr(self.provider, '_compass_streaming', False):
+                self.provider.set_compass_streaming(False, callback=None)
+            self._shutdown_teardown_done = True
         if isinstance(self.provider, UIProvider):
             self.provider.set_gui_focus(gui_focus, paused_for_dashboard=dash_open)
         docked_now = self._read_valid_state('vehicle.docked') is True
         want_hud_monitor = (
-            isinstance(self.provider, UIProvider)
-            and vehicle_ctx == 'ship'
+            in_game
+            and isinstance(self.provider, UIProvider)
+            and effective_vehicle == 'ship'
             and not docked_now
             and gui_focus in (None, 0)
             and not dash_open
@@ -240,7 +354,8 @@ class DashboardSyncMixin:
                 self._fsd_charge_started_mono = now_m
                 star_adv = getattr(self, 'star_avoidance', None)
                 if (
-                    star_adv is not None
+                    in_game
+                    and star_adv is not None
                     and self.engine is not None
                     and not docked_now
                     and not fsd_jump_now
@@ -327,8 +442,9 @@ class DashboardSyncMixin:
             and not getattr(self, '_ship_destroyed', False)
         )
         want_escape_align = (
-            isinstance(self.provider, UIProvider)
-            and vehicle_ctx == 'ship'
+            in_game
+            and isinstance(self.provider, UIProvider)
+            and effective_vehicle == 'ship'
             and not docked_now
             and not interdicted_now
             and (fsd_charging_now or fsd_charging_gap_hold)
@@ -353,8 +469,9 @@ class DashboardSyncMixin:
             )
         )
         want_escape_probe = (
-            isinstance(self.provider, UIProvider)
-            and vehicle_ctx == 'ship'
+            in_game
+            and isinstance(self.provider, UIProvider)
+            and effective_vehicle == 'ship'
             and not docked_now
             and not interdicted_now
             and fsd_charging_now
@@ -380,17 +497,17 @@ class DashboardSyncMixin:
                 interdicted=interdicted_now,
                 gui_focus=gui_focus,
                 dashboard_open=dash_open,
-                foreground=is_fg,
+                foreground=(is_fg and in_game),
                 escape_vector_active=want_escape_align,
             )
-            if pending_arrival is not None:
+            if in_game and pending_arrival is not None:
                 self._hyperspace_jump_in_progress = False
                 if self.post_jump_avoidance.on_hyperspace_arrival(
                     star_class=pending_arrival[0],
                     ship_name=pending_arrival[1] or self._current_ship_name,
                 ):
                     self.record('system', 'post_jump_avoidance_started', self.post_jump_avoidance.status())
-            elif (self._hyperspace_jump_in_progress
+            elif (in_game and self._hyperspace_jump_in_progress
                   and not fsd_jump_now and self._prev_fsd_jump_flag and supercruise_now):
                 self._hyperspace_jump_in_progress = False
                 if self.post_jump_avoidance.on_hyperspace_arrival(ship_name=self._current_ship_name):
@@ -401,8 +518,9 @@ class DashboardSyncMixin:
         if not cargo_scoop_now:
             self._scoop_auto_suppressed = False
         want_scoop_assist = (
-            isinstance(self.provider, UIProvider)
-            and vehicle_ctx == 'ship'
+            in_game
+            and isinstance(self.provider, UIProvider)
+            and effective_vehicle == 'ship'
             and not docked_now
             and not supercruise_now
             and cargo_scoop_now
@@ -473,8 +591,9 @@ class DashboardSyncMixin:
             )
 
         want_sc_monitor = (
-            isinstance(self.provider, UIProvider)
-            and vehicle_ctx == 'ship'
+            in_game
+            and isinstance(self.provider, UIProvider)
+            and effective_vehicle == 'ship'
             and gui_focus in (None, 0)
             and not dash_open
         )
@@ -496,8 +615,9 @@ class DashboardSyncMixin:
         if not interdicted_now:
             self._interdiction_auto_suppressed = False
         want_interdiction_beacon = (
-            isinstance(self.provider, UIProvider)
-            and vehicle_ctx == 'ship'
+            in_game
+            and isinstance(self.provider, UIProvider)
+            and effective_vehicle == 'ship'
             and not docked_now
             and interdicted_now
             and gui_focus in (None, 0)
@@ -568,10 +688,12 @@ class DashboardSyncMixin:
             docking_granted=docking_granted,
             docking_mon_active=docking_mon_active,
             docking_pad_live=docking_pad_live,
+            frontend_blocked=frontend_blocked,
             fsd_charging_now=fsd_charging_now,
             gui_focus=gui_focus,
             horizon_err=horizon_err,
             hyperdrive_now=hyperdrive_now,
+            in_game=in_game,
             interdicted_now=interdicted_now,
             is_fg=is_fg,
             landed_now=landed_now,
@@ -584,7 +706,7 @@ class DashboardSyncMixin:
             scooping_now=scooping_now,
             supercruise_now=supercruise_now,
             ui_text_input=ui_text_input,
-            vehicle_ctx=vehicle_ctx,
+            vehicle_ctx=effective_vehicle,
             want_escape_align=want_escape_align,
             want_escape_probe=want_escape_probe,
         )
