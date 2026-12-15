@@ -11,7 +11,7 @@ This guide explains how the public `elite-dangerous-access` runtime repository i
 
 Everything needed to build, test, and extend the mod lives directly in tracked source files:
 
-- `src/elite_access/` — Product runtime (`runtime/`), UI polling/provider (`ui/`), official Journal/Status/Cargo/NavRoute/ModulesInfo readers, `/` modal dashboard (`dashboard.py`, `dashboard_input.py`), flight/planetary/attitude/docking/ship-computer monitors, pure-audio combat modules (`combat_audio.py`, `combat_sfx.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`), Enhanced 3D HRTF beacons (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`), Prism/NVDA speech service, `wxPython` window-only launcher GUI, `EliteAccessKeyboard` v2 preset generator, and EN/KO i18n (`i18n.py`).
+- `src/elite_access/` — Product runtime (`runtime/`), UI polling/provider (`ui/`), official Journal/Status/Cargo/NavRoute/ModulesInfo readers, opt-in anonymized EDDN contributor (`eddn_contributor.py`, `eddn_schemas.py`), `/` modal dashboard (`dashboard.py`, `dashboard_input.py`), flight/planetary/attitude/docking/ship-computer monitors, pure-audio combat modules (`combat_audio.py`, `combat_sfx.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`), Enhanced 3D HRTF beacons (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`), Prism/NVDA speech service, `wxPython` window-only launcher GUI & integrated Frontier Launcher tabs (`launcher_window.py`, `launcher_tabs.py`, `launcher_tab_views.py`, `launcher_uia_proxy.py`), `EliteAccessKeyboard` v2 preset generator, and EN/KO i18n (`i18n.py`).
 - `native/` — Pure read-only C++ collector (`collector.cpp`), modular Scaleform AS3 UI & HUD package (`native/scaleform/`), unified read-only runtime hubs (`native/ui_root/` for `UIRootHub`, `native/ship_state/` for `ShipStateHub`, `native/data_flow/` for `DataFlowHub`), verified native 3D & telemetry bridges (`radar_bridge.py`, `sensor_bridge.py`, `collision_bridge.py`, `docking_bridge.py`, `datastore_bridge.py`, `status_bridge.py`, `localisation_bridge.py`, `frontier_tokens.py`), verified build-SHA-256 offset tables (`singleton_recipes.py`, `sensor_recipes.py`, `as3_catalog.py`), and synthetic offline unit tests (`test_*.py`).
 - `runner/` — Read-only C++ desktop helper (`desktop.cpp`) for window/launcher UIA inspection and safe input observation.
 - `scripts/` — Reproducible portable release builder (`build_portable.ps1`).
@@ -54,8 +54,8 @@ uv run python -m compileall -q native src tests access.py access_gui.py
 The runtime combines strictly read-only process telemetry with official game files, low-latency NVDA speech, and 3D spatial audio:
 
 1. **Native Read-Only Memory Collector (`native/collector.cpp`):**
-   - Opens `EliteDangerous64.exe` with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE` only (`OwnedProcessHandle.attach_readonly` in `src/elite_access/windows.py`).
-   - Uses batched read packets (`begin_fast`), pointer-anchor verification (`PacketAnchorChanged` fail-closed retry), and strict `EliteDangerous64.exe` SHA-256 build verification (`ed5a8f8c...` Odyssey 4.4.2.1 and `acfbf3b2...` Odyssey 4.5 / `Law & Disorder`) so offsets never apply to an unverified patch.
+   - Opens `EliteDangerous64.exe` with `PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE` only (`OwnedProcessHandle.attach_readonly` in `src/elite_access/process_control.py`).
+   - Uses batched read packets (`begin_fast`), pointer-anchor verification (`PacketAnchorChanged` fail-closed retry), and strict `EliteDangerous64.exe` SHA-256 build verification (`acfbf3b2...` Odyssey 4.5 / `Law & Disorder` for Scaleform AS3 & full telemetry, plus multi-build native hub/bridge support for `ed5a8f8c...` Odyssey 4.4.2.1) so offsets never apply to an unverified patch.
 2. **Scaleform AS3 UI, Token Localization & `UIRootHub` (`native/scaleform/`, `native/ui_root/`, `native/localisation_bridge.py`, `native/frontier_tokens.py`, `src/elite_access/ui/`):**
    - Resolves the active Scaleform root from `GuiFocus` and modal priority (`DialogBoxApp` > `MainMenuApp` > station sub-apps / options / redeploy > `StationMenu2App` / cockpit panels > docked services).
    - Uses an O(1) `FocusManager.instance._currentFocus` fast path before falling back to a pruned display-tree walk.
@@ -73,7 +73,7 @@ The runtime combines strictly read-only process telemetry with official game fil
    - `src/elite_access/runtime/`: Modular `ProductWorker` orchestrating polling, hotkeys (`DashboardKeyGate` with OS flight-axis key-repeat suppression), speech delivery, and non-destructive attach/detach.
    - Flight & Tactical Monitors: `flight_monitor.py`, `planetary_monitor.py`, `attitude_monitor.py`, `docking_monitor.py`, `ship_computer_monitor.py`, `post_jump_avoidance.py`, `obstacle_avoidance.py`, `combat_arbiter.py`, `combat_tactical_monitor.py`, `combat_survival_monitor.py`.
    - Audio & Speech: `speech_service.py` (`prismatoid` -> NVDA) and shared `synthizer` HRTF context (`enhanced_beacon/`, `spatial_beacon.py`, `horizon_beacon.py`, `combat_audio.py`, `combat_sfx.py`).
-   - User Controls: `dashboard.py` (`/` modal dashboard + 22 ship actions), `keyboard_preset.py` (`EliteAccessKeyboard` v2), `launcher_window.py` (`wxPython` GUI), `i18n.py` (EN/KO).
+   - User Controls & Community Sharing: `dashboard.py` (`/` modal dashboard + 23 ship controls: 22 binding-backed + post-jump star safety toggle), `keyboard_preset.py` (`EliteAccessKeyboard` v2), `launcher_window.py` & `launcher_tabs.py` (`wxPython` GUI with integrated Elite Launcher tabs), `eddn_contributor.py` / `eddn_schemas.py` (strictly opt-in Live 4.x EDDN uploader), `i18n.py` (EN/KO).
 
 ---
 
@@ -131,11 +131,13 @@ uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_
 
 ### Live Testing Against a Running Game
 - Launch the GUI launcher via `EliteDangerousAccess.bat` or `uv run python access_gui.py`.
-- CLI alternative:
+- CLI alternative (`start`, `stop`, `restart`, `status`, `preset {status|apply|restore}`, `gui`):
   ```powershell
   uv run python access.py start
   uv run python access.py status
+  uv run python access.py restart
   uv run python access.py stop
+  uv run python access.py preset status
   ```
 - Because `attach_readonly` never owns or terminates the game process, you can edit Python files while Elite Dangerous stays open.
 - **Important:** Restarting the worker inside the GUI window does **not** reload modified `.py` files. Close only the launcher window (`Alt+F4`) and run `EliteDangerousAccess.bat` again to pick up code changes while the game remains running.

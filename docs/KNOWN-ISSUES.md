@@ -17,8 +17,8 @@ This page lists what is not supported yet, what happens right after an Elite Dan
    - Elite Dangerous's built-in tutorial does not emit normal live flight and mission events, and its scripted rings and practice canisters do not appear as normal Contacts.
    - **What to do:** Skip Pilot Assessment / Training Simulations and start directly in **Solo Play** inside the starter systems (`Matet`, `Sharur`, `Dromi`), following the [Player Tutorial](../tutorial.md).
 3. **Exterior Mail-Slot Manual Entry Is Not Implemented Yet:**
-   - Manual docking guidance (`Left Alt + L`) currently helps line up with your **landing pad** once inside the station, not flying through the exterior mail slot from outside.
-   - **What to do:** Keep an **Advanced Docking Computer** and **Supercruise Assist** equipped for station runs.
+   - Manual docking guidance (`Left Alt + L`) helps line up with your **landing pad** once docking is granted (both inside stations and on exterior outposts or surface pads), but does not yet guide flying through an enclosed station's exterior mail slot.
+   - **What to do:** Keep an **Advanced Docking Computer** and **Supercruise Assist** equipped for enclosed station runs.
 4. **Gameplay Activities Still on the Roadmap:**
    - **Deep Exploration (`FSS` / `DSS`)**, **SRV surface driving**, **asteroid mining & refining**, **GalNet news**, and **Powerplay 2.0** screens are planned on the [Roadmap](ROADMAP.md) and are not playable yet.
 5. **Space Combat Refinement In Progress:**

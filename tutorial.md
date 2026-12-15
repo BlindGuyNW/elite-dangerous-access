@@ -30,8 +30,8 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
      - **Right-Hand 3-Axis Rotation (no mouse drift):** `I` Pitch Up, `K` Pitch Down, `J` Yaw Left, `L` Yaw Right, `U` Roll Left, `O` Roll Right.
      - **Left-Hand 3-Axis Thrust & Throttle:** `W`/`S` throttle up/down, `A`/`D` lateral thrust left/right, `R`/`F` vertical thrust up/down, `X` 0% Stop, `Tab` Engine Boost; throttle presets on `Shift+1` (25%), `Shift+2` (50% blue zone — best turn rate), `Shift+3` (75% Supercruise 7-second deceleration), `Shift+4` (100%).
      - **Weapons, Targeting & Defense:** `Space` Primary Fire / Scan, `B` Secondary Fire, `T` Target Ahead, `H` Highest Threat, `,` / `.` Cycle Hostiles, `G` / `Shift+G` Cycle Ships, `Y` / `Shift+Y` Subsystems, `N` / `Shift+N` Fire Groups; defense keys on `Shift+X` Heat Sink, `Shift+C` Chaff, `Shift+V` Shield Cell, `Shift+B` ECM, `Ctrl+B` Scan Neutraliser.
-     - **Navigation & Ship Toggles (right-hand toggles on `Left Ctrl` to avoid combat `Shift` conflicts):** `Ctrl+J` Frame Shift Drive (Jump / Supercruise), `Ctrl+H` Supercruise only (and SRV Recall/Dismiss Ship), `Ctrl+K` Target Next System in Route, `Ctrl+L` Landing Gear, `Ctrl+U` Hardpoints (and SRV Turret), `Ctrl+O` Codex; left-hand toggles `Shift+;` Cargo Scoop, `Shift+M` Combat/Analysis HUD Mode, `Shift+Z` Flight/Drive Assist, `Shift+Delete` Silent Running; maps on `` ` `` (grave) Galaxy Map and `\` System Map.
-     - **Safety & NVDA Protection:** Unbinds **Jettison All Cargo**, bare `Left Shift`, and visual-only lights/night-vision keys that conflict with NVDA (`Insert` and Numpad), disables mouse drift, aligns SRV driving to `W`/`S`/`A`/`D` with `I`/`K`/`J`/`L` pitch and turret, and moves fighter orders onto `Ctrl+5` through `Ctrl+-`.
+     - **Navigation & Ship Toggles (right-hand toggles on `Left Ctrl` to avoid combat `Shift` conflicts):** `Ctrl+J` Frame Shift Drive (Jump / Supercruise), `Ctrl+H` Supercruise only (and SRV Recall/Dismiss Ship), `Ctrl+K` Target Next System in Route, `Ctrl+L` Landing Gear, `Ctrl+U` Hardpoints (and SRV Turret), `Ctrl+O` Codex; left-hand toggles `Shift+;` Cargo Scoop, `Shift+M` Combat/Analysis HUD Mode, `Shift+Z` Flight/Drive Assist, `Shift+Delete` Silent Running; maps on `` ` `` (grave) Galaxy Map and `\` System Map; `Z` Previous Page.
+     - **Safety, SRV & NVDA Protection:** Unbinds **Jettison All Cargo**, bare `Left Shift`, and visual-only lights/night-vision keys that conflict with NVDA (`Insert` and Numpad), disables mouse drift, aligns SRV driving to `W`/`S`/`A`/`D` with `I`/`K` air pitch, `F` vertical thrusters, `R` reverse, and `I`/`K`/`J`/`L` turret aim, pre-binds FSS/DSS keys (`Space`, `E`/`Q`, `I`/`K`/`J`/`L`), and moves fighter orders onto `Ctrl+5` through `Ctrl+-`.
 
 ---
 
@@ -53,8 +53,8 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 - `4`: **Internal Panel** (Home, Modules, Fire Groups, Ship, Inventory/Cargo, Status).
 - Inside panels: `Q`/`E` switch top tabs, Arrow keys move focus, `Space`/`Enter` selects, `Backspace`/`Escape` goes back.
 
-### `/` Ship Dashboard (Quick Browsing + 22 Ship Controls)
-- Press `/` to open the dashboard; press `Escape` or `/` to close.
+### `/` Ship Dashboard (Quick Browsing + 23 Ship Controls)
+- Press `/` (or Numpad `/`) to open the dashboard; press `Escape` or `/` to close.
 - Use Left/Right arrows for categories, Up/Down arrows for items, and `Enter`/`Space` to hear details or trigger a ship control (landing gear, cargo scoop, hardpoints, FSD, power pips, lights, panel shortcuts, and more).
 - Single-letter quick-read keys inside the dashboard: `F` Fuel, `S` Shields, `H` Hull & Heat, `P` Power Pips, `G` Ship Systems, `T` Target, `N` Navigation & FSD, `L` Location & Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Recent Comms, `A` Coordinates, `I` or `K` Help.
 
@@ -72,9 +72,9 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 9. `Left Alt + O`: Active objectives and mission prompts.
 10. `Left Alt + P`: Planetary attitude, altitude, gravity, and landing guide.
 11. `Left Alt + A`: Toggle planetary horizon audio beacon.
-12. `Left Alt + L`: Manual landing-pad alignment status inside a station.
-13. `Left Alt + T`: Combat and survival status (active target, hardpoints, heat, oxygen, interdiction).
-14. `Left Alt + B`: Nearby 3D radar contact summary (ships, hostiles, canisters, hazards).
+12. `Left Alt + L`: Manual landing-pad alignment status (inside stations and on exterior pads once docking is granted).
+13. `Left Alt + T`: Combat target (shields, hull, subsystem) and weapon/hardpoint/fire-group status.
+14. `Left Alt + B`: Nearby stars/bodies and 3D radar contacts summary (hostiles, armed ships, locked target, nearest contact).
 
 ### Global Controls
 - `Ctrl + Alt + F9`: Accessibility help.
@@ -92,7 +92,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 2. **Plot a Route:** Press `` ` `` to open the Galaxy Map (see Section 6) and plot a route to `Sharur`, or pick a nearby system directly from `1` External Panel -> Navigation.
 3. **Check FSD Readiness & Jump:** Press `Left Alt + R` to verify landing gear, cargo scoop, and hardpoints are stowed and mass-lock is clear. Press `Ctrl+J` to charge the Frame Shift Drive.
    - If the target system is behind you or off-center, follow the 3D alignment beacon and FSD alignment cues until you are centered on the destination.
-4. **Post-Jump Star Avoidance (Hands Off!):** Right after arriving at the destination star, **do not touch steering keys for about 6 seconds** while automatic star avoidance steers safely clear of the star and announces completion.
+4. **Post-Jump Star Safety:** Right after arriving at the destination star, the mod automatically cuts throttle to **0% (`X`)** and turns on the 3D directional beacon so you can safely steer away from the star toward your next target (touching any flight key gives immediate manual control).
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
    - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.
@@ -101,7 +101,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 6. **Approach & Dock:**
    - Fly toward the station (use `Left Alt + C` or `Left Alt + D` anytime). As soon as you pass within **7.5 km**, the mod announces docking request range.
    - Open `1` External Panel -> press `E` twice to reach **Contacts** -> select the station -> **Request Docking**.
-   - Once docking is granted, cut throttle to **0% (`X`)** to let the **Advanced Docking Computer** land automatically, or use `Left Alt + L` for live landing-pad alignment cues once inside the station.
+   - Once docking is granted, cut throttle to **0% (`X`)** to let the **Advanced Docking Computer** land automatically, or use `Left Alt + L` for live landing-pad alignment cues (inside stations as well as on exterior outposts and surface pads).
 
 ---
 
@@ -109,7 +109,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 
 - Press `` ` `` for the **Galaxy Map** or `\` for the **System Map**.
 - **Searching and Plotting Routes:**
-  1. Move to the **Search** icon on the left bar and activate the search box. While typing, the `/` dashboard pauses automatically so your keystrokes go straight into search.
+  1. Move to the **Search** icon on the left bar and activate the search box. While the Galaxy Map (or Comms / any text input field) is open, the `/` dashboard pauses automatically so your keystrokes go straight into search.
   2. Type a system name (such as `Sharur` or `Matet`), press `Enter`, then move down to the search result and choose **Plot Route** on the right-hand bar.
 - **Browsing Map Modes & Filters:**
   - Open **Map Mode** on the left bar to filter by **Pilots' Federation**, **Allegiance**, **Economy**, **Star Type**, **User Data**, and more. Each button announces its label and current filter setting.
@@ -145,7 +145,7 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 ### Stage 4: Planetary Surface Ports (e.g., `Dromi 3 a / Aitkins Hub`)
 1. Lock the surface settlement from Navigation and approach in Supercruise.
-2. Enter **Orbital Cruise** while keeping your pitch between **32° and 48° below the horizon** using `Left Alt + P` (attitude, altitude, gravity) and `Left Alt + A` (horizon audio beacon).
+2. In **Orbital Cruise**, fly level using `Left Alt + P` (attitude, altitude, gravity) and `Left Alt + A` (horizon audio beacon) until the mod announces the **32°–48° descent corridor** below the horizon, then pitch down to descend while keeping pitch gentler than **-52°** (and steeper than **-7°** during Glide).
 3. Follow the **Glide** callouts down to normal space, approach within 7.5 km, request docking in `1` Contacts, and let the Docking Computer land you on the surface pad.
 
 ---
@@ -154,6 +154,6 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 - **`PROX` & Obstacle Recovery:** If you hear `PROX` or your speed drops to `0` while throttle is up, stop forward thrust (`X`), reverse briefly, turn away using the obstacle avoidance callout, and then fly forward again.
 - **Interdiction:** If an NPC interdicts you in Supercruise, either follow the automatic 3D escape-vector beacon or cut throttle to **0% (`X`)** to submit (giving a much shorter FSD cooldown), put power pips into Systems and Engines, boost away, and jump (`Ctrl+J`) as soon as cooldown clears.
-- **Space Combat & Survival:** Press `Left Alt + T` for active combat status (target, hardpoints, heat, oxygen, interdiction) and `Left Alt + B` for nearby 3D radar contacts. During normal-space ship combat, the manual audio crosshair automatically guides your aim with two-note stereo elevation cues and a steady lock-on tone when your target is in the firing cone.
+- **Space Combat & Survival:** Press `Left Alt + T` for active combat target and weapon/hardpoint/fire-group status, `Left Alt + H` for shields/hull/heat, and `Left Alt + B` for nearby stars/bodies and 3D radar contacts (heat, oxygen, and interdiction alerts speak automatically). During normal-space ship combat, the manual audio crosshair automatically guides your aim with two-note stereo elevation cues and a steady lock-on tone when your target is in the firing cone.
 - **Ship Destruction (Insurance / Redeploy):** If your ship is destroyed, the mod reads the full Insurance / Redeploy screen—review your rebuy cost and choose **Redeploy** to respawn at your last station with your insured ship.
 - **Exiting Cleanly:** Press `Escape` -> **Exit to Main Menu** (or **Exit to Desktop**). Closing the accessibility launcher (`Alt+F4`) always leaves Elite Dangerous running safely.

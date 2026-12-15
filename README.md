@@ -18,18 +18,18 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
    - Use the **Galaxy Map** and **System Map**: search for star systems, plot routes, browse map filters, and read system info cards.
 2. **Flying, Hyperspace & Supercruise:**
    - Line up with your destination using a 3D directional audio beacon and spoken clock/angle guidance.
-   - Hear automatic Supercruise deceleration prompts (the 7-second rule), `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star avoidance right after entering a system.
+   - Hear automatic Supercruise deceleration prompts (the 7-second rule), `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star safety (cuts throttle to 0% on arrival and activates the 3D directional beacon so you can steer safely clear).
 3. **Trading, Missions & Cargo Salvage:**
    - Fly data courier, commodity delivery, and cargo salvage missions from start to finish, earn credits, and buy and outfit new ships.
    - Track floating cargo canisters in 360° with 3D audio cues and distance callouts while scooping.
 4. **Docking & Planetary Surface Ports:**
-   - Hear 7.5 km docking-range alerts and use an **Advanced Docking Computer** smoothly, or follow manual landing-pad alignment cues (`Left Alt + L`) inside stations.
+   - Hear 7.5 km docking-range alerts and use an **Advanced Docking Computer** smoothly, or follow manual landing-pad alignment cues (`Left Alt + L`) once docking is granted—both inside stations and on exterior pads (outposts and surface ports).
    - Descend to planetary surface ports through **Orbital Cruise** and **Glide** with altitude, gravity, pitch/roll, and horizon audio cues.
 5. **Manual Space Combat & Emergencies:**
    - Aim manually in space combat using a stereo audio crosshair, a steady firing-cone lock tone, and 3D cues for nearby ships and obstacles.
    - Hear shield, hull, heat, damaged-module, and interdiction alerts—including your active key bindings for countermeasures—plus accidental `Tab` boost protection near stations or obstacles.
 6. **Quick Ship Dashboard, Accessible Elite Launcher & Bilingual Support:**
-   - Press `/` anytime to browse ship status or trigger 22 ship controls, or use quick `Left Alt` shortcuts in flight.
+   - Press `/` anytime to browse ship status or trigger 23 ship controls, or use quick `Left Alt` shortcuts in flight.
    - Manage **Frontier Launcher** directly inside the accessibility launcher's **Elite Launcher** tabs (open via Steam, choose your game version, check updates or validate files, adjust launcher settings, and browse launcher news).
    - Includes the `EliteAccessKeyboard` v2 keyboard-only preset designed to prevent NVDA key conflicts and accidental cargo ejection.
    - Automatically matches your Windows language (**English** or **Korean**), with an option to switch anytime in the launcher.
@@ -43,7 +43,7 @@ Some parts of **Elite Dangerous** are still in progress or planned for future up
 1. **Odyssey On-Foot Gameplay:** Currently being built separately and not yet included in this release. If your account owns Odyssey, select **Elite Dangerous: Horizons** (Live) in the **Elite Launcher** tab of the accessibility launcher before pressing Play.
 2. **In-Game Training / Pilot Assessment:** Elite Dangerous's built-in tutorial does not report normal flight or mission events reliably. Start directly in **Solo Play** in the starter systems (`Matet`, `Sharur`, `Dromi`) using the [Player Tutorial](tutorial.md).
 3. **Deep Exploration (FSS / DSS), SRV Driving & Asteroid Mining:** Planned on the roadmap and not yet playable.
-4. **Exterior Manual Mail-Slot Entry & Rough Open-Terrain Landings:** Manual docking guidance currently covers landing-pad alignment inside the station (keep a Docking Computer for station entry), and planetary landings are currently tuned for surface starports rather than rough open terrain.
+4. **Exterior Manual Mail-Slot Entry & Rough Open-Terrain Landings:** Manual docking guidance (`Left Alt + L`) covers landing-pad alignment once docking is granted (including exterior pads and inside stations), not flying through a station's exterior mail slot (keep a Docking Computer for entering enclosed stations); planetary landings are currently tuned for surface starports rather than rough open terrain.
 5. **In-Game GalNet News & Powerplay 2.0:** Planned for future updates (launcher GalNet news articles are already readable in the launcher's **GalNet & News** tab).
 6. **Platform & Screen Reader:** Built for **Windows 10/11 (64-bit)** with **NVDA** on **Elite Dangerous Live**. Legacy 3.8, Linux/Proton, and other screen readers are not officially supported yet.
 
@@ -64,7 +64,7 @@ When you are finished, press `Ctrl + Alt + F12` or close the launcher window (`A
 ## Essential Shortcuts
 
 - **`/`:** Open or close the ship dashboard (`F` Fuel, `S` Shields, `H` Hull/Heat, `P` Power Pips, `G` Ship Systems, `T` Target, `N` Nav/FSD, `L` Location/Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Comms, `A` Coordinates, `I`/`K` Help).
-- **`Left Alt` Flight Quick-Reads:** `S` speed and proximity, `D` target distance and ETA, `H` shields/hull/heat, `V` flight summary, `C` 3D compass/scoop beacon, `G` target direction and angle, `R` route and FSD readiness, `M` ship messages and damaged modules, `O` objectives, `P` planetary attitude and altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` combat and survival status, `B` nearby 3D radar contacts.
+- **`Left Alt` Flight Quick-Reads:** `S` speed and proximity, `D` target distance and ETA, `H` shields/hull/heat, `V` flight summary, `C` 3D compass/scoop beacon, `G` target direction and angle, `R` route and FSD readiness, `M` ship messages and damaged modules, `O` objectives, `P` planetary attitude and altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` combat target and weapons/hardpoints, `B` nearby stars/bodies and 3D radar contacts.
 - **Global Controls:** `Ctrl + Alt + F9` help, `Ctrl + Alt + F10` repeat last announcement, `Ctrl + Alt + F11` switch speech verbosity, `Ctrl + Alt + F12` stop mod (keeps the game running).
 
 For the full keyboard layout, starter-system walkthrough, and mission tips, read the [Player Tutorial](tutorial.md).

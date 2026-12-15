@@ -24,13 +24,13 @@ Everything below is available now in the Live ship game (**Elite Dangerous: Hori
 1. **Menus, Maps & Station Services:**
    - Main Menu, Options and key bindings, New Commander setup, all four Cockpit Panels, Station Services (**Mission Board**, **Commodities Market**, **Outfitting**, **Shipyard**, **Contacts**, **Livery**, **Codex**), **Galaxy Map** and **System Map** (system search, route plotting, filters, system cards), and the Insurance / Redeploy screen.
 2. **Flight, Hyperspace & Supercruise:**
-   - 3D directional audio beacon for destinations and cargo scooping, 3D proximity and obstacle soundscapes, Supercruise 7-second deceleration coaching, `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star avoidance.
+   - 3D directional audio beacon for destinations and cargo scooping, 3D proximity and obstacle soundscapes, Supercruise 7-second deceleration coaching, `SAFE DISENGAGE READY` alerts, route and fuel checks, and automatic post-jump star safety (0% arrival dethrottle + automatic 3D beacon).
 3. **Docking & Planetary Surface Ports:**
-   - 7.5 km docking-range callouts, smooth **Advanced Docking Computer** use, manual inside-station landing-pad alignment (`Left Alt + L`), and planetary **Orbital Cruise**, **Glide**, altitude/gravity, and horizon audio cues for surface starports.
+   - 7.5 km docking-range callouts, smooth **Advanced Docking Computer** use, manual landing-pad alignment (`Left Alt + L`) inside stations and on exterior pads once docking is granted, and planetary **Orbital Cruise**, **Glide**, altitude/gravity, and horizon audio cues for surface starports.
 4. **Manual Space Combat & Emergencies:**
    - Stereo audio crosshair with elevation cues and a steady firing-cone lock tone, customizable combat sound effects, 3D audio for nearby ships, shield/hull/heat/module alerts with active defense key hints, interdiction guidance, and accidental `Tab` boost protection.
 5. **Controls, Accessible Launcher & Portable Download:**
-   - `/` ship dashboard with 22 ship controls, `Left Alt` flight shortcuts, `EliteAccessKeyboard` v2 preset designed to avoid NVDA conflicts, integrated **Elite Launcher** tabs (Steam launch, direct game-version selection, updates and file validation, launcher settings, and launcher GalNet news), and a ready-to-run Windows portable ZIP.
+   - `/` ship dashboard with 23 ship controls, `Left Alt` flight shortcuts, `EliteAccessKeyboard` v2 preset designed to avoid NVDA conflicts, integrated **Elite Launcher** tabs (Steam launch, direct game-version selection, updates and file validation, launcher settings, and launcher GalNet news), and a ready-to-run Windows portable ZIP.
 6. **Optional Community Data Sharing (EDDN — Off by Default):**
    - A single accessible checkbox in the launcher (`Share anonymized market and system data with EDDN`, shortcut `Alt + E`), **strictly off by default** so nothing is sent unless you opt in.
    - When turned on in Live play, shares anonymized system, station, market, outfitting, and shipyard updates—never your Commander name or personal logs—to help keep **Inara**, **Spansh**, and **EDSM** up to date without needing a separate uploader app.
@@ -45,7 +45,7 @@ Everything below is available now in the Live ship game (**Elite Dangerous: Hori
 2. **Expanded Space Combat & Subsystem Targeting:**
    - Refining manual audio combat for larger multi-ship live-galaxy fights, adding a clear speech/audio flow for targeting subsystems (power plant, drives, FSD), and sharpening shield-cell, heatsink, and chaff alerts.
 3. **Full Manual Docking (Exterior Mail-Slot Entry):**
-   - Expanding manual docking cues (`Left Alt + L`) beyond inside-station landing pads to include lining up with the station exterior and flying through the mail slot without a Docking Computer.
+   - Expanding manual docking cues (`Left Alt + L`) beyond landing-pad alignment to include lining up with the exterior of enclosed stations and flying through the mail slot without a Docking Computer.
 4. **Open-Terrain Planetary Landings:**
    - Tuning planetary surface landing cues so you can touch down safely on rough open terrain away from surface starports.
 
