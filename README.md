@@ -70,9 +70,11 @@ For the full keyboard layout, starter-system walkthrough, and mission tips, read
 
 ---
 
-## Giving Back to the Community (Planned for 1.0)
+## Giving Back to the Community (Opt-In EDDN)
 
-Before the final `1.0` release, we plan to add an optional **EDDN (Elite Dangerous Data Network)** checkbox in the launcher (**off by default**). If you choose to turn it on, simply flying and docking will share anonymized market and system data—never your Commander name or personal logs—to help keep community tools like **Inara**, **Spansh**, and **EDSM** up to date for everyone. See the [Roadmap](docs/ROADMAP.md) for details.
+The launcher includes an optional **EDDN (Elite Dangerous Data Network)** checkbox (`Share anonymized market and system data with EDDN`, shortcut `Alt + E`), **strictly off by default** so nothing is sent unless you choose to turn it on.
+
+When enabled in Live play, simply flying, scanning, and docking shares anonymized system, station, commodity market, outfitting, and shipyard updates—never your Commander name or personal logs—to help keep community tools like **Inara**, **Spansh**, and **EDSM** up to date for everyone without running a separate uploader app.
 
 ---
 

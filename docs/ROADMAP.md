@@ -2,7 +2,7 @@
 
 > **Language / 언어:** English (default) | [한국어 (ROADMAP-kr.md)](ROADMAP-kr.md)  
 > **Related Docs:** [README](../README.md) | [Known Issues](KNOWN-ISSUES.md) | [Player Tutorial](../tutorial.md)  
-> **Last Updated:** 2026-12-13 (KST)
+> **Last Updated:** 2026-12-15 (KST)
 
 ---
 
@@ -31,21 +31,13 @@ Everything below is available now in the Live ship game (**Elite Dangerous: Hori
    - Stereo audio crosshair with elevation cues and a steady firing-cone lock tone, customizable combat sound effects, 3D audio for nearby ships, shield/hull/heat/module alerts with active defense key hints, interdiction guidance, and accidental `Tab` boost protection.
 5. **Controls, Launcher & Portable Download:**
    - `/` ship dashboard with 22 ship controls, `Left Alt` flight shortcuts, `EliteAccessKeyboard` v2 preset designed to avoid NVDA conflicts, automatic Frontier Launcher Horizons switching for Odyssey owners, and a ready-to-run Windows portable ZIP.
+6. **Optional Community Data Sharing (EDDN — Off by Default):**
+   - A single accessible checkbox in the launcher (`Share anonymized market and system data with EDDN`, shortcut `Alt + E`), **strictly off by default** so nothing is sent unless you opt in.
+   - When turned on in Live play, shares anonymized system, station, market, outfitting, and shipyard updates—never your Commander name or personal logs—to help keep **Inara**, **Spansh**, and **EDSM** up to date without needing a separate uploader app.
 
 ---
 
-## 3. Before 1.0 Final Release — Voluntary Community Data Sharing
-
-Before `v1.0.0` final, we plan to add one optional, effortless way for players to contribute back to the wider **Elite Dangerous** community:
-
-1. **Opt-In EDDN (Elite Dangerous Data Network) Sharing (Off by Default):**
-   - A single accessible checkbox in the launcher (`Contribute anonymized market and system data to EDDN`), **strictly off by default** so nothing is sent unless you choose to turn it on.
-   - Uses the same official game logs the mod already reads, helping keep shared community sites like **Inara**, **Spansh**, and **EDSM** up to date simply by docking and flying—no extra uploader app required.
-   - Privacy-first: never sends your Commander name or personal chat/logs, and only shares standard anonymized market and system data.
-
----
-
-## 4. Currently In Development
+## 3. Currently In Development
 
 1. **Odyssey On-Foot Gameplay (Separate Active Branch):**
    - Being built separately and not yet included in the main release.
@@ -59,7 +51,7 @@ Before `v1.0.0` final, we plan to add one optional, effortless way for players t
 
 ---
 
-## 5. Planned Gameplay Activities
+## 4. Planned Gameplay Activities
 
 1. **Deep Exploration (FSS & DSS):**
    - Audio and speech guidance for Full Spectrum System Scanner (`FSS`) frequency tuning, signal discovery, body identification, and Detailed Surface Scanner (`DSS`) probe aiming and mapping coverage.
@@ -72,7 +64,7 @@ Before `v1.0.0` final, we plan to add one optional, effortless way for players t
 
 ---
 
-## 6. Long-Term Improvements
+## 5. Long-Term Improvements
 
 1. **Faster Patch-Day Updates:** Quicker turnaround and clearer spoken status whenever a new Frontier game update temporarily pauses menu reading or 3D cues.
 2. **More Audio Customization:** Easier ways to customize combat sound packs, beacon tones, and volume balances.
