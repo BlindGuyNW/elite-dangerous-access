@@ -302,6 +302,15 @@ def render_launcher_status_text(
             'Language: {language}',
             language=language_label(settings.language),
         ),
+        i18n.t(
+            'EDDN 커뮤니티 기여: {eddn}',
+            'EDDN community sharing: {eddn}',
+            eddn=(
+                i18n.pick('켜짐 (익명 시장·성계 데이터 공유)', 'On (sharing anonymized market & system data)')
+                if settings.eddn_enabled
+                else i18n.pick('꺼짐 (자율 참여)', 'Off (opt-in)')
+            ),
+        ),
     ]
     if build_id:
         lines.append(i18n.t('게임 빌드: {bid}...', 'Game build: {bid}...', bid=build_id[:16]))
@@ -336,14 +345,16 @@ def format_settings_saved_log(settings: LauncherSettings) -> str:
     horizon_txt = i18n.pick('켜짐', 'on') if settings.horizon_beacon_enabled else i18n.pick('꺼짐', 'off')
     proximity_txt = i18n.pick('켜짐', 'on') if settings.proximity_audio_enabled else i18n.pick('꺼짐', 'off')
     avoid_txt = i18n.pick('켜짐', 'on') if settings.post_jump_avoidance_enabled else i18n.pick('꺼짐', 'off')
+    eddn_txt = i18n.pick('켜짐', 'on') if settings.eddn_enabled else i18n.pick('꺼짐', 'off')
     return i18n.t(
-        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}).',
-        'Settings saved (verbosity={verbosity}, language={language}, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}).',
+        '설정을 저장했습니다 (안내량={verbosity}, 언어={language}, 수평 유도음={horizon}, 근접 오디오 알림={proximity}, 항성 자동 회피={post_jump}, EDDN 기여={eddn}).',
+        'Settings saved (verbosity={verbosity}, language={language}, horizon beacon={horizon}, proximity audio={proximity}, post-jump avoidance={post_jump}, EDDN={eddn}).',
         verbosity=settings.verbosity,
         language=language_label(settings.language),
         horizon=horizon_txt,
         proximity=proximity_txt,
         post_jump=avoid_txt,
+        eddn=eddn_txt,
     )
 
 

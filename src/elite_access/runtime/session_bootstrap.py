@@ -15,6 +15,7 @@ from ..assistive_controls import AssistiveController
 from ..dashboard import ShipDashboard
 from ..dashboard_input import DashboardKeyGate
 from ..desktop import Desktop, DesktopCancelled, is_live_horizons_product
+from ..eddn_contributor import EddnContributor
 from ..environment import discover_install, journal_directory, read_bindings
 from ..i18n import pick, t
 from ..official_data import CompanionJsonReader, JournalTailer, OfficialClockSync, StatusReader
@@ -257,6 +258,16 @@ class SessionBootstrapMixin:
             and is_native_data_flow_build_supported(build_id)
         )
         jdir = journal_directory()
+        if getattr(self, 'eddn_contributor', None) is not None:
+            try:
+                self.eddn_contributor.close()
+            except Exception:
+                pass
+        self.eddn_contributor = EddnContributor(
+            enabled=bool(getattr(self, '_eddn_enabled', False)),
+            journal_dir=jdir,
+        )
+        self.state['eddn'] = self.eddn_contributor.status()
         self._clock_sync = OfficialClockSync()
         journal_reader = JournalTailer(jdir)
         if callable(getattr(journal_reader, 'set_clock_sync', None)):

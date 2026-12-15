@@ -224,6 +224,17 @@ class PollLoopMixin:
                 if source == 'journal' and isinstance(event, dict):
                     ev_kind = event.get('kind')
                     ev_payload = event.get('payload') or {}
+                    eddn = getattr(self, 'eddn_contributor', None)
+                    origin = getattr(item, 'origin', None)
+                    if (
+                        eddn is not None
+                        and getattr(origin, 'identity_method', None) != 'native_ram_hub'
+                        and getattr(origin, 'continuity_reason', None) != 'native_data_flow_hub'
+                    ):
+                        try:
+                            eddn.on_journal_event(ev_payload)
+                        except Exception:
+                            pass
                     self._release_fsd_charge_gap_hold(ev_kind)
                     if ev_kind in ('LoadGame', 'Died', 'Resurrect'):
                         coalesce = getattr(self, '_coalesce_last_mono', None)

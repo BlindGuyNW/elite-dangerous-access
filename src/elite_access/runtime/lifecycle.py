@@ -342,6 +342,10 @@ class LifecycleMixin:
         self._pending_settings_ops.put(('proximity_audio', bool(enabled)))
         self._wake_provider()
 
+    def set_eddn_enabled(self, enabled: bool) -> None:
+        self._pending_settings_ops.put(('eddn', bool(enabled)))
+        self._wake_provider()
+
     def reload_bindings(self) -> None:
         self._pending_settings_ops.put(('reload_bindings', None))
         self._wake_provider()
@@ -378,6 +382,11 @@ class LifecycleMixin:
                     self.post_jump_avoidance.set_seamless_dethrottle_only(self._seamless_post_jump_beacon)
                 if getattr(self.controller, '_ship_feedback', None) is not None:
                     self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
+                self._eddn_enabled = bool(value.eddn_enabled)
+                eddn = getattr(self, 'eddn_contributor', None)
+                if eddn is not None:
+                    eddn.set_enabled(self._eddn_enabled)
+                    self.state['eddn'] = eddn.status()
                 changed = True
             elif kind == 'verbosity' and value in VALID_VERBOSITIES:
                 self._initial_verbosity = value
@@ -398,6 +407,11 @@ class LifecycleMixin:
                     self.post_jump_avoidance.set_enabled(self._post_jump_avoidance_enabled)
                 if getattr(self.controller, '_ship_feedback', None) is not None:
                     self.controller._ship_feedback.post_jump_avoidance_enabled = self._post_jump_avoidance_enabled
+                self._eddn_enabled = bool(value.eddn_enabled)
+                eddn = getattr(self, 'eddn_contributor', None)
+                if eddn is not None:
+                    eddn.set_enabled(self._eddn_enabled)
+                    self.state['eddn'] = eddn.status()
                 changed = True
             elif kind == 'proximity_audio':
                 self._proximity_audio_enabled = bool(value)
@@ -406,6 +420,13 @@ class LifecycleMixin:
                 collider_snd = getattr(self, 'collider_soundscape', None)
                 if collider_snd is not None:
                     collider_snd.set_enabled(self._proximity_audio_enabled)
+                changed = True
+            elif kind == 'eddn':
+                self._eddn_enabled = bool(value)
+                eddn = getattr(self, 'eddn_contributor', None)
+                if eddn is not None:
+                    eddn.set_enabled(self._eddn_enabled)
+                    self.state['eddn'] = eddn.status()
                 changed = True
             elif kind == 'reload_bindings':
                 if self.install is not None and self.install.get('install_root'):

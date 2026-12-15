@@ -69,6 +69,7 @@ class LauncherWindowTests(unittest.TestCase):
             frame.chk_proximity,
             frame.chk_post_jump,
             frame.chk_auto_attach,
+            frame.chk_eddn,
             frame.btn_preset_apply,
             frame.btn_preset_restore,
             frame.btn_speech_test,
@@ -118,16 +119,19 @@ class LauncherWindowTests(unittest.TestCase):
 
                 # Toggle checkboxes
                 self.assertTrue(frame.chk_proximity.GetValue())
+                self.assertFalse(frame.chk_eddn.GetValue())
                 frame.chk_horizon.SetValue(False)
                 frame.chk_proximity.SetValue(False)
                 frame.chk_post_jump.SetValue(False)
                 frame.chk_auto_attach.SetValue(True)
+                frame.chk_eddn.SetValue(True)
                 frame._on_checkbox_changed(wx.CommandEvent(wx.wxEVT_CHECKBOX))
                 saved = load_launcher_settings(self.project)
                 self.assertFalse(saved.horizon_beacon_enabled)
                 self.assertFalse(saved.proximity_audio_enabled)
                 self.assertFalse(saved.post_jump_avoidance_enabled)
                 self.assertTrue(saved.auto_attach)
+                self.assertTrue(saved.eddn_enabled)
 
                 # Trigger speech test & preset buttons
                 frame._on_speech_test(wx.CommandEvent(wx.wxEVT_BUTTON))
@@ -173,6 +177,7 @@ class LauncherWindowTests(unittest.TestCase):
             self.assertEqual(frame.tools_box.GetLabel(), 'Tools & Keyboard Preset')
             self.assertEqual(frame.log_box.GetLabel(), 'Recent Activity Log')
             self.assertEqual(frame.btn_toggle.GetLabel(), '&Start Guidance')
+            self.assertIn('&EDDN', frame.chk_eddn.GetLabel())
             self.assertEqual(frame.btn_reconnect.GetLabel(), '&Reconnect Mod')
             self.assertEqual(frame.btn_launch_game.GetLabel(), 'Open Elite Launcher - Steam (&P)')
             self.assertEqual(

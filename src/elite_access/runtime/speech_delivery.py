@@ -412,6 +412,13 @@ class SpeechDeliveryMixin:
         self.dashboard = self.dashboard_gate = None
         self.readers = []
         self.companion_readers = []
+        eddn = getattr(self, 'eddn_contributor', None)
+        if eddn is not None:
+            try:
+                eddn.close()
+            except Exception:
+                pass
+            self.eddn_contributor = None
         if isinstance(self.provider, UIProvider):
             try:
                 self.provider.set_compass_streaming(False)

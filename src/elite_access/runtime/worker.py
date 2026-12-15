@@ -158,6 +158,8 @@ class ProductWorker(
         self.compass_align = None
         self.post_jump_avoidance = None
         self._post_jump_avoidance_enabled = init_settings.post_jump_avoidance_enabled
+        self._eddn_enabled = init_settings.eddn_enabled
+        self.eddn_contributor = None
         self._pending_settings_ops: queue.SimpleQueue = queue.SimpleQueue()
         self.flight_monitor = FlightStateMonitor()
         self.ship_computer_monitor = ShipComputerMonitor()

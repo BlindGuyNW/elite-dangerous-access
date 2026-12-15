@@ -166,10 +166,10 @@ class LauncherFrame(wx.Frame):
         super().__init__(
             None,
             title=window_title(),
-            size=(740, 745),
+            size=(740, 770),
             style=wx.DEFAULT_FRAME_STYLE,
         )
-        self.SetMinSize((620, 610))
+        self.SetMinSize((620, 635))
         self.controller = controller
         self._closing = False
         self._restart_on_close = False
@@ -242,10 +242,12 @@ class LauncherFrame(wx.Frame):
         self.chk_proximity = wx.CheckBox(self.settings_box, label='')
         self.chk_post_jump = wx.CheckBox(self.settings_box, label='')
         self.chk_auto_attach = wx.CheckBox(self.settings_box, label='')
+        self.chk_eddn = wx.CheckBox(self.settings_box, label='')
         set_sizer.Add(self.chk_horizon, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         set_sizer.Add(self.chk_proximity, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         set_sizer.Add(self.chk_post_jump, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         set_sizer.Add(self.chk_auto_attach, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        set_sizer.Add(self.chk_eddn, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         root.Add(set_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         # 4. Tools & keyboard preset
@@ -299,6 +301,7 @@ class LauncherFrame(wx.Frame):
         self.chk_proximity.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.chk_post_jump.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.chk_auto_attach.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
+        self.chk_eddn.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.btn_preset_apply.Bind(wx.EVT_BUTTON, self._on_preset_apply)
         self.btn_preset_restore.Bind(wx.EVT_BUTTON, self._on_preset_restore)
         self.btn_speech_test.Bind(wx.EVT_BUTTON, self._on_speech_test)
@@ -371,6 +374,12 @@ class LauncherFrame(wx.Frame):
         self.chk_auto_attach.SetLabel(
             i18n.pick('실행 시 실행 중인 게임에 자동 연결(&C)', 'Auto-&Connect to Running Game on Startup'),
         )
+        self.chk_eddn.SetLabel(
+            i18n.pick(
+                '익명 시장·성계 데이터를 EDDN에 기여(&E)',
+                'Share anonymized market and system data with &EDDN',
+            ),
+        )
 
         self.tools_box.SetLabel(i18n.pick('도구 및 키보드 프리셋', 'Tools & Keyboard Preset'))
         self.btn_preset_apply.SetLabel(i18n.pick('키보드 프리셋 적용(&K)', 'Apply &Keyboard Preset'))
@@ -442,6 +451,8 @@ class LauncherFrame(wx.Frame):
             self.chk_post_jump.SetValue(snap.settings.post_jump_avoidance_enabled)
         if self.chk_auto_attach.GetValue() != snap.settings.auto_attach:
             self.chk_auto_attach.SetValue(snap.settings.auto_attach)
+        if self.chk_eddn.GetValue() != snap.settings.eddn_enabled:
+            self.chk_eddn.SetValue(snap.settings.eddn_enabled)
 
     def _on_toggle(self, _evt: wx.CommandEvent) -> None:
         snap = self.controller.snapshot()
@@ -483,6 +494,7 @@ class LauncherFrame(wx.Frame):
             proximity_audio_enabled=bool(self.chk_proximity.GetValue()),
             post_jump_avoidance_enabled=bool(self.chk_post_jump.GetValue()),
             auto_attach=bool(self.chk_auto_attach.GetValue()),
+            eddn_enabled=bool(self.chk_eddn.GetValue()),
         )
 
     def _on_preset_apply(self, _evt: wx.CommandEvent) -> None:

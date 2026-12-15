@@ -23,6 +23,7 @@ class LauncherSettings:
     language: str = 'auto'
     proximity_audio_enabled: bool = True
     seamless_post_jump_beacon: bool = True
+    eddn_enabled: bool = False
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any] | None) -> LauncherSettings:
@@ -39,6 +40,7 @@ class LauncherSettings:
         language = raw_lang if isinstance(raw_lang, str) and raw_lang in VALID_LANGUAGES else 'auto'
         proximity_audio = raw.get('proximity_audio_enabled')
         seamless_jump = raw.get('seamless_post_jump_beacon')
+        eddn = raw.get('eddn_enabled')
         return cls(
             verbosity=verbosity,
             horizon_beacon_enabled=horizon if isinstance(horizon, bool) else True,
@@ -48,6 +50,7 @@ class LauncherSettings:
             language=language,
             proximity_audio_enabled=proximity_audio if isinstance(proximity_audio, bool) else True,
             seamless_post_jump_beacon=seamless_jump if isinstance(seamless_jump, bool) else True,
+            eddn_enabled=eddn if isinstance(eddn, bool) else False,
         )
 
     def to_dict(self) -> dict[str, Any]:

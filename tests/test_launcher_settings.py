@@ -108,6 +108,25 @@ class LauncherSettingsTests(unittest.TestCase):
                     norm = LauncherSettings.from_mapping({'proximity_audio_enabled': bad})
                     self.assertTrue(norm.proximity_audio_enabled)
 
+    def test_eddn_enabled_defaults_false_roundtrips_and_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td)
+            self.assertFalse(LauncherSettings().eddn_enabled)
+            self.assertFalse(load_launcher_settings(project).eddn_enabled)
+
+            saved_on = save_launcher_settings(project, LauncherSettings(eddn_enabled=True))
+            self.assertTrue(saved_on.eddn_enabled)
+            self.assertTrue(load_launcher_settings(project).eddn_enabled)
+
+            saved_off = save_launcher_settings(project, LauncherSettings(eddn_enabled=False))
+            self.assertFalse(saved_off.eddn_enabled)
+            self.assertFalse(load_launcher_settings(project).eddn_enabled)
+
+            for bad in ('true', 1, None, [], {}):
+                with self.subTest(bad_eddn=bad):
+                    norm = LauncherSettings.from_mapping({'eddn_enabled': bad})
+                    self.assertFalse(norm.eddn_enabled)
+
 
 if __name__ == '__main__':
     unittest.main()
