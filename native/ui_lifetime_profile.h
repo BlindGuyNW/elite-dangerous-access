@@ -22,12 +22,12 @@ namespace elite_ui_lifetime {
 
 static_assert(sizeof(void*)==8,"UI lifetime profiles require a 64-bit host");
 
-inline constexpr char kBuild[] = "acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd";
+inline constexpr char kBuild[] = "ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e";
 inline constexpr uint64_t kImageSize = 0x64dc000, kMaxAddress = 0x7fffffffffff;
 inline constexpr uint64_t kRegistry = 0x5fc60b0, kDescriptor = 0x610d070;
-inline constexpr uint64_t kDescriptorVtable = 0x56bce70, kCallback = 0x47a5090;
-inline constexpr uint64_t kManagerVtable = 0x5694ef0, kResourceVtable = 0x5694af8;
-inline constexpr uint64_t kButtonVtable = 0x5694448, kHolderVtable = 0x51c30d0, kMovieVtable = 0x4e9a810;
+inline constexpr uint64_t kDescriptorVtable = 0x56bd0e0, kCallback = 0x47a5490;
+inline constexpr uint64_t kManagerVtable = 0x5695150, kResourceVtable = 0x5694d58;
+inline constexpr uint64_t kButtonVtable = 0x56946a8, kHolderVtable = 0x51c30d0, kMovieVtable = 0x4e9a810;
 
 enum class ProfileId { ResourceMovieBound, ResourceMovieRelease, ButtonTargets, ResourceDestructor };
 struct Profile {
@@ -38,14 +38,14 @@ struct Profile {
 };
 inline const Profile& profile(ProfileId id) {
     static const std::array<Profile,4> profiles{{
-        {ProfileId::ResourceMovieBound,"resource-movie-bound",0x4600d9d,0x4600d76,
-         "e8259916fc4c8bb424a80000004584ff4c8bbc24a00000004c8ba424e0000000488987a8030000744a"},
-        {ProfileId::ResourceMovieRelease,"resource-movie-release",0x4584901,0x45848e8,
-         "48399fa8030000741ce80aba1efc488b97a8030000488b4870e8fa2c1ffc48899fa8030000"},
-        {ProfileId::ButtonTargets,"button-targets",0x45e82cb,0x45e82b1,
+        {ProfileId::ResourceMovieBound,"resource-movie-bound",0x460107d,0x4601056,
+         "e8e59616fc4c8bb424a80000004584ff4c8bbc24a00000004c8ba424e0000000488987a8030000744a"},
+        {ProfileId::ResourceMovieRelease,"resource-movie-release",0x4584be1,0x4584bc8,
+         "48399fa8030000741ce8cab71efc488b97a8030000488b4870e8ba2a1ffc48899fa8030000"},
+        {ProfileId::ButtonTargets,"button-targets",0x45e85ab,0x45e8591,
          "488b461848f7d0482187e0000000488b1b493bdf0f8538ffffff488b06488bceff5008"},
-        {ProfileId::ResourceDestructor,"resource-destructor",0x45774b0,0x45774b0,
-         "48895c24185556574883ec20488d0535d61101488bf9488901488d0588d81101488981e8000000"}
+        {ProfileId::ResourceDestructor,"resource-destructor",0x4577790,0x4577790,
+         "48895c24185556574883ec20488d05b5d51101488bf9488901488d0508d81101488981e8000000"}
     }};
     for(const auto& p:profiles) if(p.id==id) return p;
     throw std::invalid_argument("ui_lifetime_unknown_profile");
@@ -259,7 +259,7 @@ inline std::vector<Component> discover(Reads& io,uint64_t base) {
                 require(q(io.heap(u,8,uslot,u,0x798))==base+kManagerVtable,"manager_type_mismatch");
                 const auto cslot=u+0x760,c=q(io.heap(cslot,8,uslot,u,0x798));pointer(c);range(c,0x158);
                 require(c+0x80==h,"component_handle_mismatch");
-                for(const auto& vt:std::array<std::pair<uint64_t,uint64_t>,3>{{{0,0x56c1a80},{8,0x56c1ab0},{0x58,0x56c1bb0}}})
+                for(const auto& vt:std::array<std::pair<uint64_t,uint64_t>,3>{{{0,0x56c1cf0},{8,0x56c1d20},{0x58,0x56c1e20}}})
                     require(q(io.heap(c+vt.first,8,cslot,c,0x158))==base+vt.second,"component_type_mismatch");
                 require(q(io.heap(c+0x150,8,cslot,c,0x158))==u&&q(io.heap(u+0x790,8,uslot,u,0x798))==c+0x58,"manager_component_backlink_mismatch");
                 require(q(io.heap(c+0x80,8,cslot,c,0x158))==raw,"component_handle_changed");

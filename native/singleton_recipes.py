@@ -26,6 +26,16 @@ KNOWN_SINGLETON_VTABLES_BY_BUILD: dict[str, dict[str, int]] = {
         'DataStore': 0x56947c8,
         'StatusManager': 0x53ede80,
     },
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': {
+        'DockingHudCtrl': 0x53d4468,
+        'ShipDockingComponent': 0x53c8790,
+        'RadarRenderSystem': 0x55abb88,
+        'FSSCtrl': 0x5266cf8,
+        'ShipTargetHudCtrl': 0x53d2c78,
+        'CollisionWarning': 0x53eaa18,
+        'DataStore': 0x5694a28,
+        'StatusManager': 0x53ee0c0,
+    },
 }
 
 REQUIRED_SINGLETON_VTABLES: tuple[str, ...] = (

@@ -39,6 +39,9 @@ KNOWN_ROUTE_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...]] = {
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': (
         CobraComponentPoolSpec('PlayerRouteManager', 0x605BA60, vtable_rva=0x53503C8),
     ),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (
+        CobraComponentPoolSpec('PlayerRouteManager', 0x605BA60, vtable_rva=0x5350528),
+    ),
 }
 
 # Verified directly from EliteDangerous64.exe .data StarClass string pointer table (indices 0..48).

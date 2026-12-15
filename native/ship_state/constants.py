@@ -86,6 +86,42 @@ KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...
         CobraComponentPoolSpec('CockpitGunsightComponent', 0x607E950, vtable_rva=0x5404E28),
         CobraComponentPoolSpec('CockpitDataComponent', 0x606D0C0, vtable_rva=0x53E9660),
     ),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (
+        # Player Ship core physics, collision & docking
+        CobraComponentPoolSpec('ShipPhysicsComponent', 0x60710A0, vtable_rva=0x53CA268),
+        CobraComponentPoolSpec('CollisionWarning', 0x606D260, vtable_rva=0x53EAA18),
+        CobraComponentPoolSpec('ShipDockingComponent', 0x6070620, vtable_rva=0x53C8660),
+        CobraComponentPoolSpec('ShipControl', 0x606C220, vtable_rva=0x53C6D40),
+        CobraComponentPoolSpec('EngineSystem', 0x606E250, vtable_rva=0x53EDBD0),
+        CobraComponentPoolSpec('ShipMassComponent', 0x6070CE0, vtable_rva=0x53C9C00),
+        CobraComponentPoolSpec('ShipStateComponent', 0x6071690, vtable_rva=0x53CB618),
+        CobraComponentPoolSpec('SpaceShip', 0x6071870, vtable_rva=0x53DD0A0),
+        # Fuel, heat, cargo, defence & survival
+        CobraComponentPoolSpec('FuelManager', 0x6096DF0, vtable_rva=0x55C5D10),
+        CobraComponentPoolSpec('VesselHeatComponent', 0x6070BE0, vtable_rva=0x53E0D70),
+        CobraComponentPoolSpec('CargoBuckets', 0x606AC40, vtable_rva=0x53BE0A0),
+        CobraComponentPoolSpec('DefenceSystem', 0x606DCB0, vtable_rva=0x53EB988),
+        CobraComponentPoolSpec('ShipPersonalisationComponent', 0x60711C0, vtable_rva=0x53CA808),
+        CobraComponentPoolSpec('ScanWarning', 0x6070050, vtable_rva=0x53DC738),
+        CobraComponentPoolSpec('CausticDamageManager', 0x60965C0, vtable_rva=0x55C4330),
+        CobraComponentPoolSpec('ShipNightVision', 0x6070DD0, vtable_rva=0x53C9EF8),
+        CobraComponentPoolSpec('FuelScoopModuleComponent', 0x606E430, vtable_rva=0x53EE918),
+        # FSD, targeting, assists & planetary landing
+        CobraComponentPoolSpec('ShipHyperdriveComponent', 0x5FF4700, vtable_rva=0x53C9740),
+        CobraComponentPoolSpec('DockingComputer', 0x600DA80, vtable_rva=0x5215120),
+        CobraComponentPoolSpec('AutoCruise', 0x600D7B0, vtable_rva=0x52146B8),
+        CobraComponentPoolSpec('TargettingSystem', 0x6071FF0, vtable_rva=0x53DE5F0),
+        CobraComponentPoolSpec('LocationTargetingSystem', 0x606ED90, vtable_rva=0x53F30A8),
+        CobraComponentPoolSpec('VesselAltitudeComponent', 0x60713B0, vtable_rva=0x53E04B0),
+        CobraComponentPoolSpec('TerrainLandingEvaluationComponent', 0x608A400, vtable_rva=0x5432EB0),
+        CobraComponentPoolSpec('ShipDockingOffencesComponent', 0x6070730, vtable_rva=0x53C8C18),
+        # Player Cockpit entity components
+        CobraComponentPoolSpec('ExternalToolsDataStore', 0x60730D0, vtable_rva=0x53EE0C0),
+        CobraComponentPoolSpec('CockpitOrbitalHudComponent', 0x607F1C0, vtable_rva=0x5406138),
+        CobraComponentPoolSpec('CockpitInterdictionComponent', 0x607EE00, vtable_rva=0x5405620),
+        CobraComponentPoolSpec('CockpitGunsightComponent', 0x607E950, vtable_rva=0x5405078),
+        CobraComponentPoolSpec('CockpitDataComponent', 0x606D0C0, vtable_rva=0x53E98A8),
+    ),
 }
 
 # Verified component domain-interface offset (+0x58 on Cobra ship components)
@@ -106,6 +142,7 @@ _HEAT_MGR_MAX_OFF = 0x158
 _HEAT_MGR_VT_BY_BUILD = {
     'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x550F3E8,
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x55C6730,
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': 0x55C6980,
 }
 
 _CARGO_CAP_OFF = _SUB_OFF + 0x288
@@ -173,14 +210,17 @@ _LT_TYPE_OFF = 0x184
 _COCKPIT_HUD_VT_BY_BUILD = {
     'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x531FE28,
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x53D2B08,
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': 0x53D2C78,
 }
 _COCKPIT_INFO_CTRL_VT_BY_BUILD = {
     'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x5320DB0,
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x53D3E50,
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': 0x53D4080,
 }
 _INFO_BRIDGE_VT_BY_BUILD = {
     'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x55E8790,
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x56A13F0,
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': 0x56A1650,
 }
 _INFO_CTRL_READ_SIZE = 0x1F0
 _INFO_BRIDGE_PTR_OFF = 0x158

@@ -39,6 +39,14 @@ KNOWN_DATA_FLOW_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...]] = 
         CobraComponentPoolSpec('MissionProgressionComponent', 0x5FC6E60, vtable_rva=0x530FEB0),
         CobraComponentPoolSpec('PlayerManager', 0x5FF2F40, vtable_rva=0x5352328),
     ),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (
+        CobraComponentPoolSpec('CockpitServicesActivity', 0x610D4D0, vtable_rva=0x56C6668),
+        CobraComponentPoolSpec('StationComponent', 0x6071A50, vtable_rva=0x53D82C0),
+        CobraComponentPoolSpec('NonStationMissionsComponent', 0x6050240, vtable_rva=0x5315AB8),
+        CobraComponentPoolSpec('StationMissionHub', 0x6071F00, vtable_rva=0x53D9738),
+        CobraComponentPoolSpec('MissionProgressionComponent', 0x5FC6E60, vtable_rva=0x530FFB8),
+        CobraComponentPoolSpec('PlayerManager', 0x5FF2F40, vtable_rva=0x5352488),
+    ),
 }
 
 # Verified 1-hop field offsets on build ed5a8f8c...

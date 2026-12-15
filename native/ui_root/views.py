@@ -76,6 +76,27 @@ KNOWN_UI_COMPONENT_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...]]
         CobraComponentPoolSpec('DockingComputer', 0x600DA80, vtable_rva=0x5215070),
         CobraComponentPoolSpec('CompassComponent', 0x6018910, vtable_rva=0x52A7B80),
     ),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (
+        CobraComponentPoolSpec('ExternalToolsDataStore', 0x60730D0, vtable_rva=0x53EE0C0),
+        CobraComponentPoolSpec('CockpitPanelVisibilityManager', 0x607F2B0, vtable_rva=0x54077D0),
+        CobraComponentPoolSpec('CockpitGunsightComponent', 0x607E950, vtable_rva=0x5405078),
+        CobraComponentPoolSpec('CockpitGunsightGlobal', 0x607DC30, vtable_rva=0x5410A58),
+        CobraComponentPoolSpec('CockpitOrbitalHudComponent', 0x607F1C0, vtable_rva=0x5406138),
+        CobraComponentPoolSpec('CockpitDataComponent', 0x606D0C0, vtable_rva=0x53E98A8),
+        CobraComponentPoolSpec('ExternalPanelMissionList', 0x601FE20, vtable_rva=0x5310B28),
+        CobraComponentPoolSpec('CharacterMissionsComponent', 0x5FC6E60, vtable_rva=0x530FFB8),
+        CobraComponentPoolSpec('MissionManager', 0x600BEA0, vtable_rva=0x53103C8),
+        CobraComponentPoolSpec('GalacticMarketComponent', 0x604BC50, vtable_rva=0x52F3338),
+        CobraComponentPoolSpec('MarketPriceDataCache', 0x604BE30, vtable_rva=None),
+        CobraComponentPoolSpec('StationComponent', 0x6071A50, vtable_rva=0x53D82C0),
+        CobraComponentPoolSpec('JournalLogging', 0x5FC5ED0, vtable_rva=0x51CE290),
+        CobraComponentPoolSpec('PlayerFSSDataStore', 0x605BF10, vtable_rva=None),
+        CobraComponentPoolSpec('CargoBuckets', 0x606AC40, vtable_rva=0x53BE0A0),
+        CobraComponentPoolSpec('FuelManager', 0x6096DF0, vtable_rva=0x55C5D10),
+        CobraComponentPoolSpec('HeatManager', 0x60972B0, vtable_rva=0x55C6850),
+        CobraComponentPoolSpec('DockingComputer', 0x600DA80, vtable_rva=0x5215120),
+        CobraComponentPoolSpec('CompassComponent', 0x6018910, vtable_rva=0x52A7C80),
+    ),
 }
 
 

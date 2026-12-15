@@ -69,6 +69,7 @@ CW_FIELDS: tuple[tuple[int, int], ...] = (
 KNOWN_COLLISION_WARNING_POOLS_BY_BUILD: dict[str, tuple[int, int, int]] = {
     'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': (0x5FA6FD0, 0x30, 0x80),
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': (0x606D260, 0x30, 0x80),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (0x606D260, 0x30, 0x80),
 }
 
 _USER_ADDR_MIN = 0x10000

@@ -24,7 +24,7 @@ import uuid
 
 from .process_control import OwnedProcessHandle, same_identity
 
-GAME_SHA256 = 'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd'
+GAME_SHA256 = 'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e'
 # Replaced only together with the reviewed native build and its verification.
 HELPER_SHA256 = '38ef287258861bcc0319bfb187c52d9b5d2468c55cb1b57bf84598040ed7011d'
 HELPER_RELATIVE = 'native/build-ui-event-drain/elite-ui-event-probe.exe'
@@ -33,10 +33,10 @@ LIFETIME_HELPER_RELATIVE = 'native/build-ui-lifetime/elite-ui-event-probe.exe'
 # Exact reviewed game sites and surrounding file/live code gates. Requests do
 # not supply an address, RVA, gate, helper path or hash for these profiles.
 LIFETIME_PROFILES = {
-    'resource-movie-bound': (0x4600d9d, 0x4600d76, 'e8259916fc4c8bb424a80000004584ff4c8bbc24a00000004c8ba424e0000000488987a8030000744a'),
-    'resource-movie-release': (0x4584901, 0x45848e8, '48399fa8030000741ce80aba1efc488b97a8030000488b4870e8fa2c1ffc48899fa8030000'),
-    'button-targets': (0x45e82cb, 0x45e82b1, '488b461848f7d0482187e0000000488b1b493bdf0f8538ffffff488b06488bceff5008'),
-    'resource-destructor': (0x45774b0, 0x45774b0, '48895c24185556574883ec20488d0535d61101488bf9488901488d0588d81101488981e8000000'),
+    'resource-movie-bound': (0x460107d, 0x4601056, 'e8e59616fc4c8bb424a80000004584ff4c8bbc24a00000004c8ba424e0000000488987a8030000744a'),
+    'resource-movie-release': (0x4584be1, 0x4584bc8, '48399fa8030000741ce8cab71efc488b97a8030000488b4870e8ba2a1ffc48899fa8030000'),
+    'button-targets': (0x45e85ab, 0x45e8591, '488b461848f7d0482187e0000000488b1b493bdf0f8538ffffff488b06488bceff5008'),
+    'resource-destructor': (0x4577790, 0x4577790, '48895c24185556574883ec20488d05b5d51101488bf9488901488d0508d81101488981e8000000'),
 }
 # This pin includes the resumed-thread exception drain regression (R20).
 # Keep an explicit hold switch without changing the fixture-only test path.
@@ -266,7 +266,7 @@ def _lifetime_hit_verified(hit, config, identity, originals):
                 if name=='button-targets':
                     return raw.read(address+offset,size,node+16,address,0x818)
                 return raw.reg(address,offset,size,'rdi')
-            if address % 8 or struct.unpack('<Q',field(0,8))[0]!=base+0x5694af8 or struct.unpack('<Q',field(0x100,8))[0]!=u:
+            if address % 8 or struct.unpack('<Q',field(0,8))[0]!=base+0x5694d58 or struct.unpack('<Q',field(0x100,8))[0]!=u:
                 raise ValueError('lifetime_resource_type_owner')
             mask = struct.unpack('<Q',field(0xe0,8))[0]; gates = field(0x478,5)
             h=struct.unpack('<Q',field(0x3a8,8))[0];m=0;t=0;priority=0;order=0
@@ -292,7 +292,7 @@ def _lifetime_hit_verified(hit, config, identity, originals):
             if (regs['rsi']!=g or regs['r15']!=sentinel or regs['rbx']!=sentinel
                     or _lifetime_address(hit['group'])!=g or hit.get('retire_existing_binding') is not False
                     or any(hit.get(key)!='0x0' for key in ('resource','holder','movie'))
-                    or tuple(raw.q(g+x) for x in (0,8,16,24,32))!=(base+0x5694448,1,2,4,8)):
+                    or tuple(raw.q(g+x) for x in (0,8,16,24,32))!=(base+0x56946a8,1,2,4,8)):
                 return False
             flags=raw.get(g+0x38,2)
             if any(v>1 for v in flags) or hit.get('settled') is not (flags[0]==0):
@@ -315,7 +315,7 @@ def _lifetime_hit_verified(hit, config, identity, originals):
             e=regs['rcx' if name=='resource-destructor' else 'rdi']
             register='rcx' if name=='resource-destructor' else 'rdi'
             if (not e or e % 8 or hit.get('resource')!=hex(e)
-                    or struct.unpack('<Q',raw.reg(e,0,8,register))[0]!=base+0x5694af8
+                    or struct.unpack('<Q',raw.reg(e,0,8,register))[0]!=base+0x5694d58
                     or struct.unpack('<Q',raw.reg(e,0x100,8,register))[0]!=u
                     or hit.get('retire_existing_binding') is not True
                     or hit.get('group')!='0x0' or hit.get('settled') is not False

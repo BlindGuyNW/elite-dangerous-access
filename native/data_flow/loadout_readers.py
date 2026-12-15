@@ -42,11 +42,16 @@ KNOWN_LOADOUT_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...]] = {
         CobraComponentPoolSpec('CockpitDataComponent', 0x606D0C0, vtable_rva=0x53E9660),
         CobraComponentPoolSpec('CargoBayComponent', 0x606AC40, vtable_rva=0x53BDF30),
     ),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (
+        CobraComponentPoolSpec('CockpitDataComponent', 0x606D0C0, vtable_rva=0x53E98A8),
+        CobraComponentPoolSpec('CargoBayComponent', 0x606AC40, vtable_rva=0x53BE0A0),
+    ),
 }
 
 _MM_IF_VT_BY_BUILD: dict[str, int] = {
     'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x559CF58,
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': 0x56554A8,
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': 0x5655708,
 }
 
 # Verified offsets on build ed5a8f8c...

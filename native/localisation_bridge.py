@@ -72,6 +72,13 @@ KNOWN_LOCALISATION_PROFILES_BY_BUILD: dict[str, LocalisationBuildProfile] = {
         wrapper_slot1_rva=0x6F7380,
         ovl_slot1_rva=0x6F7390,
     ),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': LocalisationBuildProfile(
+        manager_ptr_rva=0x5FF1F50,
+        root_table_offset=0x48,
+        collection_slot1_rva=0x6F7510,
+        wrapper_slot1_rva=0x6F7420,
+        ovl_slot1_rva=0x6F7430,
+    ),
 }
 
 

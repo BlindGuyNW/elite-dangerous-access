@@ -37,6 +37,9 @@ KNOWN_MISSION_POOLS_BY_BUILD: dict[str, tuple[CobraComponentPoolSpec, ...]] = {
     'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd': (
         CobraComponentPoolSpec('CharacterMissionsComponent', 0x604FCC0, vtable_rva=0x5311370),
     ),
+    'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e': (
+        CobraComponentPoolSpec('CharacterMissionsComponent', 0x604FCC0, vtable_rva=0x5311478),
+    ),
 }
 
 _CMC_MAP_COUNT_OFF = 0xC0

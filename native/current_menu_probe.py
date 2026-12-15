@@ -32,11 +32,11 @@ from native.as3_catalog import BUILD_ID, catalog_slots, qualified_class_name, u6
 
 
 VT = {'activity': 0x05615010, 'activity_80': 0x056150d0,
-      'activity_a8': 0x05615118, 'wrapper': 0x05694020,
-      'handle': 0x055e7848, 'resource': 0x05694af8,
+      'activity_a8': 0x05615118, 'wrapper': 0x05694280,
+      'handle': 0x055e7848, 'resource': 0x05694d58,
       'holder': 0x051c30d0, 'movie': 0x04e9a810,
       'script_root': 0x04ea2000, 'container': 0x04e9d4c8,
-      'text': 0x058bb970, 'movieclip_bridge': 0x04ea15a0}
+      'text': 0x058bbdb0, 'movieclip_bridge': 0x04ea15a0}
 HEAD_FIELDS = ((0x70, 8), (0x79, 1), (0x80, 8), (0xa8, 8), (0x190, 8))
 FIELD_TYPES = {'_enabled': 'boolean', '_focusable': 'boolean',
                '_isFocused': 'boolean', '_selectable': 'boolean',
