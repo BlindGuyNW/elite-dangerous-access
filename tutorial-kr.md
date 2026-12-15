@@ -19,10 +19,11 @@
 
 ## 2. 첫 실행과 권장 키보드 프리셋 적용
 
-1. **NVDA를 실행**한 뒤 Steam에서 **Elite Dangerous**를 평상시처럼 실행합니다.
-   - **계정에 Odyssey가 포함된 경우:** Frontier 런처는 기본적으로 `Elite Dangerous: Odyssey`를 선택하며, 이 상태로 새 사령관을 만들면 함선 조종석이 아니라 도보(On-Foot) 튜토리얼에서 시작합니다. 접근성 실행기가 켜져 있으면 Frontier 런처의 `VERSIONS`를 자동으로 **Live `Elite Dangerous: Horizons`**(`Legacy Horizons` 제외)로 맞춰 줍니다. 만약 모드를 켜기 전에 실수로 Odyssey로 실행해 발소리(도보 상태)가 들리면 모드가 즉시 경고하므로, 게임을 닫고 런처 **VERSIONS**에서 **`Elite Dangerous: Horizons`**를 선택해 다시 실행하세요.
-2. **접근성 실행기 실행:** 압축을 푼 폴더의 `EliteDangerousAccess.bat`를 실행합니다.
+1. **NVDA를 실행한 뒤 접근성 실행기 열기:** 압축을 푼 폴더의 `EliteDangerousAccess.bat`를 실행합니다.
    - 실행기는 게임에 읽기 전용으로만 연결되므로, 게임을 끄지 않고 언제든 실행기를 켜거나 일시 중지하거나 닫을 수 있습니다.
+2. **게임 버전 선택 및 Elite Dangerous 실행:**
+   - 접근성 실행기 창에서 **엘리트 런처** 탭으로 이동해 `엘리트 런처 열기 - Steam` 버튼으로 Frontier 런처를 열고, **게임 버전 선택** 목록에서 원하는 버전을 직접 선택한 뒤 실행합니다. (이미 Elite Dangerous가 실행 중이라면 모드가 자동으로 연결됩니다.)
+   - **계정에 Odyssey가 포함된 경우:** Frontier 런처는 기본적으로 `Elite Dangerous: Odyssey`를 선택하며, 이 상태로 새 사령관을 만들면 함선 조종석이 아니라 도보(On-Foot) 튜토리얼에서 시작합니다. 실행 전에 **엘리트 런처** 탭에서 **Live `Elite Dangerous: Horizons`**(`Legacy Horizons` 제외)를 선택해 실행하세요. 만약 실수로 Odyssey 도보 상태로 들어가 발소리가 들리면 모드가 즉시 경고하므로, 게임을 닫고 **엘리트 런처** 탭(또는 Frontier 런처 **VERSIONS**)에서 **`Elite Dangerous: Horizons`**를 선택해 다시 실행하세요.
 3. **모드 언어 설정:** 기본적으로 Windows 언어(한국어/영어)에 맞춰 자동 설정되며, 실행기 창에서 언제든 바꿀 수 있습니다.
 4. **`EliteAccessKeyboard` v2 키보드 프리셋 적용 (강력 권장):**
    - 실행기에서 `EliteAccessKeyboard` 프리셋을 적용하면 기존 키 설정을 자동 백업한 뒤, 게임 설치 파일을 건드리지 않고 키보드 전용 비행·주행 키를 깔끔하게 구성해 줍니다.

@@ -28,8 +28,9 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
 5. **Manual Space Combat & Emergencies:**
    - Aim manually in space combat using a stereo audio crosshair, a steady firing-cone lock tone, and 3D cues for nearby ships and obstacles.
    - Hear shield, hull, heat, damaged-module, and interdiction alerts—including your active key bindings for countermeasures—plus accidental `Tab` boost protection near stations or obstacles.
-6. **Quick Ship Dashboard, Keyboard Preset & Bilingual Support:**
+6. **Quick Ship Dashboard, Accessible Elite Launcher & Bilingual Support:**
    - Press `/` anytime to browse ship status or trigger 22 ship controls, or use quick `Left Alt` shortcuts in flight.
+   - Manage **Frontier Launcher** directly inside the accessibility launcher's **Elite Launcher** tabs (open via Steam, choose your game version, check updates or validate files, adjust launcher settings, and browse launcher news).
    - Includes the `EliteAccessKeyboard` v2 keyboard-only preset designed to prevent NVDA key conflicts and accidental cargo ejection.
    - Automatically matches your Windows language (**English** or **Korean**), with an option to switch anytime in the launcher.
 
@@ -39,11 +40,11 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
 
 Some parts of **Elite Dangerous** are still in progress or planned for future updates (see [Known Issues](docs/KNOWN-ISSUES.md) and [Roadmap](docs/ROADMAP.md) for details):
 
-1. **Odyssey On-Foot Gameplay:** Currently being built separately and not yet included in this release. If your account owns Odyssey, play in **Live Horizons** for now—the launcher switches Frontier Launcher to Live Horizons automatically when running.
+1. **Odyssey On-Foot Gameplay:** Currently being built separately and not yet included in this release. If your account owns Odyssey, select **Elite Dangerous: Horizons** (Live) in the **Elite Launcher** tab of the accessibility launcher before pressing Play.
 2. **In-Game Training / Pilot Assessment:** Elite Dangerous's built-in tutorial does not report normal flight or mission events reliably. Start directly in **Solo Play** in the starter systems (`Matet`, `Sharur`, `Dromi`) using the [Player Tutorial](tutorial.md).
 3. **Deep Exploration (FSS / DSS), SRV Driving & Asteroid Mining:** Planned on the roadmap and not yet playable.
 4. **Exterior Manual Mail-Slot Entry & Rough Open-Terrain Landings:** Manual docking guidance currently covers landing-pad alignment inside the station (keep a Docking Computer for station entry), and planetary landings are currently tuned for surface starports rather than rough open terrain.
-5. **GalNet News & Powerplay 2.0:** Planned for future updates.
+5. **In-Game GalNet News & Powerplay 2.0:** Planned for future updates (launcher GalNet news articles are already readable in the launcher's **GalNet & News** tab).
 6. **Platform & Screen Reader:** Built for **Windows 10/11 (64-bit)** with **NVDA** on **Elite Dangerous Live**. Legacy 3.8, Linux/Proton, and other screen readers are not officially supported yet.
 
 ---
@@ -54,7 +55,7 @@ No extra software or programming tools are required:
 
 1. Download the latest `EliteDangerousAccess-v<version>-win64-portable.zip` from [GitHub Releases](https://github.com/sheldon-im/elite-dangerous-access/releases).
 2. Extract the ZIP to any folder on Windows 10/11 (64-bit).
-3. Start **NVDA**, launch **Elite Dangerous**, and double-click `EliteDangerousAccess.bat`.
+3. Start **NVDA** and double-click `EliteDangerousAccess.bat`. From the **Elite Launcher** tab, open Frontier Launcher via Steam, choose your game version (select **Elite Dangerous: Horizons** if your account owns Odyssey), and press Play—or let the mod attach automatically if Elite Dangerous is already running.
 
 When you are finished, press `Ctrl + Alt + F12` or close the launcher window (`Alt + F4`). Elite Dangerous stays open and untouched.
 

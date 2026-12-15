@@ -2,7 +2,7 @@
 
 > **언어 / Language:** [English (KNOWN-ISSUES.md)](KNOWN-ISSUES.md) | 한국어 (KNOWN-ISSUES-kr.md)  
 > **관련 문서:** [README](../README-kr.md) | [로드맵](ROADMAP-kr.md) | [플레이어 튜토리얼](../tutorial-kr.md)  
-> **최종 갱신:** 2026-12-13 (KST)
+> **최종 갱신:** 2026-12-15 (KST)
 
 현재 아직 지원하지 않는 게임 기능, 게임 업데이트 직후의 동작, 그리고 플레이 시 알아 두면 좋은 우회 방법을 정리했습니다.
 
@@ -12,7 +12,7 @@
 
 1. **Odyssey 도보(On-Foot) 플레이는 아직 미포함:**
    - 도보 공간 이동과 슈트 HUD 지원은 별도로 개발 중입니다.
-   - **권장 방법:** Odyssey를 보유한 계정은 **Live `Elite Dangerous: Horizons`**로 실행하세요(접근성 실행기가 켜져 있으면 Frontier 런처를 자동으로 Live Horizons로 맞춰 줍니다). 실수로 Odyssey 도보 상태로 들어가면 모드가 즉시 경고하므로 게임을 닫고 런처 **VERSIONS**에서 **Elite Dangerous: Horizons**를 선택하세요.
+   - **권장 방법:** Odyssey를 보유한 계정은 접근성 실행기의 **엘리트 런처** 탭에서 **게임 버전 선택** 목록의 **Live `Elite Dangerous: Horizons`**(`Legacy Horizons` 제외)를 직접 선택해 실행하세요. 실수로 Odyssey 도보 상태로 들어가면 모드가 즉시 경고하므로 게임을 닫고 **엘리트 런처** 탭(또는 Frontier 런처 **VERSIONS**)에서 **Elite Dangerous: Horizons**를 선택하세요.
 2. **게임 내 트레이닝 / 파일럿 평가 제한:**
    - 게임 내 기본 튜토리얼 구간에서는 정상적인 비행·미션 이벤트가 전달되지 않으며, 장애물 링과 연습용 캐니스터도 일반 교신(Contacts) 목록에 나타나지 않습니다.
    - **권장 방법:** [플레이어 튜토리얼](../tutorial-kr.md) 안내대로 트레이닝을 건너뛰고 **솔로 플레이(Solo Play)** 초보자 성계(`Matet`, `Sharur`, `Dromi`)에서 바로 시작하세요.

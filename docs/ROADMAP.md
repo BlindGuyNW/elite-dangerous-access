@@ -29,8 +29,8 @@ Everything below is available now in the Live ship game (**Elite Dangerous: Hori
    - 7.5 km docking-range callouts, smooth **Advanced Docking Computer** use, manual inside-station landing-pad alignment (`Left Alt + L`), and planetary **Orbital Cruise**, **Glide**, altitude/gravity, and horizon audio cues for surface starports.
 4. **Manual Space Combat & Emergencies:**
    - Stereo audio crosshair with elevation cues and a steady firing-cone lock tone, customizable combat sound effects, 3D audio for nearby ships, shield/hull/heat/module alerts with active defense key hints, interdiction guidance, and accidental `Tab` boost protection.
-5. **Controls, Launcher & Portable Download:**
-   - `/` ship dashboard with 22 ship controls, `Left Alt` flight shortcuts, `EliteAccessKeyboard` v2 preset designed to avoid NVDA conflicts, automatic Frontier Launcher Horizons switching for Odyssey owners, and a ready-to-run Windows portable ZIP.
+5. **Controls, Accessible Launcher & Portable Download:**
+   - `/` ship dashboard with 22 ship controls, `Left Alt` flight shortcuts, `EliteAccessKeyboard` v2 preset designed to avoid NVDA conflicts, integrated **Elite Launcher** tabs (Steam launch, direct game-version selection, updates and file validation, launcher settings, and launcher GalNet news), and a ready-to-run Windows portable ZIP.
 6. **Optional Community Data Sharing (EDDN — Off by Default):**
    - A single accessible checkbox in the launcher (`Share anonymized market and system data with EDDN`, shortcut `Alt + E`), **strictly off by default** so nothing is sent unless you opt in.
    - When turned on in Live play, shares anonymized system, station, market, outfitting, and shipyard updates—never your Commander name or personal logs—to help keep **Inara**, **Spansh**, and **EDSM** up to date without needing a separate uploader app.

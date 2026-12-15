@@ -19,10 +19,11 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 
 ## 2. First Launch & Recommended Keyboard Preset
 
-1. **Start NVDA** and launch **Elite Dangerous** through Steam as usual.
-   - **If your account owns Odyssey:** Frontier Launcher defaults to `Elite Dangerous: Odyssey`, where a brand-new Commander begins in an on-foot tutorial instead of a ship cockpit. While the accessibility launcher is running, it automatically switches Frontier Launcher to **Live `Elite Dangerous: Horizons`** (not `Legacy Horizons`). If you ever launch Odyssey manually and hear footsteps on foot, the mod warns you right away—exit to desktop and choose **`Elite Dangerous: Horizons`** under **VERSIONS** in the Frontier Launcher.
-2. **Start the Accessibility Launcher** by double-clicking `EliteDangerousAccess.bat`.
-   - The launcher connects read-only to the running game—you can start, pause, or close it anytime without closing Elite Dangerous.
+1. **Start NVDA and Open the Accessibility Launcher** by double-clicking `EliteDangerousAccess.bat`.
+   - The launcher connects read-only to the game—you can start, pause, or close it anytime without closing Elite Dangerous.
+2. **Choose Your Game Version and Launch Elite Dangerous:**
+   - Switch to the **Elite Launcher** tab inside the accessibility launcher window, open Frontier Launcher via Steam (`Open Elite Launcher - Steam`), select your version in the **Game Version** list, and press Play. (If Elite Dangerous is already running, the mod attaches automatically.)
+   - **If your account owns Odyssey:** Frontier Launcher defaults to `Elite Dangerous: Odyssey`, where a brand-new Commander begins in an on-foot tutorial instead of a ship cockpit. Select **Live `Elite Dangerous: Horizons`** (not `Legacy Horizons`) in the **Elite Launcher** tab before pressing Play. If you ever launch Odyssey on foot by mistake, the mod warns you right away—exit to desktop and choose **`Elite Dangerous: Horizons`** in the **Elite Launcher** tab (or under **VERSIONS** in Frontier Launcher).
 3. **Choose Your Mod Language:** The launcher automatically matches your Windows language (English or Korean), and you can switch anytime in the launcher window.
 4. **Apply the `EliteAccessKeyboard` v2 Preset (Strongly Recommended):**
    - Apply the `EliteAccessKeyboard` preset from the launcher. It backs up your existing keyboard settings and configures ship and SRV controls for keyboard-only play without touching game installation files:

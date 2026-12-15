@@ -2,7 +2,7 @@
 
 > **Language / 언어:** English (default) | [한국어 (KNOWN-ISSUES-kr.md)](KNOWN-ISSUES-kr.md)  
 > **Related Docs:** [README](../README.md) | [Roadmap](ROADMAP.md) | [Player Tutorial](../tutorial.md)  
-> **Last Updated:** 2026-12-13 (KST)
+> **Last Updated:** 2026-12-15 (KST)
 
 This page lists what is not supported yet, what happens right after an Elite Dangerous game update, and practical workarounds while playing.
 
@@ -12,7 +12,7 @@ This page lists what is not supported yet, what happens right after an Elite Dan
 
 1. **Odyssey On-Foot Gameplay Is Not Included Yet:**
    - On-foot navigation and suit HUD support are still in development separately.
-   - **What to do:** If your account owns Odyssey, play in **Live `Elite Dangerous: Horizons`** (the accessibility launcher switches Frontier Launcher to Live Horizons automatically when running). If you ever launch into Odyssey on foot by mistake, the mod warns you immediately—exit to desktop and select **Elite Dangerous: Horizons** under **VERSIONS**.
+   - **What to do:** If your account owns Odyssey, open the **Elite Launcher** tab inside the accessibility launcher, choose **Live `Elite Dangerous: Horizons`** (not `Legacy Horizons`) from the **Game Version** list, and press Play. If you ever launch into Odyssey on foot by mistake, the mod warns you immediately—exit to desktop and select **Elite Dangerous: Horizons** in the **Elite Launcher** tab (or under **VERSIONS** in Frontier Launcher).
 2. **In-Game Training / Pilot Assessment Limitations:**
    - Elite Dangerous's built-in tutorial does not emit normal live flight and mission events, and its scripted rings and practice canisters do not appear as normal Contacts.
    - **What to do:** Skip Pilot Assessment / Training Simulations and start directly in **Solo Play** inside the starter systems (`Matet`, `Sharur`, `Dromi`), following the [Player Tutorial](../tutorial.md).

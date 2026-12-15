@@ -10,6 +10,7 @@ Notable player-facing updates and milestones for **EliteDangerousAccess**.
 
 ### Highlights
 
+- **Integrated Accessible Elite Launcher Tabs:** Manage Frontier Launcher directly inside the accessibility launcher window—open via Steam, choose your game version directly (such as Live `Elite Dangerous: Horizons` or `Odyssey`), check updates, validate game files, adjust launcher settings, and read launcher GalNet news with NVDA.
 - **Optional Community Data Sharing (EDDN — Off by Default):** Added an accessible checkbox in the launcher (`Share anonymized market and system data with EDDN`, shortcut `Alt + E`) so players who opt in can share anonymized Live system, station, market, outfitting, and shipyard updates with community tools like **Inara**, **Spansh**, and **EDSM** while flying—never sending Commander names or personal logs.
 - **Full Live Ship Gameplay Milestone:** Validated end-to-end across starter-district graduation, multi-hop trading, ship buying and outfitting, data/commodity/salvage missions, planetary surface-port landings, and manual space combat.
 - **Latest Live Patch Support (`Odyssey 4.5 / Law & Disorder`):** Updated full menu reading, HUD alerts, and 3D spatial audio support for the latest Elite Dangerous Live update.
