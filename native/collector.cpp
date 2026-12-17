@@ -642,10 +642,11 @@ class ServerInput {
             }
             if (packet) packet->checkTime();
             const HANDLE signals[] = {state->ready, process};
-            const auto result = WaitForMultipleObjects(packet ? 2 : 1, signals, FALSE, packet ? packet->waitMilliseconds() : INFINITE);
+            const DWORD waitMs = !packet ? INFINITE : (packet->fastMode ? 200u : packet->waitMilliseconds());
+            const auto result = WaitForMultipleObjects(packet ? 2 : 1, signals, FALSE, waitMs);
             if (result == WAIT_OBJECT_0) continue;
             if (packet && result == WAIT_OBJECT_0 + 1) { check(); throw Error("process_exited_or_identity_changed"); }
-            if (packet && result == WAIT_TIMEOUT) { packet->checkTime(); check(); continue; }
+            if (packet && result == WAIT_TIMEOUT) { if (!packet->fastMode) packet->checkTime(); check(); continue; }
             throw Error("server_input_wait_failed", GetLastError());
         }
     }
@@ -700,7 +701,7 @@ public:
         output.clear(); bool oversized = false;
         for (;;) {
             const auto newline = buffered.find('\n');
-            if (packet && newline == std::string::npos && (!output.empty() || !buffered.empty() || oversized)) packet->checkTime();
+            if (packet && !packet->fastMode && newline == std::string::npos && (!output.empty() || !buffered.empty() || oversized)) packet->checkTime();
             const auto count = newline == std::string::npos ? buffered.size() : newline;
             if (!oversized) {
                 if (output.size() + count > 4096) { oversized = true; output.clear(); }
@@ -1092,6 +1093,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
     };
     for (;;) {
         const uint64_t nextCommand = commandId + 1;
+        bool commandReceived = false;
         try {
             const auto received = input.next(line, packet.active ? &packet : nullptr, process, checkedIdentity);
             if (received == ServerInput::Result::eof) {
@@ -1104,6 +1106,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 break;
             }
             commandId = nextCommand;
+            commandReceived = true;
             if (!packet.active) {
                 checkedIdentity();
             } else {
@@ -1592,7 +1595,8 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     || reason == "object_vtable_mismatch"
                     || reason == "unstable_double_read"
                     || reason == "packet_anchor_changed"
-                    || reason == "read_failed_or_partial");
+                    || reason == "read_failed_or_partial"
+                    || (commandReceived && reason == "packet_time_limit_exceeded"));
             if (fastRecoverable) {
                 try {
                     checkedIdentity();

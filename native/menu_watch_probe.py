@@ -137,7 +137,7 @@ class BatchWatchSession(NativeReadSession):
                         and payload.get('reason') in (
                             'owner_anchor_mismatch', 'object_vtable_mismatch',
                             'unstable_double_read', 'packet_anchor_changed',
-                            'read_failed_or_partial',
+                            'read_failed_or_partial', 'packet_time_limit_exceeded',
                         )):
                     false_fields = ('pending', 'validated', 'product_eligible', 'atomic_snapshot', 'aba_excluded')
                     if (not self._identity_matches(payload) or type(payload.get('packet_id')) is not int
