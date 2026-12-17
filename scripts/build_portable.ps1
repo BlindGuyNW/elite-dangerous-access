@@ -195,6 +195,16 @@ try {
         Copy-CleanTree -Source (Join-Path $repoRoot 'config') -Destination (Join-Path $stageRoot 'config')
     }
 
+    if (Test-Path (Join-Path $repoRoot 'docs')) {
+        Copy-CleanTree -Source (Join-Path $repoRoot 'docs') -Destination (Join-Path $stageRoot 'docs') `
+            -ExcludeDirs @('__pycache__', '.pytest_cache', '_local')
+    }
+
+    $vendorNvda = Join-Path $repoRoot 'vendor\nvda-controller'
+    if (Test-Path $vendorNvda) {
+        Copy-CleanTree -Source $vendorNvda -Destination (Join-Path $stageRoot 'vendor\nvda-controller')
+    }
+
     $stageCollectorDir = Join-Path $stageRoot 'native\build'
     New-Item -ItemType Directory -Force -Path $stageCollectorDir | Out-Null
     Copy-Item -Path (Join-Path $nativeBuildDir 'elite-native-collector.exe') -Destination (Join-Path $stageCollectorDir 'elite-native-collector.exe') -Force

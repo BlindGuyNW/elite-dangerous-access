@@ -107,6 +107,7 @@ class HotkeysMixin:
         if getattr(self, 'combat_audio', None) is not None:
             self.combat_audio.set_enabled(enabled)
         interdicted_active = self._read_valid_state('warning.interdicted') is True
+        sca_active = self._read_valid_state('flight.supercruise_assist') is True
         if not enabled:
             self._seamless_beacon_auto_active = False
             self._last_beacon_mode_decision = None
@@ -125,6 +126,8 @@ class HotkeysMixin:
             if interdicted_active:
                 self._interdiction_auto_suppressed = True
         self.compass_align.set_enabled((enabled or self._escape_align_active) and not interdicted_active)
+        if hasattr(self.compass_align, 'update_context'):
+            self.compass_align.update_context(suspended=(interdicted_active or sca_active))
         if isinstance(self.provider, UIProvider):
             want_stream = (
                 enabled
@@ -244,6 +247,9 @@ class HotkeysMixin:
             fsd_charging=(_val('flight.fsd_charging') is True),
             nav_route=self.engine.companion_snapshot('NavRoute'),
             scoopable_classes=SCOOPABLE_STAR_CLASSES,
+            landing_gear=(_val('controls.landing_gear') is True),
+            cargo_scoop=(_val('controls.cargo_scoop') is True),
+            hardpoints=(_val('controls.hardpoints') is True),
         )
         fuel_burn = getattr(self, '_fuel_burn', None)
         if fuel_burn is not None and _val('vehicle.docked') is not True:

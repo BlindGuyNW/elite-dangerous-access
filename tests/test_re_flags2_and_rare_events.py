@@ -240,7 +240,7 @@ class TestFlags2ProvenIntegration(unittest.TestCase):
             self.assertTrue(any('Submitted to interdiction' in m.text for m in fb_sub))
             self._emit_status(flags=FLAG_IN_MAIN_SHIP | FLAG_FSD_COOLDOWN)
             _, fb_ready = self._emit_status(flags=FLAG_IN_MAIN_SHIP)
-            self.assertEqual([m.text for m in fb_ready], ['FSD cooldown complete, press J now to escape'])
+            self.assertEqual([m.text for m in fb_ready], ['FSD cooldown complete, press Ctrl+J now to escape'])
 
             _, fb_hull = self._emit_journal('HullDamage', {'Health': 0.39})
             self.assertEqual([m.text for m in fb_hull], ['Hull damage, 39% remaining'])

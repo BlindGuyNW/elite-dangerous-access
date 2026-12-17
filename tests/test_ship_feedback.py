@@ -635,7 +635,7 @@ class ShipFeedbackTests(unittest.TestCase):
             'event': 'Status', 'timestamp': self.now.isoformat(),
             'Flags': (1 << 24), 'Pips': [4, 4, 4], 'FireGroup': 0,
         })
-        self.assertEqual([m.text for m in ready], ['FSD 냉각 완료, 지금 J 키로 도주할 수 있습니다'])
+        self.assertEqual([m.text for m in ready], ['FSD 냉각 완료, 지금 Ctrl+J 키로 도주할 수 있습니다'])
 
         self.now += timedelta(seconds=2)
         self._emit('journal', 'Interdicted', {

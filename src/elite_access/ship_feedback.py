@@ -420,8 +420,8 @@ class ShipOperationFeedback:
                 self._post_interdiction_escape_armed = False
                 messages.append(self.engine.make_message(
                     pick(
-                        'FSD 냉각 완료, 지금 J 키로 도주할 수 있습니다',
-                        'FSD cooldown complete, press J now to escape',
+                        'FSD 냉각 완료, 지금 Ctrl+J 키로 도주할 수 있습니다',
+                        'FSD cooldown complete, press Ctrl+J now to escape',
                     ),
                     WARNING, 'ship:interdiction_fsd_ready', scope='status',
                 ))
