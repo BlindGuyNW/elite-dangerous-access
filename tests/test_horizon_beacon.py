@@ -91,6 +91,9 @@ class HorizonBeaconTests(unittest.TestCase):
             return b
 
         beacon = HorizonAudioBeacon(backend_factory=_factory, lazy_init=False)
+        # Drive deterministic synthetic now_ns via step_once() without the background
+        # thread calling step_once(now_ns=time.monotonic_ns()) and clearing pending chimes as stale.
+        beacon._ensure_thread_locked = lambda: None
         try:
             self.assertTrue(beacon.set_enabled(True))
             self.assertEqual(len(created), 1)
@@ -219,6 +222,9 @@ class HorizonBeaconTests(unittest.TestCase):
 
         # Even with continuous horizon tone disabled, flat-terrain chime fires when cockpit context allows.
         beacon = HorizonAudioBeacon(backend_factory=_factory, lazy_init=False)
+        # Drive deterministic synthetic now_ns via step_once() without the background
+        # thread calling step_once(now_ns=time.monotonic_ns()) and clearing pending chimes as stale.
+        beacon._ensure_thread_locked = lambda: None
         try:
             t_ns = 1_000_000_000
             beacon.notify_terrain_ready()
