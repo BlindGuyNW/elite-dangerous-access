@@ -13,6 +13,7 @@ import time
 import uuid
 
 from .environment import sha256
+from .i18n import pick
 from .process_control import process_ancestry, same_identity
 from .windows import same_process
 
@@ -67,11 +68,17 @@ def verify_executable(path: Path, build_id: str, expected: dict | None = None, *
                       digest_fn=None) -> dict:
     before = executable_signature(path)
     if expected is not None and before != expected:
-        raise RuntimeError('시험 전후 게임 파일이 변경되었습니다.')
+        raise RuntimeError(pick(
+            '시험 전후 게임 파일이 변경되었습니다.',
+            'The game executable changed during verification.',
+        ))
     digest = (sha256 if digest_fn is None else digest_fn)(path)
     after = executable_signature(path)
     if before != after or digest != build_id:
-        raise RuntimeError('게임 실행파일 해시가 현재 시험 빌드와 다릅니다.')
+        raise RuntimeError(pick(
+            '게임 실행파일 해시가 현재 시험 빌드와 다릅니다.',
+            'The game executable hash does not match the current build.',
+        ))
     return after
 
 

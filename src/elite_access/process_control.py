@@ -17,6 +17,7 @@ import subprocess
 import threading
 
 from . import windows as win
+from .i18n import pick
 
 
 def same_identity(left: dict | None, right: dict | None) -> bool:
@@ -358,7 +359,10 @@ class OwnedProcessHandle:
         """
         expected = _owned_identity(target)
         if not isinstance(expected_executable, str) or not expected_executable.strip() or '\0' in expected_executable:
-            raise ValueError('연결 대상 실행파일 경로가 유효하지 않습니다.')
+            raise ValueError(pick(
+                '연결 대상 실행파일 경로가 유효하지 않습니다.',
+                'The target executable path is invalid.',
+            ))
         norm_target = os.path.normcase(os.path.normpath(expected['path']))
         norm_expected = os.path.normcase(os.path.normpath(expected_executable))
         if norm_target != norm_expected:
@@ -367,9 +371,15 @@ class OwnedProcessHandle:
             except OSError:
                 same_real = False
             if not same_real:
-                raise ValueError('실행 중인 게임 경로가 검증된 설치 경로와 일치하지 않습니다.')
+                raise ValueError(pick(
+                    '실행 중인 게임 경로가 검증된 설치 경로와 일치하지 않습니다.',
+                    'The running game path does not match the verified install path.',
+                ))
         if expected['pid'] == os.getpid():
-            raise ValueError('현재 프로세스는 게임 연결 대상으로 사용할 수 없습니다.')
+            raise ValueError(pick(
+                '현재 프로세스는 게임 연결 대상으로 사용할 수 없습니다.',
+                'The current process cannot be used as the game attach target.',
+            ))
         api, access = _owned_process_api(), _owned_rights(False, True)
         handle = api.OpenProcess(access, False, expected['pid'])
         if not handle:
