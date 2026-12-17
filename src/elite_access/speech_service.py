@@ -150,6 +150,7 @@ class SpeechService:
         max_pending: int = 32,
         on_message_started: Callable[[SpeechMessage], None] | None = None,
         on_message_finished: Callable[[SpeechMessage, dict, bool], None] | None = None,
+        on_focus_interrupted: Callable[[SpeechMessage], None] | None = None,
     ) -> None:
         if not callable(is_current) or type(max_pending) is not int or not 1 <= max_pending <= 128:
             raise ValueError('Invalid speech service configuration')
@@ -158,6 +159,7 @@ class SpeechService:
         self.max_pending = max_pending
         self.on_message_started = on_message_started
         self.on_message_finished = on_message_finished
+        self.on_focus_interrupted = on_focus_interrupted
         self._cond = threading.Condition()
         # Lock order invariant: acquire _backend_lock BEFORE _cond, never _cond -> _backend_lock.
         self._backend_lock = threading.Lock()
@@ -172,6 +174,7 @@ class SpeechService:
         self._active_seq: int | None = None
         self._active_cancelled_seq: int | None = None
         self._last_spoken_was_focus = False
+        self._last_spoken_focus_msg: SpeechMessage | None = None
         self._last_spoken_scope: str | None = None
         self._last_spoken_priority: int = 0
         self._last_spoken_mono: float = -1e9
@@ -270,6 +273,7 @@ class SpeechService:
         semantics for periodic polling.
         """
         stopped = False
+        interrupted_msg: SpeechMessage | None = None
         with self._backend_lock:
             should_stop = False
             cancelled_key: str | None = None
@@ -286,13 +290,17 @@ class SpeechService:
                             and self._active_cancelled_seq != self._active_seq):
                         should_stop = True
                         cancelled_key = self._active_msg.key
+                        interrupted_msg = self._active_msg
                         self._active_cancelled_seq = self._active_seq
                         self._last_spoken_was_focus = False
+                        self._last_spoken_focus_msg = None
                         self._last_spoken_scope = None
                         self._last_spoken_priority = 0
                 elif self._last_spoken_was_focus and not has_non_focus_pending:
                     should_stop = True
+                    interrupted_msg = self._last_spoken_focus_msg
                     self._last_spoken_was_focus = False
+                    self._last_spoken_focus_msg = None
                     self._last_spoken_scope = None
                     self._last_spoken_priority = 0
             if should_stop:
@@ -303,11 +311,17 @@ class SpeechService:
                     pass
                 with self._cond:
                     self._record('speech_cancelled', key=cancelled_key, reason=reason)
+        if stopped and interrupted_msg is not None and self.on_focus_interrupted is not None:
+            try:
+                self.on_focus_interrupted(interrupted_msg)
+            except Exception:
+                pass
         return stopped
 
     def refresh(self) -> dict:
         target_seq: int | None = None
         target_key: str | None = None
+        target_msg: SpeechMessage | None = None
         with self._cond:
             self._prune_locked()
             # Only cancel an in-flight focus utterance before on_message_finished()
@@ -323,9 +337,11 @@ class SpeechService:
                         and not self._valid(self._active_msg)):
                     target_seq = self._active_seq
                     target_key = self._active_msg.key
+                    target_msg = self._active_msg
             status = self._status_locked()
         if target_seq is not None:
             should_stop = False
+            stopped = False
             with self._backend_lock:
                 with self._cond:
                     if (not self._closing
@@ -338,11 +354,17 @@ class SpeechService:
                 if should_stop:
                     try:
                         self.backend.stop()
+                        stopped = True
                     except Exception:
                         pass
                     with self._cond:
                         self._record('speech_cancelled', key=target_key, reason='focus_expired')
                         status = self._status_locked()
+            if stopped and target_msg is not None and self.on_focus_interrupted is not None:
+                try:
+                    self.on_focus_interrupted(target_msg)
+                except Exception:
+                    pass
         return status
 
     def _run(self) -> None:
@@ -396,18 +418,8 @@ class SpeechService:
                         interrupt = False
                     self._record('speech_submitting', key=msg.key, token=token,
                                  priority=msg.priority, interrupt=interrupt, user_heard=None)
-                if self.on_message_started is not None:
-                    try:
-                        self.on_message_started(msg)
-                    except Exception:
-                        pass
                 started_perf_ns = time.perf_counter_ns()
                 started_at, started_ns = _event_time()
-                with self._cond:
-                    self._record('speech_started', key=msg.key, token=token, user_heard=None,
-                                 start_callback_entered_at=started_at,
-                                 start_callback_entered_monotonic_ns=started_ns,
-                                 start_callback_entered_perf_counter_ns=started_perf_ns)
                 cancelled_before_send = False
                 with self._backend_lock:
                     with self._cond:
@@ -427,6 +439,16 @@ class SpeechService:
                         ok = False
                         cleanup_verified = True
                     else:
+                        if self.on_message_started is not None:
+                            try:
+                                self.on_message_started(msg)
+                            except Exception:
+                                pass
+                        with self._cond:
+                            self._record('speech_started', key=msg.key, token=token, user_heard=None,
+                                         start_callback_entered_at=started_at,
+                                         start_callback_entered_monotonic_ns=started_ns,
+                                         start_callback_entered_perf_counter_ns=started_perf_ns)
                         try:
                             status_code = self.backend.speak(msg.text, interrupt=interrupt)
                             if status_code == 0:
@@ -452,7 +474,9 @@ class SpeechService:
                             cleanup_verified = False
                 with self._cond:
                     if not cancelled_before_send and ok:
-                        self._last_spoken_was_focus = self._is_focus(msg)
+                        is_focus_msg = self._is_focus(msg)
+                        self._last_spoken_was_focus = is_focus_msg
+                        self._last_spoken_focus_msg = msg if is_focus_msg else None
                         self._last_spoken_scope = msg.lease.scope if msg.lease is not None else None
                         self._last_spoken_priority = int(msg.priority)
                         self._last_spoken_mono = time.monotonic()

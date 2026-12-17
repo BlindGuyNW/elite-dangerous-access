@@ -90,6 +90,10 @@ class UIProvider(
         self._prev_announced = None
         self._prev_announced_ui_root = None
         self._pre_start_announced = None
+        self._last_started_message = None
+        self._last_started_sig = None
+        self._last_started_rollback = None
+        self._last_started_mono = 0.0
         self._absent_streak = 0
         self._cockpit_ui_absent_confirmed = False
         self._settle_retries = 0
@@ -340,6 +344,10 @@ class UIProvider(
             self._announced_sig = None
             self._prev_announced = None
             self._prev_announced_ui_root = None
+            self._last_started_message = None
+            self._last_started_sig = None
+            self._last_started_rollback = None
+            self._last_started_mono = 0.0
             if self._in_text_input:
                 self._in_text_input = False
                 self.publication_ready.set()

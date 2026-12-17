@@ -54,6 +54,7 @@ class InputEpochGate:
         self._foreground_epoch = 0
         self._keyboard_epoch = 0
         self._press_seq = 0
+        self._keydown_press_seq = 0
         self._cutoff = self._last_time = -1
         self._cutoff_perf_counter_ns = None
         self._bound = self._foreground = self._neutral = False
@@ -140,6 +141,7 @@ class InputEpochGate:
             if down:
                 self._held.add(vk)
                 if not already_held and vk not in _NON_FLIGHT_MODIFIER_VKS:
+                    self._keydown_press_seq = self._press_seq
                     self.keydown_changed.set()
                     if self._keydown_wake is not None:
                         self._keydown_wake.set()
@@ -251,6 +253,11 @@ class InputEpochGate:
         """Return (foreground_epoch, press_seq) that advances on fresh keydowns and foreground changes."""
         with self._lock:
             return self._foreground_epoch, self._press_seq
+
+    def keydown_press_seq(self) -> int:
+        """Return the ``press_seq`` of the most recent fresh non-modifier keydown."""
+        with self._lock:
+            return self._keydown_press_seq
 
     def ui_stamp(self, context, owned_handle, started_ns):
         """Stamp an active-UI read against fresh keydown/foreground state (never aborted by keyup)."""

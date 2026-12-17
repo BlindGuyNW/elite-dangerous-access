@@ -70,20 +70,62 @@ class MessagesMixin:
             age_ns = time.monotonic_ns() - self._current_completed_ns
             return 0 <= age_ns <= self.MAX_CURRENT_AGE_NS
 
+    def message_press_seq(self, message: SpeechMessage) -> int | None:
+        """Return the ``_UIInputStamp.press_seq`` for ``message`` when it is still current."""
+        with self._lock:
+            if message is None or message is not self._current_message:
+                return None
+            stamp = self._current_stamp
+            seq = getattr(stamp, 'press_seq', None)
+            return seq if type(seq) is int else None
+
+    def _rollback_started_locked(self, message: SpeechMessage) -> None:
+        if message is None or message is not self._last_started_message:
+            return
+        if self._announced_sig == self._last_started_sig:
+            if self._last_started_rollback is not None:
+                (
+                    self._announced_sig,
+                    self._prev_announced,
+                    self._prev_announced_ui_root,
+                ) = self._last_started_rollback
+            else:
+                self._announced_sig = None
+        self._pre_start_announced = None
+        self._last_started_message = None
+        self._last_started_sig = None
+        self._last_started_rollback = None
+        self._last_started_mono = 0.0
+
     def message_started(self, message: SpeechMessage) -> None:
         with self._lock:
             if message is self._current_message and self._current_snapshot is not None:
                 if not message.key.startswith('ui_root_header:'):
-                    self._pre_start_announced = (
+                    rollback = (
                         self._announced_sig,
                         self._prev_announced,
                         self._prev_announced_ui_root,
                     )
+                    self._pre_start_announced = rollback
+                    self._last_started_message = message
+                    self._last_started_sig = self._current_snapshot.signature
+                    self._last_started_rollback = rollback
+                    self._last_started_mono = time.monotonic()
                     self._announced_sig = self._current_snapshot.signature
                     self._prev_announced = self._current_snapshot
                     self._prev_announced_ui_root = self._current_ui_root
                 if self._pending is message:
                     self._pending = None
+
+    def message_interrupted(self, message: SpeechMessage) -> None:
+        """Roll back ``_announced_sig`` if an async focus utterance was stopped before being heard."""
+        with self._lock:
+            if (message is None
+                    or message is not self._last_started_message
+                    or message.key.startswith('ui_root_header:')):
+                return
+            if (time.monotonic() - self._last_started_mono) <= 0.18:
+                self._rollback_started_locked(message)
 
     def message_finished(self, message: SpeechMessage, result: dict, cleanup_verified: bool) -> None:
         with self._lock:
@@ -98,7 +140,9 @@ class MessagesMixin:
                     self._prev_announced_ui_root = self._current_ui_root
                     self._pre_start_announced = None
                 elif not cleanup_verified or result.get('outcome') != 'completed':
-                    if self._pre_start_announced is not None:
+                    if message is self._last_started_message:
+                        self._rollback_started_locked(message)
+                    elif self._pre_start_announced is not None:
                         (
                             self._announced_sig,
                             self._prev_announced,
@@ -111,6 +155,10 @@ class MessagesMixin:
                 if self._pending is message:
                     self._pending = None
                 self._current_message = None
+            elif (not cleanup_verified or result.get('outcome') != 'completed') and not message.key.startswith('ui_root_header:'):
+                # Input arrival may have cleared _current_message while keeping history before
+                # the worker reported cancellation/failure; avoid poisoning _announced_sig.
+                self._rollback_started_locked(message)
 
     def drain_records(self) -> list[dict]:
         with self._lock:

@@ -473,9 +473,15 @@ class SessionBootstrapMixin:
             return False
         self.state.update(product_running=True, last_error=None, instrumentation_restored=None,
                           output_requests_stopped=False)
+        self._last_interrupted_keydown_seq = 0
         if self.transport is not None:
-            self.speech = SpeechService(self.transport, is_current=self.message_is_current,
-                on_message_started=self.message_started, on_message_finished=self.message_finished)
+            self.speech = SpeechService(
+                self.transport,
+                is_current=self.message_is_current,
+                on_message_started=self.message_started,
+                on_message_finished=self.message_finished,
+                on_focus_interrupted=self.message_interrupted,
+            )
         self.publish(PRODUCT_ACTIVE)
         self.record('system', 'product_cycle_started', {'context': asdict(self.context), 'menus': self.state['menus'],
                     'official_receipt_contract': OFFICIAL_RECEIPT_CONTRACT})
