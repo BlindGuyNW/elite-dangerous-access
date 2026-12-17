@@ -472,6 +472,8 @@ class _DefaultScaleformReader:
         include_powerplay: bool = False,
         include_extra_contexts: bool = True,
         include_components: bool = False,
+        max_attempts: int = 2,
+        timeout_ms: int = 3000,
     ):
         """Read unified direct-memory UIRootSnapshot inside one bounded collector packet."""
         from native.menu_watch_probe import PacketAnchorChanged
@@ -483,12 +485,14 @@ class _DefaultScaleformReader:
             'path': context.executable,
             'build_id': context.build_id,
         }
+        attempts = max(1, int(max_attempts))
+        budget_ms = max(100, int(timeout_ms))
         last_err: Exception | None = None
-        for _attempt in range(2):
+        for _attempt in range(attempts):
             session, _cache = self._ensure_session(context)
             hub = self._ensure_root_hub()
             fast = bool(getattr(session, 'supports_fast_packet', False))
-            session.begin(6000, 3000, fast=fast)
+            session.begin(6000, budget_ms, fast=fast)
             try:
                 snap = hub.read_snapshot(
                     session,

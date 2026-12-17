@@ -469,19 +469,38 @@ class DataFlowHub:
                 if subs:
                     self._etds_subsystems = subs
 
-            avail_roots = self.datastore.list_root_contexts(session, game)
-            if avail_roots is not None:
-                avail_set = set(avail_roots)
-                for ctx_name in _DATA_FLOW_ROOT_CONTEXTS:
-                    if ctx_name not in avail_set:
-                        # Stage eviction so unvalidated packets never mutate _cached_subtrees.
-                        evicted_roots.append(ctx_name)
-                        continue
-                    depth = _ROOT_SUBTREE_DEPTH.get(ctx_name, 2)
-                    sub = self.datastore.read_subtree(session, game, ctx_name, max_depth=depth)
-                    if sub is not None:
-                        staged_subtrees[ctx_name] = (sub, now)
-                        live_roots.append(ctx_name)
+            specs = tuple(
+                (ctx_name, _ROOT_SUBTREE_DEPTH.get(ctx_name, 2), 4096)
+                for ctx_name in _DATA_FLOW_ROOT_CONTEXTS
+            )
+            batch_fn = getattr(self.datastore, 'read_subtrees', None)
+            if callable(batch_fn):
+                batch_res = batch_fn(session, game, specs)
+                if batch_res is not None:
+                    avail_roots, trees = batch_res
+                    avail_set = set(avail_roots)
+                    for ctx_name in _DATA_FLOW_ROOT_CONTEXTS:
+                        if ctx_name not in avail_set:
+                            # Stage eviction so unvalidated packets never mutate _cached_subtrees.
+                            evicted_roots.append(ctx_name)
+                            continue
+                        sub = trees.get(ctx_name)
+                        if sub is not None:
+                            staged_subtrees[ctx_name] = (sub, now)
+                            live_roots.append(ctx_name)
+            else:
+                avail_roots = self.datastore.list_root_contexts(session, game)
+                if avail_roots is not None:
+                    avail_set = set(avail_roots)
+                    for ctx_name in _DATA_FLOW_ROOT_CONTEXTS:
+                        if ctx_name not in avail_set:
+                            evicted_roots.append(ctx_name)
+                            continue
+                        depth = _ROOT_SUBTREE_DEPTH.get(ctx_name, 2)
+                        sub = self.datastore.read_subtree(session, game, ctx_name, max_depth=depth)
+                        if sub is not None:
+                            staged_subtrees[ctx_name] = (sub, now)
+                            live_roots.append(ctx_name)
 
             entity_ctx = self.entity_reader.read_in_packet(session, game, build_id=build_id)
             native_modules = self.loadout_reader.read_fitted_modules_in_packet(
