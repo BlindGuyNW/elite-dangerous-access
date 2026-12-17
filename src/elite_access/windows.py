@@ -7,6 +7,8 @@ from pathlib import Path
 import threading
 import time
 
+from .i18n import t
+
 if os.name == 'nt':
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     user = ctypes.WinDLL('user32', use_last_error=True)
@@ -166,6 +168,21 @@ class InputGuard:
             raise OSError('; '.join(errors))
 
 
+class HotkeyConflictError(RuntimeError):
+    """Startup hotkeys are held by another program; the message is player-facing."""
+
+
+def hotkey_conflict_message(keys: list[str]) -> str:
+    combos = ', '.join(f'Ctrl+Alt+{key}' for key in keys)
+    return t(
+        '다른 프로그램이 접근성 단축키 {keys}를 사용 중이라 접근성 안내를 시작할 수 없습니다. '
+        '그래픽 드라이버 단축키(예: 인텔 그래픽 단축키) 같은 프로그램을 끄거나 단축키를 해제한 뒤 다시 시작하세요.',
+        'Another program is using the accessibility hotkeys {keys}, so announcements could not start. '
+        'Turn off that program or its hotkeys, for example Intel graphics hotkeys, then start again.',
+        keys=combos,
+    )
+
+
 class StopHotkey:
     def __init__(self, stop: threading.Event, command_queue=None):
         self.stop, self.ready, self.shutdown = stop, threading.Event(), threading.Event()
@@ -178,19 +195,24 @@ class StopHotkey:
             self.ready.set()
             return
         if not user.RegisterHotKey(None, 1, 0x0002 | 0x0001 | 0x4000, 0x7B):
-            self.error = 'Ctrl+Alt+F12 등록 실패 또는 다른 프로그램과 충돌'
+            self.error = hotkey_conflict_message(['F12'])
             self.ready.set()
             return
         registered = [1]
         if self.command_queue is not None:
-            for ident, key in [(2, 0x78), (3, 0x79), (4, 0x7A)]:
-                if not user.RegisterHotKey(None, ident, 0x0002 | 0x0001 | 0x4000, key):
-                    self.error = '접근성 단축키 Ctrl+Alt+F9/F10/F11 충돌'
-                    for prior in registered:
-                        user.UnregisterHotKey(None, prior)
-                    self.ready.set()
-                    return
-                registered.append(ident)
+            # Try every assistive key so the player hears all conflicts at once.
+            taken = []
+            for ident, key, name in [(2, 0x78, 'F9'), (3, 0x79, 'F10'), (4, 0x7A, 'F11')]:
+                if user.RegisterHotKey(None, ident, 0x0002 | 0x0001 | 0x4000, key):
+                    registered.append(ident)
+                else:
+                    taken.append(name)
+            if taken:
+                self.error = hotkey_conflict_message(taken)
+                for prior in registered:
+                    user.UnregisterHotKey(None, prior)
+                self.ready.set()
+                return
         self.ready.set()
         try:
             msg = W.MSG()
@@ -211,7 +233,9 @@ class StopHotkey:
         self.thread.start()
         if not self.ready.wait(3) or self.error:
             self.shutdown.set()
-            raise RuntimeError(self.error or '중지 단축키 초기화 시간 초과')
+            if self.error:
+                raise HotkeyConflictError(self.error)
+            raise RuntimeError('중지 단축키 초기화 시간 초과')
         return self
 
     def __exit__(self, *_):

@@ -1,7 +1,7 @@
 """Whole-worker launcher lifecycle regressions; no real process, input or NVDA.
 
 Import the shared fixture module rather than its TestCase class so unittest
-discovery collects only this module's four lifecycle tests.
+discovery collects only this module's lifecycle tests.
 """
 from pathlib import Path
 import sys
@@ -14,6 +14,8 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests'), str(ROOT)]
 import test_product_runtime as fixtures
 from elite_access.runtime import session_bootstrap
 from elite_access.desktop import _check_stop
+from elite_access.i18n import use_language
+from elite_access.windows import HotkeyConflictError, hotkey_conflict_message
 
 
 class ProductLauncherLifecycleTests(unittest.TestCase):
@@ -97,6 +99,25 @@ class ProductLauncherLifecycleTests(unittest.TestCase):
         self.assertEqual(worker.state.get('last_error'), 'UIA control is not unique')
         case.desktop.return_value.call.assert_not_called()
         case.acquire.assert_not_called()
+
+    def test_hotkey_conflict_speaks_reason_and_fix_in_both_languages(self):
+        for lang, expected in (('en', 'Another program is using'), ('ko', '다른 프로그램이')):
+            with self.subTest(lang=lang):
+                case, worker = self.make_worker()
+                # The shared fixture pins Korean; switch after it is built.
+                self.enterContext(use_language(lang))
+                self.bootstrap_patches(case)
+                case.transport_class.return_value.available.return_value = True
+                message = hotkey_conflict_message(['F12'])
+                case.hotkeys_class.return_value.__enter__.side_effect = HotkeyConflictError(message)
+                notices = []
+                with patch.object(worker, 'notice', side_effect=lambda text, **_kw: notices.append(text)):
+                    worker.run()
+                self.assertEqual(worker.state['phase'], 'failed')
+                self.assertEqual(notices, [message])
+                self.assertIn(expected, message)
+                self.assertIn('Ctrl+Alt+F12', message)
+                case.acquire.assert_not_called()
 
 
 if __name__ == '__main__':

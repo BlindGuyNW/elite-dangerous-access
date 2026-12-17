@@ -17,6 +17,7 @@ from elite_access import windows
 from elite_access import runtime_manager
 from elite_access.desktop import DesktopCancelled
 from elite_access.trace import replay
+from elite_access.i18n import use_language
 
 
 class ResearchStopAcknowledgementTests(unittest.TestCase):
@@ -642,14 +643,22 @@ class InputGuardTests(unittest.TestCase):
         if windows.os.name != "nt":
             self.skipTest("Windows hotkey registration")
         fake_user = SimpleNamespace(
-            RegisterHotKey=Mock(side_effect=[1, 1, 0]),
+            RegisterHotKey=Mock(side_effect=[1, 1, 0, 1]),
             UnregisterHotKey=Mock(return_value=1),
         )
         with patch.object(windows, "user", fake_user):
-            with self.assertRaisesRegex(RuntimeError, "F9/F10/F11"):
+            with self.assertRaisesRegex(windows.HotkeyConflictError, r"Ctrl\+Alt\+F10") as raised:
                 with windows.StopHotkey(self.stop, queue.SimpleQueue()):
                     self.fail("Conflicting assistive keys must not enter the live section")
-        self.assertEqual([call.args[1] for call in fake_user.UnregisterHotKey.call_args_list], [1, 2])
+        self.assertNotIn("F11", str(raised.exception))
+        self.assertEqual([call.args[1] for call in fake_user.UnregisterHotKey.call_args_list], [1, 2, 4])
+
+    def test_hotkey_conflict_message_names_every_taken_key_in_both_languages(self):
+        for lang, expected in (("en", "Intel graphics"), ("ko", "인텔 그래픽")):
+            with self.subTest(lang=lang), use_language(lang):
+                message = windows.hotkey_conflict_message(["F9", "F11"])
+                self.assertIn("Ctrl+Alt+F9, Ctrl+Alt+F11", message)
+                self.assertIn(expected, message)
 
     @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "x64 layout")
     def test_x64_input_layout_matches_windows_abi(self):
