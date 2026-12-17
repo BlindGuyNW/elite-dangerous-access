@@ -146,7 +146,7 @@ class DialogPacket(DiscoveryPacket):
         s = self.value(parent, field, 'reference_wrapper')
         slot = parent['as3'] + self.binding(parent['traits'], parent['as3'], field, 'reference_wrapper')
         vt = u64(self.io.read(s, 8, slot, s, 8)) - self.base
-        child = self.reference(parent, field, text=vt == 0x04eca5c0)
+        child = self.reference(parent, field, text=vt == 0x04eca5e0)
         self.ascend(child['display'], parent['display'])
         root = self.menu.node(child['display'], child['as3'] + 0x88,
                               self.nodes[child['display']]['parent'], [])

@@ -26,7 +26,7 @@ def _scaleform_hash24(data: bytes) -> int:
     return hval & 0xFFFFFF
 
 
-_STAGE_VTABLE_RVA = 0x04EA1938
+_STAGE_VTABLE_RVA = 0x04EA1958
 
 
 def _read_registered_resources_fast(io, module_base: int, component: dict) -> dict:

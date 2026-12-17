@@ -23,10 +23,10 @@ from native.current_menu_probe import number
 from native.focus_manager_domain import DomainReader, _ptr, read_focus_manager_domain
 
 
-VT_CLASS = 0x04eaa648
-VT_GLOBAL = 0x04eaa2f0
-VT_GLOBAL_TRAITS = 0x04eaa4f8
-VT_CLASS_TRAITS = 0x04eaa5e8
+VT_CLASS = 0x04eaa668
+VT_GLOBAL = 0x04eaa310
+VT_GLOBAL_TRAITS = 0x04eaa518
+VT_CLASS_TRAITS = 0x04eaa608
 
 
 def instance_qname(method):
@@ -282,7 +282,7 @@ def read_focus_manager_static(read, *, build_id, module_base, abc_file,
         if current_traits != traits:
             raise ValueError('focus_static_instance_type_or_traits_mismatch')
         parent = io.q(traits + 0xb0, descriptor + 0xd8, traits, 0xf0)
-        native_vptr, native_minimum = 0x04ea6dd0, 0x40
+        native_vptr, native_minimum = 0x04ea6df0, 0x40
         native_proof = {'kind': 'generic_instance_no_traits_parent', 'parent': None,
                         'factory_ctor_rva': '0x3e2780'}
         if parent:
@@ -290,15 +290,15 @@ def read_focus_manager_static(read, *, build_id, module_base, abc_file,
             # The observed FocusManager inherits native EventDispatcher. Its
             # exact typed parent chooses the native factory; do not simply
             # accept another object's vptr or guess from the class name.
-            if io.q(parent, traits + 0xb0, parent, 0x84) != module_base + 0x04eb8960:
+            if io.q(parent, traits + 0xb0, parent, 0x84) != module_base + 0x04eb8980:
                 raise ValueError('focus_static_instance_native_parent_unverified')
             native_minimum = struct.unpack('<I', io.read(parent + 0x80, 4,
                 traits + 0xb0, parent, 0x84))[0]
             if not 0x80 <= native_minimum <= 4096:
                 raise ValueError('focus_static_instance_native_size_invalid')
-            native_vptr = 0x04eb8890
+            native_vptr = 0x04eb88b0
             native_proof = {'kind': 'current_typed_native_parent', 'parent': hex(parent),
-                'parent_owner_slot': hex(traits + 0xb0), 'traits_vtable_rva': '0x4eb8960',
+                'parent_owner_slot': hex(traits + 0xb0), 'traits_vtable_rva': '0x4eb8980',
                 'native_base_class': 'flash.events::EventDispatcher', 'base_size': native_minimum,
                 'base_size_getter_rva': '0x377440', 'custom_factory_delegate_rva': '0x37beb0',
                 'factory_vtable_slot': '0x58', 'factory_rva': '0x458bf0',

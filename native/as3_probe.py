@@ -45,7 +45,7 @@ def probe_control(read, *, build_id, module_base, control, method_containers=Non
         interface = display + prefix[0x6d] * 4
         raw = exact(interface, 32, owner, display, 0x500)
         vtable, weak, strong, backlink = struct.unpack('<4Q', raw)
-        if vtable != module_base + 0x04ea15a0 or backlink != display:
+        if vtable != module_base + 0x04ea15c0 or backlink != display:
             raise ValueError('bridge_type_or_backlink_changed')
         tagged, slot = (strong, interface + 16) if strong else (weak, interface + 8)
         if (tagged & ~1) != instance or slot != instance_owner:

@@ -103,6 +103,20 @@ KNOWN_DATASTORE_PROFILES_BY_BUILD: dict[str, DataStoreBuildProfile] = {
         vt_reactive=0x51C3158,
         vt_list=0x51C3040,
     ),
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': DataStoreBuildProfile(
+        pool_slab_rva=0x603CB20,
+        slab_instance_offset=0xD8,
+        vtable_rva=0x5694B08,
+        vt_bool=0x51C2EB0,
+        vt_i32=0x51C2D90,
+        vt_u32=0x51C2E20,
+        vt_i64=0x51C3F78,
+        vt_u64=0x51C3EC0,
+        vt_f32=0x51C2C70,
+        vt_str=0x51C2B38,
+        vt_reactive=0x51C3178,
+        vt_list=0x51C3060,
+    ),
 }
 
 

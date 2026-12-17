@@ -72,6 +72,11 @@ KNOWN_STATUS_PROFILES_BY_BUILD: dict[str, StatusManagerBuildProfile] = {
         slab_instance_offset=0x80,
         vtable_rva=0x53EE0C0,
     ),
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': StatusManagerBuildProfile(
+        pool_slab_rva=0x6073110,
+        slab_instance_offset=0x80,
+        vtable_rva=0x53EE170,
+    ),
 }
 
 

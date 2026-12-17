@@ -32,7 +32,7 @@ class OptionsMemory(MemoryFixture):
         self.pack(self.activity, '<Q', self.module_base + OWNER_VTABLE)
         for offset, vt in SUBOBJECTS.items():
             self.pack(self.activity + offset, '<Q', self.module_base + vt)
-        self.pack(self.stage, '<Q', self.module_base + 0x04ea1938)
+        self.pack(self.stage, '<Q', self.module_base + 0x04ea1958)
         self.root_t = self.make_traits('OptionScreen2App', [('content', 3, 0x320),
             ('isOpen', 5, 0x315), ('isClosing', 5, 0x316)])
         self.scope_t = self.make_traits('fixture::SettingsScope', [('_isFocused', 5, 0x2a0),

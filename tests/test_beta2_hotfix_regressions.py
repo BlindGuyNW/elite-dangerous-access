@@ -25,6 +25,7 @@ from elite_access.runtime.speech_delivery import SpeechDeliveryMixin
 from elite_access.speech_service import SpeechService
 from elite_access.ui.provider import UIProvider
 from elite_access.windows_input_observer import _KEYBOARD_NEUTRAL_VKS
+from native.as3_catalog import BUILD_ID
 from native.data_flow.hub import DataFlowHub
 from native.scaleform.models import UIFocusSnapshot
 from native.scaleform.resources import _read_registered_resources_fast
@@ -38,7 +39,7 @@ CONTEXT = ProductContext(
     pid=4242,
     creation=123456789,
     executable='C:/Game/EliteDangerous64.exe',
-    build_id='ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e',
+    build_id=BUILD_ID,
     session_id='beta2-test-session',
     generation=1,
 )

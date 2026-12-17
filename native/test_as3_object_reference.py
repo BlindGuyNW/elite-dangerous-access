@@ -14,9 +14,9 @@ class Memory:
         self.slot, self.s, self.t = 0x1140, 0x4000, 0x6000
         self.pack(self.parent_slot, '<Q', self.parent)
         self.pack(self.slot, '<Q', self.s)
-        self.pack(self.s, '<Q', self.base + 0x04ea6dd0)
+        self.pack(self.s, '<Q', self.base + 0x04ea6df0)
         self.pack(self.s + 0x28, '<Q', self.t)
-        self.pack(self.t, '<Q', self.base + 0x04eaa570)
+        self.pack(self.t, '<Q', self.base + 0x04eaa590)
         self.pack(self.t + 0x28, '<4Q', 0, 0, 0xb000, 2)
         self.pack(self.t + 0xd8, '<2Q', 0x7000, 0x8000)
         self.pack(0x7038, '<Q', 0x8040)

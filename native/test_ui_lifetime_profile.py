@@ -18,10 +18,10 @@ from native.ui_scheduler_discovery import BUILD_ID
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {
-    'resource-movie-bound': (0x460107d, 0x4601056, 'e8e59616fc4c8bb424a80000004584ff4c8bbc24a00000004c8ba424e0000000488987a8030000744a'),
-    'resource-movie-release': (0x4584be1, 0x4584bc8, '48399fa8030000741ce8cab71efc488b97a8030000488b4870e8ba2a1ffc48899fa8030000'),
-    'button-targets': (0x45e85ab, 0x45e8591, '488b461848f7d0482187e0000000488b1b493bdf0f8538ffffff488b06488bceff5008'),
-    'resource-destructor': (0x4577790, 0x4577790, '48895c24185556574883ec20488d05b5d51101488bf9488901488d0508d81101488981e8000000'),
+    'resource-movie-bound': (0x460143d, 0x4601416, 'e8259316fc4c8bb424a80000004584ff4c8bbc24a00000004c8ba424e0000000488987a8030000744a'),
+    'resource-movie-release': (0x4584fa1, 0x4584f88, '48399fa8030000741ce80ab41efc488b97a8030000488b4870e8fa261ffc48899fa8030000'),
+    'button-targets': (0x45e896b, 0x45e8951, '488b461848f7d0482187e0000000488b1b493bdf0f8538ffffff488b06488bceff5008'),
+    'resource-destructor': (0x4577b10, 0x4577b10, '48895c24185556574883ec20488d0515d31101488bf9488901488d0568d51101488981e8000000'),
 }
 
 HARNESS = r'''
@@ -125,19 +125,19 @@ class LifetimeMemory(DiscoveryMemory):
 
     def add_resource(self, e, holder, movie, metadata, node, *, target=True, manager=None):
         manager = self.manager if manager is None else manager
-        self.write(e, bytes(0x818)); self.pack(e, '<Q', self.base + 0x5694d58)
+        self.write(e, bytes(0x818)); self.pack(e, '<Q', self.base + 0x5694e38)
         self.pack(e + 0x100, '<2Q', manager, metadata)
         self.pack(e + 0xe0, '<Q', 8 if target else 0)
         self.pack(e + 0x478, '<B', 1); self.pack(e + 0x3a8, '<Q', holder)
         self.write(metadata, bytes(0x1c)); self.pack(metadata + 0x14, '<h2xf', -15, 1.25)
         if holder:
-            self.write(holder, bytes(0x20)); self.pack(holder, '<Q', self.base + 0x51c30d0)
+            self.write(holder, bytes(0x20)); self.pack(holder, '<Q', self.base + 0x51c30f0)
             self.pack(holder + 0x18, '<Q', movie); self.pack(movie, '<Q', self.base + 0x4e9a810)
         self.write(node, bytes(24)); self.pack(node + 16, '<Q', e)
 
     def set_nodes(self, nodes):
         g = self.manager + 0x5b0; sentinel = g + 0x28
-        self.write(g, bytes(0x60)); self.pack(g, '<5Q', self.base + 0x56946a8, 1, 2, 4, 8)
+        self.write(g, bytes(0x60)); self.pack(g, '<5Q', self.base + 0x5694788, 1, 2, 4, 8)
         self.pack(sentinel, '<2Q', nodes[0] if nodes else sentinel, nodes[-1] if nodes else sentinel)
         targets = 0
         for i, node in enumerate(nodes):
@@ -235,7 +235,7 @@ class UILifetimeProfileTests(unittest.TestCase):
 
     def test_descriptor_and_all_typed_owner_backlinks_are_required(self):
         m = LifetimeMemory()
-        addresses = [m.k-8,m.base+0x56bd0e0,m.component,m.component+8,m.component+0x58,
+        addresses = [m.k-8,m.base+0x56bd1c0,m.component,m.component+8,m.component+0x58,
                      m.component+0x150,m.manager,m.manager+0x760,m.manager+0x790]
         for address in addresses:
             m = LifetimeMemory();m.pack(address,'<Q',0)
@@ -306,7 +306,7 @@ class UILifetimeProfileTests(unittest.TestCase):
         self.assertFalse(r['modal']);self.assertFalse(r['active_input'])
 
     def test_button_list_and_type_failures_discard_all_partial_resources(self):
-        edits=[lambda m:m.pack(m.manager+0x5b0,'<Q',m.base+0x56946a8+8),
+        edits=[lambda m:m.pack(m.manager+0x5b0,'<Q',m.base+0x5694788+8),
             lambda m:m.pack(m.manager+0x5b0+0x20,'<Q',0x100),
             lambda m:m.pack(m.manager+0x5b0+0x38,'<B',2),
             lambda m:m.pack(m.manager+0x5b0+0x3c,'<I',2),
