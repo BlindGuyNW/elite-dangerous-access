@@ -133,13 +133,19 @@ def _resolve_contained_collector(candidate: Path, native_root: Path) -> Path:
 def _resolve_collector_binary(project: Path) -> tuple[Path, str]:
     """Locate the read-only native collector binary under ``native/``.
 
-    Preserves pinned ``build-fast-v7`` when its SHA-256 matches, then prefers
-    the standard ``./native/build.ps1`` output
-    (``native/build/elite-native-collector.exe``), then falls back to pinned
-    legacy build directories (``build-fast-v6`` and ``build-read-format-v4``).
+    Prefers the standard ``./native/build.ps1`` output
+    (``native/build/elite-native-collector.exe``) so local development runs the
+    same collector binary contract as portable releases, then falls back to
+    pinned legacy build directories (``build-fast-v7``, ``build-fast-v6``, and
+    ``build-read-format-v4``).
     """
     project_root = Path(project).resolve()
     native_root = (project_root / 'native').resolve()
+
+    standard = project_root / STANDARD_COLLECTOR_RELATIVE
+    if standard.is_file():
+        resolved = _resolve_contained_collector(standard, native_root)
+        return resolved, _file_sha256(resolved)
 
     fast = project_root / FAST_COLLECTOR_RELATIVE
     if fast.is_file():
@@ -147,11 +153,6 @@ def _resolve_collector_binary(project: Path) -> tuple[Path, str]:
         cand_sha = _file_sha256(resolved)
         if cand_sha == FAST_COLLECTOR_SHA256:
             return resolved, cand_sha
-
-    standard = project_root / STANDARD_COLLECTOR_RELATIVE
-    if standard.is_file():
-        resolved = _resolve_contained_collector(standard, native_root)
-        return resolved, _file_sha256(resolved)
 
     for rel_path, pinned_sha in _FAST_COLLECTOR_FALLBACKS:
         candidate = project_root / rel_path

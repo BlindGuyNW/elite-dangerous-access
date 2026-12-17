@@ -98,6 +98,8 @@ class ProductWorker(
             ))
         self.config = config
         self._attach_existing = bool(config.get('attach_existing', False))
+        self._last_interrupted_keydown_seq = 0
+        self._announced_ui_block_reason = None
         self._auto_launch = bool(config.get('auto_launch', True))
         self._exit_on_stop = bool(config.get('exit_on_stop', False))
         self._on_state_change = on_state_change

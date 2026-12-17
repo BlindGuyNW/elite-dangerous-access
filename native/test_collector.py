@@ -588,6 +588,15 @@ def run_packet_tests(collector, digest):
         # Server still alive after fast-packet vtable mismatch discard
         after_scan = server.send(f"scan_vtable {ready['vtable_rva']}")
         assert after_scan["kind"] == "native_vtable_scan" and after_scan["payload"]["hit_count"] == 2
+        # Fast packet timeout discards cleanly on next command without killing the collector server
+        fast3 = server.send("begin_fast 8 20")
+        fast3_pid = fast3["payload"]["packet_id"]
+        time.sleep(0.06)
+        discarded_to = server.send(object_command(ready))
+        assert discarded_to["kind"] == "native_packet_discarded" and discarded_to["payload"]["reason"] == "packet_time_limit_exceeded", discarded_to
+        assert discarded_to["payload"]["packet_id"] == fast3_pid and discarded_to["payload"]["packet_invalidated"] is True
+        after_to_scan = server.send(f"scan_vtable {ready['vtable_rva']}")
+        assert after_to_scan["kind"] == "native_vtable_scan" and after_to_scan["payload"]["hit_count"] == 2
         passed("server_scan_vtable_and_fast_object_snapshot_verified")
 
     with packet_fixture(collector, digest) as (_, ready, _, server):

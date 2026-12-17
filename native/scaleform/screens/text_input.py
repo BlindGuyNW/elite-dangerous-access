@@ -303,7 +303,15 @@ def _extract_text_input_context(
                     if any(k in low_s for k in ('back', 'cancel', 'confirm', 'next', 'button', 'btn', 'accept', 'ok')):
                         continue
                     sib_obj = _safe_from_display(graph, sib)
-                    sib_cls = _short_class_name(_cached_class_name(graph, sib_obj, cache)) if sib_obj else ''
+                    if sib_obj:
+                        try:
+                            sib_cls = _short_class_name(_cached_class_name(graph, sib_obj, cache))
+                        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                            raise
+                        except Exception:
+                            sib_cls = ''
+                    else:
+                        sib_cls = ''
                     if 'Button' in sib_cls or 'Btn' in sib_cls or 'InputField' in sib_cls:
                         continue
                     pt = _read_node_first_text(graph, sib, max_nodes=12)

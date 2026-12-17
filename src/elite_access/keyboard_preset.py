@@ -62,6 +62,7 @@ class PresetBindingSpec:
     modifiers: tuple[str, ...] = ()
     unbind: bool = False
     label_en: str = ''
+    secondary_key: str = ''
 
 
 # Curated zero-conflict keyboard-only v2 layout over KeyboardMouseOnly across
@@ -251,6 +252,27 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         clear_secondary=True,
         modifiers=('Key_LeftControl',),
         label_en='Fighter Order: Follow Me (replaces Numpad 6)',
+    ),
+    # --- Explicit UI navigation (prevents base-preset Enter/Space/Arrow gaps) ---
+    PresetBindingSpec(
+        'UI_Select', 'Key_Space', 'UI 선택', 'Space / Enter',
+        context='general', label_en='UI Select', secondary_key='Key_Enter',
+    ),
+    PresetBindingSpec(
+        'UI_Up', 'Key_W', 'UI 위로 이동', 'W / Up',
+        context='general', label_en='UI Up', secondary_key='Key_UpArrow',
+    ),
+    PresetBindingSpec(
+        'UI_Down', 'Key_S', 'UI 아래로 이동', 'S / Down',
+        context='general', label_en='UI Down', secondary_key='Key_DownArrow',
+    ),
+    PresetBindingSpec(
+        'UI_Left', 'Key_A', 'UI 왼쪽 이동', 'A / Left',
+        context='general', label_en='UI Left', secondary_key='Key_LeftArrow',
+    ),
+    PresetBindingSpec(
+        'UI_Right', 'Key_D', 'UI 오른쪽 이동', 'D / Right',
+        context='general', label_en='UI Right', secondary_key='Key_RightArrow',
     ),
     # --- Explicit safety, Shift-modifier & NVDA unbinds ---
     PresetBindingSpec(
@@ -541,6 +563,13 @@ def _set_keyboard_binding(root: ET.Element, spec: PresetBindingSpec) -> None:
         secondary.clear()
         secondary.set('Device', '{NoDevice}')
         secondary.set('Key', '')
+    if (
+        spec.secondary_key
+        and secondary.get('Device', '') in ('', '{NoDevice}', 'Keyboard')
+    ):
+        secondary.clear()
+        secondary.set('Device', 'Keyboard')
+        secondary.set('Key', spec.secondary_key)
     if (
         spec.preserve_primary_as_secondary
         and prev_primary_dev

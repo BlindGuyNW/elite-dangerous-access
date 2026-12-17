@@ -238,6 +238,7 @@ class EnhancedBeaconSyncMixin:
                 'scooping': False,
                 'interdicted': False,
                 'docking_computer': False,
+                'supercruise_assist': False,
                 'gui_focus': 0,
                 'dash_open': False,
                 'is_fg': True,
@@ -257,6 +258,7 @@ class EnhancedBeaconSyncMixin:
         overheating_now = _val('warning.overheating') is True
         scooping_now = _val('flight.scooping_fuel') is True
         interdicted_now = _val('warning.interdicted') is True
+        sca_now = _val('flight.supercruise_assist') is True
         gui_val = _val('navigation.gui_focus')
         gui_focus_now = gui_val if type(gui_val) is int else None
         dash_gate = getattr(self, 'dashboard_gate', None)
@@ -287,6 +289,7 @@ class EnhancedBeaconSyncMixin:
             'scooping': scooping_now,
             'interdicted': interdicted_now,
             'docking_computer': bool(getattr(self, '_docking_computer_active', False)),
+            'supercruise_assist': sca_now,
             'gui_focus': gui_focus_now,
             'dash_open': dash_open_now,
             'is_fg': is_fg_now,
@@ -331,6 +334,7 @@ class EnhancedBeaconSyncMixin:
         scooping_now = bool(ctx['scooping'])
         interdicted_now = bool(ctx.get('interdicted', False))
         docking_comp_now = bool(ctx.get('docking_computer', False))
+        sca_now = bool(ctx.get('supercruise_assist', False))
         gui_focus_now = ctx['gui_focus']
         dash_open_now = bool(ctx['dash_open'])
         is_fg_now = bool(ctx['is_fg'])
@@ -503,13 +507,13 @@ class EnhancedBeaconSyncMixin:
                 if combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
                     ca.update_compass(None)
                 elif escape_active:
-                    ca.update_context(suspended=(post_jump_active or interdicted_now))
+                    ca.update_context(suspended=(post_jump_active or interdicted_now or sca_now))
                     ca.update_compass(raw_cmp)
                 elif solution.detour_active:
                     ca.update_context(suspended=True)
                 else:
                     star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now
-                    ca.update_context(suspended=(post_jump_active or interdicted_now or star_blocks))
+                    ca.update_context(suspended=(post_jump_active or interdicted_now or star_blocks or sca_now))
                     ca.update_compass(effective_cmp)
 
             # 4. Real-time turning countdown + detour/path-clear transitions (delivered on main thread)

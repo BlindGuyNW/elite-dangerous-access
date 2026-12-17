@@ -114,7 +114,7 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
         r2k = mon.update(_orb(pitch=35.0), body_name='Dromi 3 a', altitude_m=2050.0, mass_locked=False, now_mono=4.0)
         self.assertEqual(len(r2k.alerts), 1)
         self.assertIn('질량 잠금 해제', r2k.alerts[0][0])
-        self.assertIn('J 키', r2k.alerts[0][0])
+        self.assertIn('Ctrl+H 키', r2k.alerts[0][0])
 
     def test_orbital_cruise_low_climb_guard_drp_100km_occlusion_and_glide_corridor(self):
         mon = PlanetaryFlightMonitor()
@@ -363,7 +363,7 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
             self.assertEqual([t for t, _, _ in r500.alerts], ['Climbing, altitude 500 meters'])
 
             r2k = mon.update(_orb(gravity_g=1.85, pitch=30.0), body_name='Achenar 3', altitude_m=2100.0, mass_locked=False, now_mono=2.0)
-            self.assertTrue(any('Passed 2 kilometers altitude' in t and 'press J' in t for t, _, _ in r2k.alerts))
+            self.assertTrue(any('Passed 2 kilometers altitude' in t and 'press Ctrl+H' in t for t, _, _ in r2k.alerts))
 
             # Orbital Cruise -> 30km DRP, 100km ready, dive window, steep guard
             mon_oc = PlanetaryFlightMonitor()

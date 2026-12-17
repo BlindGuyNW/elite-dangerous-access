@@ -40,6 +40,22 @@ class _OwnerStopping(Exception):
 
 KEY_DOWN = {0x100, 0x104}
 KEY_UP = {0x101, 0x105}
+# Restrict neutral-state polling to standard keyboard VKs so held mouse buttons
+# (0x01-0x06), gamepad virtual keys (0xC3-0xDA), or virtual HID keys cannot
+# permanently block InputEpochGate._neutral.
+_KEYBOARD_NEUTRAL_VKS: tuple[int, ...] = tuple(sorted({
+    0x08, 0x09, 0x0C, 0x0D, 0x10, 0x11, 0x12, 0x13, 0x14, 0x1B,
+    *range(0x20, 0x2F),
+    *range(0x30, 0x3A),
+    *range(0x41, 0x5E),
+    *range(0x60, 0x70),
+    *range(0x70, 0x88),
+    0x90, 0x91,
+    *range(0xA0, 0xA6),
+    *range(0xBA, 0xC1),
+    *range(0xDB, 0xE0),
+    0xE2,
+}))
 _EXIT_WAIT_NS = 250_000_000
 _EXIT_POLL_SECONDS = .01
 _EXIT_MAX_CHECKS = 26
@@ -127,7 +143,7 @@ class _WindowsAPI:
     def neutral(self):
         # No values leave this expression. Called only while target foreground
         # was verified, then foreground/epoch are checked again before arming.
-        return not any(self.user.GetAsyncKeyState(vk) & 0x8000 for vk in range(1, 256))
+        return not any(self.user.GetAsyncKeyState(vk) & 0x8000 for vk in _KEYBOARD_NEUTRAL_VKS)
 
     def key(self, lparam):
         # Only vkCode is dereferenced, never characters/scans/flags/extra data.

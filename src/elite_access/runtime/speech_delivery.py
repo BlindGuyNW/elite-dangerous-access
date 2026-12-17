@@ -70,6 +70,14 @@ class SpeechDeliveryMixin:
                 and self._is_managed_ui_provider(provider)):
             provider.message_finished(message, result, cleanup_verified)
 
+    def message_interrupted(self, message):
+        provider = self.provider
+        if (message.lease is not None and message.lease.scope == 'current_menu'
+                and self._is_managed_ui_provider(provider)):
+            fn = getattr(provider, 'message_interrupted', None)
+            if callable(fn):
+                fn(message)
+
     def command_messages(self, command):
         messages = self.controller.handle_command(command)
         provider = getattr(self, 'provider', None)
@@ -347,6 +355,17 @@ class SpeechDeliveryMixin:
                 self.compass_align.pause_for_speech(total_chars)
         # Enqueue speech before writing trace records so NVDA never waits on
         # JSONL/SQLite I/O. One enqueue publishes the whole valid batch.
+        prov = getattr(self, 'provider', None)
+        if pending and prov is not None and self._is_managed_ui_provider(prov):
+            seq_fn = getattr(prov, 'message_press_seq', None)
+            if callable(seq_fn):
+                cur_wm = getattr(self, '_last_interrupted_keydown_seq', 0)
+                for message in pending:
+                    if message.lease is not None and message.lease.scope == 'current_menu':
+                        m_seq = seq_fn(message)
+                        if isinstance(m_seq, int) and m_seq > cur_wm:
+                            cur_wm = m_seq
+                self._last_interrupted_keydown_seq = cur_wm
         if self.speech is not None:
             self.state['speech_enqueue'] = self.speech.enqueue(pending)
         for key in discarded:
@@ -397,6 +416,8 @@ class SpeechDeliveryMixin:
         self.state['product_running'] = False
         self._set_owner_live_cache('stopped')
         self._last_dashboard_sync_key = None
+        self._last_interrupted_keydown_seq = 0
+        self._announced_ui_block_reason = None
         if was_running:
             try:
                 self.record('system', 'product_cycle_stopped', {

@@ -58,6 +58,8 @@ class PollingMixin:
         last_ui_root_class: str | None = None
         last_ui_root_fail_class: str | None = None
         last_ui_root_fail_mono = 0.0
+        error_streak = 0
+        last_error_recorded: str | None = None
         from native.scaleform.models import UIReadAborted as ui_read_aborted
         winmm_timer = None
         if os.name == 'nt':
@@ -196,6 +198,8 @@ class PollingMixin:
                     except ui_read_aborted:
                         # Newer input or GuiFocus change arrived mid-read: restart immediately with 0ms sleep.
                         continue
+                    error_streak = 0
+                    last_error_recorded = None
                     self._host()
                     keys_held_ui = (
                         active_ui_mode
@@ -238,17 +242,15 @@ class PollingMixin:
                             'MissionBoardApp',
                             'StationMenu2App',
                             'StationServicesApp',
-                            'CockpitExternalPanelApp',
-                            'CockpitLeftPanelApp',
                             'MapUIApp',
                             'RolePanel3App',
                             'CockpitRolePanelApp',
                             'CodexApp',
-                            'MainMenuApp',
                             'PowerplayPledgeApp',
                             'StationContactApp',
                         )
                         _POWERPLAY_UI_APPS = ('PowerplayPledgeApp', 'StationContactApp', 'MapUIApp')
+                        ran_pre_refresh = False
                         if snap_root_cls in _DATASTORE_UI_APPS:
                             now_root = time.monotonic()
                             root_fn = getattr(reader, 'read_ui_root_snapshot', None)
@@ -272,6 +274,7 @@ class PollingMixin:
                                 )
                             )
                             if pre_refresh and callable(root_fn):
+                                ran_pre_refresh = True
                                 last_outfitting_root_poll = now_root
                                 want_pp = snap_root_cls in _POWERPLAY_UI_APPS
                                 try:
@@ -283,14 +286,16 @@ class PollingMixin:
                                             include_mission_board=(snap_root_cls in ('MissionBoardApp', 'StationServicesApp')),
                                             include_role_panel=(snap_root_cls in ('RolePanel3App', 'CockpitRolePanelApp')),
                                             include_station_menu=(snap_root_cls in ('StationMenu2App', 'StationServicesApp')),
-                                            include_external_panel=(snap_root_cls in ('CockpitExternalPanelApp', 'CockpitLeftPanelApp')),
+                                            include_external_panel=False,
                                             include_map_ui=(snap_root_cls == 'MapUIApp'),
                                             include_codex=(snap_root_cls == 'CodexApp'),
-                                            include_main_menu=(snap_root_cls == 'MainMenuApp'),
+                                            include_main_menu=False,
                                             include_powerplay=want_pp,
                                             include_player_data=True,
                                             include_audio_player=False,
                                             include_extra_contexts=False,
+                                            max_attempts=1,
+                                            timeout_ms=800,
                                         )
                                     except TypeError:
                                         rres = root_fn(self._context)
@@ -312,16 +317,17 @@ class PollingMixin:
                                                 self._outfitting_root_read_seq += 1
                                     else:
                                         last_ui_root_fail_class = snap_root_cls
-                                        last_ui_root_fail_mono = now_root
+                                        last_ui_root_fail_mono = time.monotonic()
                                 except Exception as exc:
                                     last_ui_root_fail_class = snap_root_cls
-                                    last_ui_root_fail_mono = now_root
+                                    last_ui_root_fail_mono = time.monotonic()
                                     err_str = f'{type(exc).__name__}: {exc}'
                                     with self._lock:
                                         if self._ui_root_last_error != err_str:
                                             self._ui_root_last_error = err_str
                                             self._record('ui_root_error', where='pre_refresh', root_class=snap_root_cls, error=err_str)
                             elif pre_refresh and snap_root_cls == 'Outfitting3App' and callable(outf_fn):
+                                ran_pre_refresh = True
                                 last_outfitting_root_poll = now_root
                                 try:
                                     ores = outf_fn(self._context)
@@ -337,13 +343,14 @@ class PollingMixin:
                                             self._outfitting_root_read_seq += 1
                                     else:
                                         last_ui_root_fail_class = snap_root_cls
-                                        last_ui_root_fail_mono = now_root
+                                        last_ui_root_fail_mono = time.monotonic()
                                 except Exception:
                                     last_ui_root_fail_class = snap_root_cls
-                                    last_ui_root_fail_mono = now_root
+                                    last_ui_root_fail_mono = time.monotonic()
                         else:
                             last_ui_root_class = snap_root_cls
-                        changed = self._publish(snapshot, completed_ns, stamp, gui_focus_epoch=gui_focus_epoch)
+                        publish_ns = time.monotonic_ns() if ran_pre_refresh else completed_ns
+                        changed = self._publish(snapshot, publish_ns, stamp, gui_focus_epoch=gui_focus_epoch)
                         if not changed and snap_root_cls == 'Outfitting3App':
                             with self._lock:
                                 hdr_already = self._outfitting_header_announced
@@ -411,13 +418,38 @@ class PollingMixin:
                 except (_ProviderStopped, _HostVerificationError):
                     raise
                 except Exception as error:
+                    error_streak += 1
+                    err_text = str(error)
+                    if 'scaleform_ui_handler_identity_mismatch' in err_text:
+                        reason = 'ui_build_unsupported'
+                        retry_delay = 5.0
+                    elif isinstance(error, PermissionError) or 'open_process_failed' in err_text:
+                        reason = 'ui_access_denied'
+                        retry_delay = 5.0
+                    elif isinstance(error, FileNotFoundError):
+                        reason = 'ui_read_retry'
+                        retry_delay = min(5.0, 0.5 * (2 ** min(error_streak - 1, 3)))
+                    else:
+                        reason = 'ui_read_retry'
+                        retry_delay = (0.008, 0.02, 0.05, 0.15, 0.5)[min(error_streak - 1, 4)]
+                    err_sig = f'{reason}:{type(error).__name__}:{err_text[:160]}'
                     with self._lock:
                         self._clear_live_locked(keep_history=True)
-                        self._settle_retries = max(self._settle_retries, 3)
-                        self._reason = 'ui_read_retry'
+                        if reason == 'ui_read_retry' and error_streak <= 3:
+                            self._settle_retries = max(self._settle_retries, 3)
+                        else:
+                            self._settle_retries = 0
+                        self._reason = reason
                         self._error_type = type(error).__name__
+                        if last_error_recorded != err_sig:
+                            last_error_recorded = err_sig
+                            self._record(
+                                'ui_read_error',
+                                reason=reason,
+                                error_type=type(error).__name__,
+                                error=err_text[:240],
+                            )
                         retry_epoch = self._input_epoch_seen
-                    retry_delay = 0.5 if isinstance(error, FileNotFoundError) else 0.008
                     self._wait_slice(retry_epoch, retry_delay)
         except _ProviderStopped:
             pass

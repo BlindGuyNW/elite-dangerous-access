@@ -589,6 +589,8 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             continue
                         if p_prio <= c_prio:
                             if p_kind == 'chat_overlay':
+                                if gui_focus in (1, 2, 4, 5, 6, 7, 8, 11):
+                                    continue
                                 can_cache = False
                                 break
                             hc = checked_closed_roots.get(p_res)

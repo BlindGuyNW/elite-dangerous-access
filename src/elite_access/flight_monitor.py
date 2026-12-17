@@ -177,6 +177,9 @@ def format_route_readiness(
     fsd_charging: bool,
     nav_route: dict[str, Any] | None,
     scoopable_classes: frozenset[str],
+    landing_gear: bool = False,
+    cargo_scoop: bool = False,
+    hardpoints: bool = False,
 ) -> str:
     """Format a concise KO/EN route, fuel, and FSD jump-readiness briefing (Left Alt + R)."""
     parts: list[str] = []
@@ -270,7 +273,18 @@ def format_route_readiness(
     elif supercruise:
         parts.append(pick('슈퍼크루즈 비행 중', 'In Supercruise'))
     else:
-        parts.append(pick('FSD 도약 가능', 'FSD ready'))
+        blockers: list[str] = []
+        if landing_gear:
+            blockers.append(pick('착륙장치 전개 중', 'landing gear deployed'))
+        if cargo_scoop:
+            blockers.append(pick('화물 스쿠프 전개 중', 'cargo scoop deployed'))
+        if hardpoints:
+            blockers.append(pick('무장 전개 중', 'hardpoints deployed'))
+        if blockers:
+            joined = ', '.join(blockers)
+            parts.append(t('FSD 도약 불가 ({blockers})', 'FSD blocked ({blockers})', blockers=joined))
+        else:
+            parts.append(pick('FSD 도약 가능', 'FSD ready'))
 
     return ', '.join(parts) if parts else pick('항법 및 도약 상태 확인 불가', 'Navigation and FSD status unavailable')
 

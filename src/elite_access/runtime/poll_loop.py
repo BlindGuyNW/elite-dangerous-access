@@ -120,22 +120,29 @@ class PollLoopMixin:
             # The callback only changes the gate and signals. All NVDA cancel
             # requests stay on the existing queue path, outside the hook.
             if hasattr(observer.gate, 'keydown_changed') and observer.gate.keydown_changed.is_set():
+                kd_seq_fn = getattr(observer.gate, 'keydown_press_seq', None)
+                kd_seq = kd_seq_fn() if callable(kd_seq_fn) else None
                 observer.gate.keydown_changed.clear()
-                dash_open = bool(
-                    self.dashboard_gate is not None
-                    and getattr(self.dashboard_gate, 'is_open', False)
-                )
-                ui_focus_active = False
-                if self._is_managed_ui_provider(self.provider):
-                    live_focus_fn = getattr(self.provider, 'has_live_ui_focus_for_cancel', None)
-                    if callable(live_focus_fn):
-                        ui_focus_active = bool(live_focus_fn())
-                    else:
-                        ui_focus_active = bool(getattr(self.provider, 'has_active_ui_context', lambda: False)())
-                if (self.speech is not None
-                        and hasattr(self.speech, 'interrupt_focus')
-                        and (dash_open or ui_focus_active)):
-                    self.speech.interrupt_focus(reason='navigation_keydown')
+                last_kd_seq = getattr(self, '_last_interrupted_keydown_seq', 0)
+                should_interrupt_kd = (kd_seq is None) or (kd_seq > last_kd_seq)
+                if should_interrupt_kd:
+                    if kd_seq is not None:
+                        self._last_interrupted_keydown_seq = kd_seq
+                    dash_open = bool(
+                        self.dashboard_gate is not None
+                        and getattr(self.dashboard_gate, 'is_open', False)
+                    )
+                    ui_focus_active = False
+                    if self._is_managed_ui_provider(self.provider):
+                        live_focus_fn = getattr(self.provider, 'has_live_ui_focus_for_cancel', None)
+                        if callable(live_focus_fn):
+                            ui_focus_active = bool(live_focus_fn())
+                        else:
+                            ui_focus_active = bool(getattr(self.provider, 'has_active_ui_context', lambda: False)())
+                    if (self.speech is not None
+                            and hasattr(self.speech, 'interrupt_focus')
+                            and (dash_open or ui_focus_active)):
+                        self.speech.interrupt_focus(reason='navigation_keydown')
             if observer.gate.changed.is_set():
                 observer.gate.changed.clear()
                 self.refresh_speech()
@@ -169,6 +176,23 @@ class PollLoopMixin:
             ))
         self.poll_acquisition()
         self.state['menus'] = self.provider.status()
+        menu_reason = self.state['menus'].get('reason') if isinstance(self.state['menus'], dict) else None
+        if menu_reason in ('ui_build_unsupported', 'ui_access_denied'):
+            if getattr(self, '_announced_ui_block_reason', None) != menu_reason and self.engine is not None:
+                self._announced_ui_block_reason = menu_reason
+                if menu_reason == 'ui_build_unsupported':
+                    warn_text = pick(
+                        '현재 게임 빌드의 메뉴 메모리 읽기를 아직 지원하지 않습니다. 공식 저널과 상태 안내만 계속 동작합니다.',
+                        'This game build is not yet supported for direct menu reading. Official Journal and status announcements will continue.',
+                    )
+                else:
+                    warn_text = pick(
+                        '게임 프로세스 읽기 권한이 부족해 메뉴를 읽을 수 없습니다. 게임을 관리자 권한으로 실행 중이라면 접근성 런처도 같은 권한으로 실행하세요.',
+                        'Cannot read in-game menus due to process access denied. If Elite Dangerous is running as administrator, launch the accessibility runner at the same privilege level.',
+                    )
+                self.deliver([self.engine.make_message(warn_text, 90, f'system:{menu_reason}', scope='status')])
+        elif isinstance(menu_reason, str) and (menu_reason.startswith('ui_focus:') or menu_reason == 'no_active_ui'):
+            self._announced_ui_block_reason = None
         now_mono = time.monotonic()
         for source, reader in self.readers:
             if self.stop.is_set():

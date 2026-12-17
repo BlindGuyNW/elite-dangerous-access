@@ -2,7 +2,7 @@
 
 > **Language / 언어:** English (default) | [한국어 (KNOWN-ISSUES-kr.md)](KNOWN-ISSUES-kr.md)  
 > **Related Docs:** [README](../README.md) | [Roadmap](ROADMAP.md) | [Player Tutorial](../tutorial.md)  
-> **Last Updated:** 2026-12-15 (KST)
+> **Last Updated:** 2026-12-17 (KST)
 
 This page lists what is not supported yet, what happens right after an Elite Dangerous game update, and practical workarounds while playing.
 
@@ -39,6 +39,10 @@ This page lists what is not supported yet, what happens right after an Elite Dan
    - When a game update introduces brand-new mission or station wording, you might occasionally hear raw placeholder text (such as `$Token_Name;`) instead of the normal label. Nothing breaks—please report what screen you were on and what was spoken so it can be fixed.
 4. **Supported Platform & Screen Reader:**
    - Currently built and tested for **Windows 10/11 (64-bit)** with **NVDA** on **Elite Dangerous Live**. Legacy 3.8, Linux/Proton, and other screen readers (JAWS / Narrator) are not officially supported yet.
+5. **Planned Follow-Ups (`v1.0.0-beta.3`):**
+   - **New Commander Wizard & Existing Commander Select:** Dedicated support for Step 1 starting-package/location cards, Step 4 starting-station options, and existing Commander selection screens is in progress (only core wizard buttons read reliably right now).
+   - **HOTAS / Joystick & Non-Steam Auto-Detection:** The keyboard preset preserves existing non-keyboard `Secondary` bindings, while full joystick/HOTAS input detection, single-slot analog axis labeling, and Epic/Standalone install auto-detection without `--install-root` are planned for a follow-up update.
+   - **Menu End-of-List Cues & Launcher Refresh UX:** Menu wrap-around / end-of-list indicators, a manual version-list refresh button in the **Elite Launcher** tab, and clearer in-system destination-lock and Supercruise Assist handoff cues are also queued for upcoming updates.
 
 ---
 

@@ -211,6 +211,15 @@ class LifecycleMixin:
         menus = s.get('menus')
         obs = s.get('input_observer')
         dash = s.get('dashboard_gate')
+        raw_menu_reason = menus.get('reason') if isinstance(menus, dict) else None
+        if raw_menu_reason == 'observed_input_pending' or (
+            isinstance(raw_menu_reason, str) and raw_menu_reason.startswith('ui_focus:')
+        ):
+            # Collapse normal per-keypress UI focus transitions so atomic_json()
+            # does not fsync active.json/state.json on every arrow press.
+            menu_reason_key = 'ui_focus_active'
+        else:
+            menu_reason_key = raw_menu_reason
         return (
             s.get('phase'),
             s.get('generation'),
@@ -223,7 +232,7 @@ class LifecycleMixin:
             s.get('last_error'),
             s.get('cleanup_state'),
             s.get('stop_reason'),
-            menus.get('reason') if isinstance(menus, dict) else None,
+            menu_reason_key,
             menus.get('error_type') if isinstance(menus, dict) else None,
             obs.get('error') if isinstance(obs, dict) else None,
             obs.get('foreground') if isinstance(obs, dict) else None,

@@ -54,26 +54,37 @@ class RequestPollingMixin:
                                 self._last_native_status_ns = None
                 except Exception:
                     pass
-        df_interval = 0.75 if fg_ns else 2.0
+        with self._lock:
+            active_scaleform_ui = (not self._paused_for_dashboard) and self._has_active_ui_locked()
+            cur_settle = self._settle_retries
+            cur_epoch_seen = self._input_epoch_seen
+            cur_press_seen = getattr(self, '_ui_press_epoch_seen', None)
+        df_interval = (1.5 if active_scaleform_ui else 0.75) if fg_ns else 2.0
         ctx_build = getattr(self._context, 'build_id', None)
         df_build_ok = is_native_data_flow_build_supported(ctx_build)
         elapsed_df = now_ns_poll - loop_state.last_data_flow_poll
         input_busy = False
         gate = self._input_gate
-        if gate is not None and elapsed_df < 3.0:
+        if gate is not None and active_scaleform_ui and elapsed_df < 3.0:
             try:
                 g_st = gate.status()
             except Exception:
                 g_st = None
-            with self._lock:
-                # Only defer while actively navigating a live Scaleform menu (never while
-                # '/' dashboard is paused or during sustained cockpit flight key holds).
-                active_scaleform_ui = (not self._paused_for_dashboard) and self._has_active_ui_locked()
-                if active_scaleform_ui:
-                    if self._settle_retries > 0:
-                        input_busy = True
-                    elif isinstance(g_st, dict) and g_st.get('epoch') != self._input_epoch_seen:
-                        input_busy = True
+            try:
+                press_now = gate.ui_press_epoch() if hasattr(gate, 'ui_press_epoch') else None
+            except Exception:
+                press_now = None
+            # Defer synchronous DataFlowHub polling while actively navigating a live Scaleform
+            # menu (including held scroll keys and recent press_epoch transitions).
+            if cur_settle > 0:
+                input_busy = True
+            elif isinstance(g_st, dict) and (
+                g_st.get('epoch') != cur_epoch_seen
+                or bool(g_st.get('keys_held'))
+            ):
+                input_busy = True
+            elif press_now is not None and press_now != cur_press_seen:
+                input_busy = True
         if df_build_ok and not input_busy and elapsed_df >= df_interval:
             df_fn = getattr(reader, 'read_data_flow_snapshot', None)
             if callable(df_fn):
@@ -83,9 +94,10 @@ class RequestPollingMixin:
                         cur_ship = self._last_ship_state_snapshot
                         cur_st = self._last_native_status
                     in_ship_now = bool(cur_st is not None and (getattr(cur_st, 'flags', 0) & (1 << 24)))
+                    ship_elapsed = now_ns_poll - loop_state.last_ship_state_poll
                     need_ship_refresh = (
-                        cur_ship is None
-                        or (in_ship_now and (now_ns_poll - loop_state.last_ship_state_poll) >= 2.0)
+                        (cur_ship is None and (in_ship_now or ship_elapsed >= 5.0))
+                        or (in_ship_now and ship_elapsed >= 2.0)
                     )
                     ship_fn = getattr(reader, 'read_ship_state_snapshot', None) if need_ship_refresh else None
                     if callable(ship_fn):

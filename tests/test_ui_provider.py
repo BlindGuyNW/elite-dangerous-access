@@ -1431,12 +1431,13 @@ class CollectorResolutionTests(unittest.TestCase):
             resolved_std, _ = ui_provider._resolve_collector_binary(root)
             self.assertEqual(resolved_std, std.resolve())
 
-            # Pinned fast-v7 with matching SHA is preserved when present.
+            # Standard native/build takes priority over legacy pinned fast-v7 when both exist
+            # so local development runs the same collector contract as portable releases.
             v7_sha = hashlib.sha256(v7_bytes).hexdigest()
             with patch.object(ui_provider, 'FAST_COLLECTOR_SHA256', v7_sha):
                 resolved_v7, sha_v7 = ui_provider._resolve_collector_binary(root)
-            self.assertEqual(resolved_v7, v7.resolve())
-            self.assertEqual(sha_v7, v7_sha)
+            self.assertEqual(resolved_v7, std.resolve())
+            self.assertEqual(sha_v7, hashlib.sha256(payload).hexdigest())
 
     def test_legacy_pinned_fast_and_v4_fallbacks_and_missing_error(self):
         import hashlib

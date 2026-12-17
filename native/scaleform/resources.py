@@ -79,6 +79,23 @@ def _read_registered_resources_fast(io, module_base: int, component: dict) -> di
     if first == sentinel:
         if last != sentinel or stored_target_count != 0:
             raise ValueError('registered_ui_empty_group_inconsistent')
+        try:
+            bg_meta = getattr(io, '_button_group_meta', None)
+            if not isinstance(bg_meta, dict):
+                bg_meta = {}
+                io._button_group_meta = bg_meta
+            bg_meta[manager] = {
+                'manager': manager,
+                'manager_slot': manager_slot,
+                'component': expected_component,
+                'first': first,
+                'last': last,
+                'stored_target_count': stored_target_count,
+                'list_nodes': (),
+                'list_node_tmasks': (),
+            }
+        except Exception:
+            pass
         return {'manager': hex(manager), 'component': hex(expected_component),
                 'settled': True, 'resources': []}
 

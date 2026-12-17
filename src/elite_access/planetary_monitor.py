@@ -347,8 +347,8 @@ class PlanetaryFlightMonitor:
                     and (alt_m is None or alt_m >= 1800.0)):
                 alerts.append((
                     pick(
-                        '고도 2킬로미터 돌파, 질량 잠금 해제, J 키로 궤도 크루즈 진입 가능',
-                        'Passed 2 kilometers altitude, mass lock cleared, press J for Orbital Cruise',
+                        '고도 2킬로미터 돌파, 질량 잠금 해제, Ctrl+H 키로 궤도 크루즈 진입 가능',
+                        'Passed 2 kilometers altitude, mass lock cleared, press Ctrl+H for Orbital Cruise',
                     ),
                     FOCUS,
                     'planet:mass_lock_clear',

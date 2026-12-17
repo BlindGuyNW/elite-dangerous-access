@@ -71,7 +71,7 @@ class DashboardTacticalSyncMixin:
                     gui_focus=gui_focus,
                     dashboard_open=dash_open,
                     foreground=beacons_fg,
-                    suspended=(post_jump_active or interdicted_now),
+                    suspended=(post_jump_active or interdicted_now or _is_true('flight.supercruise_assist')),
                     orbital_active=(self._orbital_monitor_active and self._orbital_hud_live),
                     orbital_pitch_deg=self._last_orbital_pitch_deg,
                     supercruise=supercruise_now,
@@ -509,12 +509,13 @@ class DashboardTacticalSyncMixin:
                 detour_active_now = bool(enh_sol_cur is not None and getattr(enh_sol_cur, 'detour_active', False)) and not self._escape_align_active
                 star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now and not self._escape_align_active
                 combat_blocks_align = bool(last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False)) and not self._escape_align_active
+                sca_blocks_align = _is_true('flight.supercruise_assist')
                 self.compass_align.update_context(
                     docked=docked_now,
                     gui_focus=gui_focus,
                     dashboard_open=dash_open,
                     foreground=beacons_fg,
-                    suspended=(post_jump_active or interdicted_now or star_blocks or detour_active_now or combat_blocks_align),
+                    suspended=(post_jump_active or interdicted_now or star_blocks or detour_active_now or combat_blocks_align or sca_blocks_align),
                     orbital_active=(self._orbital_monitor_active and self._orbital_hud_live),
                     orbital_pitch_deg=self._last_orbital_pitch_deg,
                     supercruise=supercruise_now,

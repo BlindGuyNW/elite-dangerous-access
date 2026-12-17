@@ -6,6 +6,19 @@ Notable player-facing updates and milestones for **EliteDangerousAccess**.
 
 ---
 
+## [1.0.0-beta.2] - 2026-12-17
+
+### Hotfix Highlights
+
+Thank you to the AudioGames.net testers (`@Thistles`, `@riknagaru`, `@hadi.gsf`, `@GrannyCheeseWheel`, and `@seanslayer1187`) whose detailed beta reports pinpointed these issues.
+
+- **Much Steadier, Faster Menu Navigation:** Fixed several bottlenecks that caused long menu silence, sluggish 1st-panel (`External Panel`) and Mission Board browsing, or repeated full-cache resets on the portable Windows build. Background game-data reads are now batched into a single pass instead of repeating up to eight times per poll, unused synchronous pre-refreshes are skipped on the Main Menu and External Panel, remaining pre-refreshes are tightly time-bounded so menu announcements do not silently expire while waiting, and transient fast-packet timeouts now recover cleanly without restarting the helper or wiping cached menu data.
+- **No More Self-Interrupted or Stuck-Silent Menu Items:** Added a keypress sequence watermark so a newly spoken menu item can no longer be silenced by the same keypress that moved focus to it, and rolled back the "already announced" marker when speech is cancelled or interrupted immediately before being heard—so items no longer stay silent until you move away and back.
+- **Improved Menu Caching, Lower Disk Overhead & Clearer Error Feedback:** Fixed menu-root caching edge cases when empty button groups or the resident chat window are present alongside another open panel, stopped writing synchronous status-file flushes on every keypress, narrowed neutral-key detection to standard keyboard keys (so held mouse buttons or virtual gamepad/HID devices cannot block menu reading), and replaced silent 125 Hz retries on unsupported game builds or administrator-permission mismatches with a single spoken warning and slow backoff.
+- **Text Input Safety, Explicit UI Preset Keys & Flight Cue Fixes:** Fixed an unhandled error when scanning nearby labels around text input fields (such as ship name and ID boxes). Added explicit `Space` / `Enter` (`UI_Select`) and `W/A/S/D` + arrow (`UI_Up/Down/Left/Right`) bindings to `EliteAccessKeyboard` while preserving any existing non-keyboard/HOTAS secondary bindings. Updated two outdated `J` key prompts to `Ctrl+J` (post-interdiction escape) and `Ctrl+H` (Orbital Cruise), paused `Left Alt + C` auto-alignment while Supercruise Assist is active, updated `Left Alt + R` to report deployed landing gear, cargo scoop, or hardpoints, and bundled `docs/` and `vendor/nvda-controller/` inside the portable ZIP.
+
+---
+
 ## [1.0.0-beta.1] - 2026-12-15
 
 ### Highlights
