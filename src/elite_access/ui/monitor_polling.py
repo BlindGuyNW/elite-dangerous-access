@@ -38,33 +38,38 @@ class MonitorPollingMixin:
         heavy_3d_monitors_allowed = cockpit_monitors_allowed and (
             self._cockpit_ui_absent_confirmed or self._last_native_status is not None
         )
-        if (
-            cockpit_monitors_allowed
-            and self._last_native_status is not None
-            and fg_ns
-            and (time.monotonic() - loop_state.last_ship_state_poll) >= 1.0
-        ):
-            ship_fn = getattr(reader, 'read_ship_state_snapshot', None)
-            if callable(ship_fn):
-                loop_state.last_ship_state_poll = time.monotonic()
-                try:
-                    ss_res = ship_fn(
-                        self._context,
-                        include_status=False,
-                        include_collision=False,
-                        include_docking=False,
-                        include_radar=False,
-                        include_telemetry=True,
-                        include_components=False,
-                    )
-                    if ss_res is not None:
-                        ss_snap, ss_ns = ss_res
-                        with self._lock:
-                            self._last_ship_state_snapshot = ss_snap
-                            self._last_ship_state_ns = ss_ns
-                            self._ship_state_read_seq += 1
-                except Exception:
-                    pass
+        if cockpit_monitors_allowed and fg_ns:
+            with self._lock:
+                cur_st = self._last_native_status
+                cur_ship = self._last_ship_state_snapshot
+            if cur_st is not None:
+                st_flags = getattr(cur_st, 'flags', 0)
+                in_ship = bool(st_flags & (1 << 24))
+                docked_or_landed = bool(st_flags & 3)
+                ship_interval = 5.0 if (cur_ship is not None and docked_or_landed) else 1.0
+                if (in_ship or cur_ship is None) and (time.monotonic() - loop_state.last_ship_state_poll) >= ship_interval:
+                    ship_fn = getattr(reader, 'read_ship_state_snapshot', None)
+                    if callable(ship_fn):
+                        try:
+                            ss_res = ship_fn(
+                                self._context,
+                                include_status=False,
+                                include_collision=False,
+                                include_docking=False,
+                                include_radar=False,
+                                include_telemetry=True,
+                                include_components=False,
+                            )
+                            if ss_res is not None:
+                                ss_snap, ss_ns = ss_res
+                                with self._lock:
+                                    self._last_ship_state_snapshot = ss_snap
+                                    self._last_ship_state_ns = ss_ns
+                                    self._ship_state_read_seq += 1
+                        except Exception:
+                            pass
+                        finally:
+                            loop_state.last_ship_state_poll = time.monotonic()
         if sc_monitor and cockpit_monitors_allowed:
             fg_sc = (
                 True
@@ -73,7 +78,6 @@ class MonitorPollingMixin:
             )
             now_s = time.monotonic()
             if fg_sc and (now_s - loop_state.last_sc_monitor_poll) >= sc_monitor_iv:
-                loop_state.last_sc_monitor_poll = now_s
                 sc_fn = getattr(reader, 'read_ship_computer', None)
                 if callable(sc_fn):
                     try:
@@ -99,6 +103,10 @@ class MonitorPollingMixin:
                                 sc_monitor_cb(sc_snap)
                     except Exception:
                         pass
+                    finally:
+                        loop_state.last_sc_monitor_poll = time.monotonic()
+                else:
+                    loop_state.last_sc_monitor_poll = now_s
         if hud_monitor and cockpit_monitors_allowed:
             fg_hud = (
                 True
@@ -107,7 +115,6 @@ class MonitorPollingMixin:
             )
             now_h = time.monotonic()
             if fg_hud and (now_h - loop_state.last_hud_monitor_poll) >= hud_monitor_iv:
-                loop_state.last_hud_monitor_poll = now_h
                 hud_fn = getattr(reader, 'read_hud', None)
                 if callable(hud_fn):
                     try:
@@ -128,6 +135,10 @@ class MonitorPollingMixin:
                                 hud_monitor_cb(hsnap)
                     except Exception:
                         pass
+                    finally:
+                        loop_state.last_hud_monitor_poll = time.monotonic()
+                else:
+                    loop_state.last_hud_monitor_poll = now_h
         if orbital_monitor and cockpit_monitors_allowed:
             fg_orb = (
                 True
@@ -136,10 +147,7 @@ class MonitorPollingMixin:
             )
             now_o = time.monotonic()
             if fg_orb and (now_o - loop_state.last_orbital_monitor_poll) >= orbital_monitor_iv:
-                loop_state.last_orbital_monitor_poll = now_o
                 need_full = (loop_state.last_orbital_full_attempt == 0.0) or ((now_o - loop_state.last_orbital_full_attempt) >= 1.5)
-                if need_full:
-                    loop_state.last_orbital_full_attempt = now_o
                 orb_fn = getattr(reader, 'read_orbital', None)
                 if callable(orb_fn):
                     try:
@@ -163,6 +171,15 @@ class MonitorPollingMixin:
                                 orbital_monitor_cb(osnap)
                     except Exception:
                         pass
+                    finally:
+                        done_o = time.monotonic()
+                        loop_state.last_orbital_monitor_poll = done_o
+                        if need_full:
+                            loop_state.last_orbital_full_attempt = done_o
+                else:
+                    loop_state.last_orbital_monitor_poll = now_o
+                    if need_full:
+                        loop_state.last_orbital_full_attempt = now_o
         if docking_monitor and cockpit_monitors_allowed:
             fg_dock = (
                 True
@@ -171,7 +188,6 @@ class MonitorPollingMixin:
             )
             now_d = time.monotonic()
             if fg_dock and (now_d - loop_state.last_docking_monitor_poll) >= docking_monitor_iv:
-                loop_state.last_docking_monitor_poll = now_d
                 dock_fn = getattr(reader, 'read_docking_pad', None)
                 if callable(dock_fn):
                     try:
@@ -186,6 +202,10 @@ class MonitorPollingMixin:
                                 docking_monitor_cb(dsnap)
                     except Exception:
                         pass
+                    finally:
+                        loop_state.last_docking_monitor_poll = time.monotonic()
+                else:
+                    loop_state.last_docking_monitor_poll = now_d
         if collision_monitor and heavy_3d_monitors_allowed:
             fg_col = (
                 True
@@ -194,7 +214,6 @@ class MonitorPollingMixin:
             )
             now_col = time.monotonic()
             if fg_col and (now_col - loop_state.last_collision_monitor_poll) >= collision_monitor_iv:
-                loop_state.last_collision_monitor_poll = now_col
                 col_fn = getattr(reader, 'read_collision_spatial', None)
                 if callable(col_fn):
                     try:
@@ -209,6 +228,10 @@ class MonitorPollingMixin:
                                 collision_monitor_cb(col_snap)
                     except Exception:
                         pass
+                    finally:
+                        loop_state.last_collision_monitor_poll = time.monotonic()
+                else:
+                    loop_state.last_collision_monitor_poll = now_col
         if radar_monitor and heavy_3d_monitors_allowed:
             fg_rad = (
                 True
@@ -217,7 +240,6 @@ class MonitorPollingMixin:
             )
             now_rad = time.monotonic()
             if fg_rad and (now_rad - loop_state.last_radar_monitor_poll) >= radar_monitor_iv:
-                loop_state.last_radar_monitor_poll = now_rad
                 rad_fn = getattr(reader, 'read_radar_snapshot', None)
                 if callable(rad_fn):
                     try:
@@ -232,6 +254,10 @@ class MonitorPollingMixin:
                                 radar_monitor_cb(rad_snap)
                     except Exception:
                         pass
+                    finally:
+                        loop_state.last_radar_monitor_poll = time.monotonic()
+                else:
+                    loop_state.last_radar_monitor_poll = now_rad
         if cs_monitor and cockpit_monitors_allowed:
             fg_cs = (
                 True
@@ -240,42 +266,44 @@ class MonitorPollingMixin:
             )
             now_cs = time.monotonic()
             if fg_cs and (now_cs - loop_state.last_cs_monitor_poll) >= cs_monitor_iv:
-                loop_state.last_cs_monitor_poll = now_cs
                 csnap = None
                 ssnap = None
-                if cs_monitor_read_combat:
-                    cmb_fn = getattr(reader, 'read_combat_hud', None)
-                    if callable(cmb_fn):
-                        try:
+                try:
+                    if cs_monitor_read_combat:
+                        cmb_fn = getattr(reader, 'read_combat_hud', None)
+                        if callable(cmb_fn):
                             try:
-                                cres = cmb_fn(self._context, max_attempts=1)
-                            except TypeError:
-                                cres = cmb_fn(self._context)
-                            if cres is not None:
-                                csnap, cns = cres
+                                try:
+                                    cres = cmb_fn(self._context, max_attempts=1)
+                                except TypeError:
+                                    cres = cmb_fn(self._context)
+                                if cres is not None:
+                                    csnap, cns = cres
+                                    with self._lock:
+                                        self._last_combat_snapshot = csnap
+                                        self._last_combat_ns = cns
+                                        self._combat_read_seq += 1
+                            except Exception:
+                                pass
+                    srv_fn = getattr(reader, 'read_survival_hud', None)
+                    if callable(srv_fn):
+                        try:
+                            sres = srv_fn(self._context)
+                            if sres is not None:
+                                ssnap, sns = sres
                                 with self._lock:
-                                    self._last_combat_snapshot = csnap
-                                    self._last_combat_ns = cns
-                                    self._combat_read_seq += 1
+                                    self._last_survival_snapshot = ssnap
+                                    self._last_survival_ns = sns
+                                    self._survival_read_seq += 1
                         except Exception:
                             pass
-                srv_fn = getattr(reader, 'read_survival_hud', None)
-                if callable(srv_fn):
-                    try:
-                        sres = srv_fn(self._context)
-                        if sres is not None:
-                            ssnap, sns = sres
-                            with self._lock:
-                                self._last_survival_snapshot = ssnap
-                                self._last_survival_ns = sns
-                                self._survival_read_seq += 1
-                    except Exception:
-                        pass
-                if (csnap is not None or ssnap is not None) and callable(cs_monitor_cb):
-                    try:
-                        cs_monitor_cb(csnap, ssnap)
-                    except Exception:
-                        pass
+                    if (csnap is not None or ssnap is not None) and callable(cs_monitor_cb):
+                        try:
+                            cs_monitor_cb(csnap, ssnap)
+                        except Exception:
+                            pass
+                finally:
+                    loop_state.last_cs_monitor_poll = time.monotonic()
         if compass_streaming and cockpit_monitors_allowed:
             # Flight steering keys (I/K/A/D) are held continuously while aiming;
             # stream compass whenever the owned game window is foreground without

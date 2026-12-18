@@ -1697,8 +1697,8 @@ class CollectorResolutionTests(unittest.TestCase):
         self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
             'CockpitExternalPanelApp', ext_nav, None, outf_root, elapsed_since_poll=5.0,
         ))
-        # CockpitExternal Transactions tab refreshes on focus change.
-        self.assertTrue(UIProvider._needs_intra_screen_ui_root_refresh(
+        # CockpitExternal Transactions tab renders natively via Scaleform; no UIRoot refresh needed.
+        self.assertFalse(UIProvider._needs_intra_screen_ui_root_refresh(
             'CockpitExternalPanelApp', ext_tx, ext_nav, outf_root, elapsed_since_poll=0.30,
         ))
         # Normal enabled ItemSlot skips intra-screen UIRoot refresh, while popup exit, stale
