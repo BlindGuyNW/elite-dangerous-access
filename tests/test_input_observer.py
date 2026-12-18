@@ -245,3 +245,124 @@ class ObserverTests(unittest.TestCase):
         wait_for(lambda: not self.observer._thread.is_alive())
         self.assertFalse(self.observer.output_ready())
         self.assertTrue(self.observer.stop(1).complete)
+
+    def test_dashboard_gate_skips_modifiers_and_alt_sides_when_unneeded(self):
+        from elite_access.dashboard_input import DashboardKeyGate, _VK_MODIFIERS as DASH_MODS
+        from elite_access import windows_input_observer as wio
+
+        self.assertEqual(wio._VK_MODIFIERS, DASH_MODS)
+        self.assertEqual(wio._KEY_EVENTS, frozenset({0x100, 0x101, 0x104, 0x105}))
+
+        class _ModCountingAPI(FakeAPI):
+            def __init__(self):
+                super().__init__()
+                self.mod_state = (False, False, False)
+                self.alt_state = (False, False)
+                self.mod_calls = 0
+                self.alt_calls = 0
+
+            def modifiers(self):
+                self.mod_calls += 1
+                return self.mod_state
+
+            def alt_sides(self):
+                self.alt_calls += 1
+                return self.alt_state
+
+        api = _ModCountingAPI()
+        gate = DashboardKeyGate()
+        obs = WindowsInputObserver(
+            CONTEXT, self.owner,
+            owner_check=lambda _c, _h: True,
+            stop=threading.Event(),
+            dashboard_gate=gate,
+            _api_factory=lambda: api,
+            _clock_ns=self.clock,
+        )
+        obs.start()
+        self.addCleanup(lambda: obs.stop(1))
+
+        # KEY_UP and modifier keys must never query modifiers() or alt_sides().
+        self.clock.advance()
+        self.assertEqual(api.callback(0, 0x101, ord('A')), 73)
+        for mod_vk in (0xA4, 0xA2, 0xA0):
+            self.clock.advance()
+            self.assertEqual(api.callback(0, 0x100, mod_vk), 73)
+            self.clock.advance()
+            self.assertEqual(api.callback(0, 0x101, mod_vk), 73)
+        self.assertEqual((api.mod_calls, api.alt_calls), (0, 0))
+
+        # Inject stale Left Alt down without up; live_modifiers says Alt is False,
+        # so alt_sides() is skipped and (False, False) prevents stale hotkey firing.
+        self.clock.advance()
+        api.callback(0, 0x100, 0xA4)
+        self.clock.advance()
+        self.assertEqual(api.callback(0, 0x100, ord('S')), 73)
+        self.assertEqual((api.mod_calls, api.alt_calls), (1, 0))
+        self.assertTrue(gate.commands.empty())
+
+        # Alt KEY_DOWN queries both modifiers() and alt_sides() and triggers Left Alt+S.
+        api.mod_state = (True, False, False)
+        api.alt_state = (True, False)
+        self.clock.advance()
+        self.assertEqual(api.callback(0, 0x100, ord('S')), 1)
+        self.assertEqual((api.mod_calls, api.alt_calls), (2, 1))
+        self.assertEqual(gate.commands.get_nowait(), 'hud:speed')
+
+        # Subsequent KEY_UP is consumed without querying modifiers() or alt_sides().
+        self.clock.advance()
+        self.assertEqual(api.callback(0, 0x101, ord('S')), 1)
+        self.assertEqual((api.mod_calls, api.alt_calls), (2, 1))
+
+    def test_windows_api_caches_pointers_and_uses_key_and_synthetic(self):
+        import ctypes as C
+        from ctypes import wintypes as W
+        from elite_access.windows import ED_SYNTHETIC_EXTRA_INFO
+        from elite_access.windows_input_observer import _WindowsAPI
+
+        api = _WindowsAPI.__new__(_WindowsAPI)
+        api.C, api.W = C, W
+        class Raw(C.Structure):
+            _fields_ = [('vk', W.DWORD), ('scan', W.DWORD), ('flags', W.DWORD),
+                        ('time', W.DWORD), ('extra', C.c_size_t)]
+        normal = Raw(65, 0, 0, 0, 0)
+        synth = Raw(66, 0, 0, 0, ED_SYNTHETIC_EXTRA_INFO)
+        self.assertEqual(api.key(C.addressof(normal)), 65)
+        dword_ptr = api._dword_ptr
+        self.assertEqual(api.key(C.addressof(synth)), 66)
+        self.assertIs(api._dword_ptr, dword_ptr)
+        self.assertEqual(api.key_and_synthetic(C.addressof(normal)), (65, False))
+        kbd_ptr = api._kbd_struct_ptr
+        self.assertEqual(api.key_and_synthetic(C.addressof(synth)), (66, True))
+        self.assertIs(api._kbd_struct_ptr, kbd_ptr)
+
+        class _CombinedAPI(FakeAPI):
+            def __init__(self):
+                super().__init__()
+                self.combined_calls = 0
+
+            def key(self, value):
+                raise AssertionError('key() should not be called when key_and_synthetic exists')
+
+            def key_and_synthetic(self, value):
+                self.combined_calls += 1
+                return value
+
+        comb = _CombinedAPI()
+        obs = WindowsInputObserver(
+            CONTEXT, self.owner,
+            owner_check=lambda _c, _h: True,
+            stop=threading.Event(),
+            _api_factory=lambda: comb,
+            _clock_ns=self.clock,
+        )
+        obs.start()
+        self.addCleanup(lambda: obs.stop(1))
+        epoch_before = obs.gate.status()['epoch']
+        self.clock.advance()
+        self.assertEqual(comb.callback(0, 0x100, (65, True)), 73)
+        self.assertEqual(obs.gate.status()['epoch'], epoch_before)
+        self.clock.advance()
+        self.assertEqual(comb.callback(0, 0x100, (65, False)), 73)
+        self.assertEqual(obs.gate.status()['epoch'], epoch_before + 1)
+        self.assertEqual(comb.combined_calls, 2)

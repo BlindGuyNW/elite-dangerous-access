@@ -9,11 +9,14 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 from typing import Any, Iterator
 
-from .protocol import Observation, SOURCES, utc_now
+from .protocol import Observation, ProtocolError, SOURCES, _text, parse_timestamp, utc_now
 
 MAX_RECORD_BYTES = 16 * 1024 * 1024
+_BATCH_COMMIT_COUNT = 32
+_BATCH_COMMIT_INTERVAL_S = 0.25
 
 
 class TraceError(RuntimeError):
@@ -73,6 +76,19 @@ class FileLease:
 
 def _validate_record(value: Any) -> dict[str, Any]:
     return Observation.from_dict(value).to_dict()
+
+
+def _validate_and_freeze_payload(payload: Any) -> tuple[str, dict[str, Any]]:
+    if not isinstance(payload, dict):
+        raise ProtocolError("payload must be an object")
+    try:
+        payload_json = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        frozen_payload = json.loads(payload_json)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ProtocolError("payload must contain finite JSON values") from exc
+    if frozen_payload != payload:
+        raise ProtocolError("payload must use JSON object keys and values")
+    return payload_json, frozen_payload
 
 
 @dataclass
@@ -160,6 +176,8 @@ class TraceStore:
         self._lease = FileLease(self.directory / ".writer.lock")
         self._stream = None
         self._db = None
+        self._pending_commits = 0
+        self._first_uncommitted_mono = 0.0
         try:
             existing = replay(self.path, strict=True) if self.path.exists() else ReplayResult()
             if existing.records and (existing.build_id, existing.session_id) != (build_id, session_id):
@@ -184,25 +202,39 @@ class TraceStore:
             self.close()
             raise
 
-    def _index(self, record: dict[str, Any], offset: int, raw: bytes) -> None:
+    def _index(self, record: dict[str, Any], offset: int, raw: bytes, *, payload_json: str | None = None) -> None:
+        if payload_json is None:
+            payload_json = json.dumps(record["payload"], ensure_ascii=False, allow_nan=False)
         self._db.execute("INSERT INTO observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                          (record["seq"], record["source"], record["kind"], record["observed_at"],
-                          offset, len(raw), hashlib.sha256(raw).hexdigest(),
-                          json.dumps(record["payload"], ensure_ascii=False, allow_nan=False)))
+                          offset, len(raw), hashlib.sha256(raw).hexdigest(), payload_json))
+
+    def _commit_pending(self) -> None:
+        if self._db is not None and self._pending_commits > 0:
+            self._db.commit()
+            self._pending_commits = 0
+            self._first_uncommitted_mono = 0.0
 
     def append(self, source: str, kind: str, payload: dict[str, Any], *, observed_at: str | None = None) -> dict[str, Any]:
         with self._guard:
             if self._closed or self._broken:
                 raise TraceError("Trace is closed or requires recovery")
+            ts = observed_at or utc_now()
+            _text(self.build_id, "build_id", limit=256)
+            _text(self.session_id, "session_id", limit=256)
+            _text(kind, "kind", limit=128)
+            if observed_at:
+                parse_timestamp(ts)
+            if not isinstance(source, str) or source not in SOURCES:
+                raise ProtocolError("unknown observation source")
+            # Validate and freeze mutable caller payload once, reusing payload_json for indexing.
+            payload_json, frozen_payload = _validate_and_freeze_payload(payload)
             record = {"schema": 1, "build_id": self.build_id, "session_id": self.session_id,
-                      "seq": self._seq + 1, "observed_at": observed_at or utc_now(),
-                      "source": source, "kind": kind, "payload": payload}
-            _validate_record(record)
+                      "seq": self._seq + 1, "observed_at": ts,
+                      "source": source, "kind": kind, "payload": frozen_payload}
             raw = (json.dumps(record, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
             if len(raw) > MAX_RECORD_BYTES:
                 raise ValueError("Observation exceeds record size limit")
-            # Freeze mutable caller input to the bytes that actually reach the trace.
-            record = json.loads(raw)
             if os.fstat(self._stream.fileno()).st_size != self._expected_size:
                 self._broken = True
                 raise TraceIntegrityError("Trace size changed outside this writer")
@@ -212,8 +244,21 @@ class TraceStore:
                 self._stream.flush()
                 if self.durable:
                     os.fsync(self._stream.fileno())
-                self._index(record, offset, raw)
-                self._db.commit()
+                self._index(record, offset, raw, payload_json=payload_json)
+                if self.durable:
+                    self._db.commit()
+                    self._pending_commits = 0
+                    self._first_uncommitted_mono = 0.0
+                else:
+                    now = time.monotonic()
+                    if self._pending_commits == 0:
+                        self._first_uncommitted_mono = now
+                    self._pending_commits += 1
+                    if (self._pending_commits >= _BATCH_COMMIT_COUNT
+                            or (now - self._first_uncommitted_mono) >= _BATCH_COMMIT_INTERVAL_S):
+                        self._db.commit()
+                        self._pending_commits = 0
+                        self._first_uncommitted_mono = 0.0
                 self._seq += 1
                 self._expected_size += len(raw)
             except BaseException:
@@ -227,6 +272,7 @@ class TraceStore:
         with self._guard:
             if self._closed or self._broken:
                 raise TraceError("Trace is closed or requires recovery")
+            self._commit_pending()
             clauses, parameters = [], []
             for column, value in (("source", source), ("kind", kind)):
                 if value is not None:
@@ -253,6 +299,8 @@ class TraceStore:
                 os.fsync(self._stream.fileno())
             if self._db is not None:
                 self._db.commit()
+                self._pending_commits = 0
+                self._first_uncommitted_mono = 0.0
 
     def close(self) -> None:
         with self._guard:
@@ -272,6 +320,9 @@ class TraceStore:
                             self._db.commit()
                         except (OSError, sqlite3.Error):
                             pass
+                        finally:
+                            self._pending_commits = 0
+                            self._first_uncommitted_mono = 0.0
             finally:
                 try:
                     if self._db is not None:
