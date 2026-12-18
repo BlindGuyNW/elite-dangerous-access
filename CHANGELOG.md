@@ -6,6 +6,20 @@ Notable player-facing updates and milestones for **EliteDangerousAccess**.
 
 ---
 
+## [1.0.0-beta.3] - 2026-12-18
+
+### Highlights
+
+- **Built-In Verified Auto-Updater:** Portable Windows builds can now check for and install updates directly from the `Latest` release on GitHub—including newer hotfix uploads that reuse the same version tag—without ever downgrading. The launcher checks automatically in the background on startup (configurable on the **Mod** tab, enabled by default) and never steals focus while you are playing, launching the game, or using another window. You can also check manually anytime with **Check for Updates** or the read-only command `python access.py --check-update` (exit codes: `0` up to date, `10` update available, `1` error). Before replacing any files, downloads are verified over Windows HTTPS/TLS (OS root certificates and revocation checks, restricted to official GitHub hosts) and SHA-256 checksums. Your `runtime/` folder (saved settings and logs) is preserved, failed updates roll back automatically, read-only install folders (such as `Program Files`) prompt for Windows administrator approval (UAC) and restart the launcher at standard permissions, and only the launcher restarts while Elite Dangerous stays running. Source/Git checkouts remain check-only (`git pull`). *(Existing `v1.0.0-beta.2` users should download `v1.0.0-beta.3` manually once; automatic in-place updates activate starting from this release, which now ships with `RELEASE-MANIFEST.json` alongside the ZIP and `SHA256SUMS.txt`.)*
+- **Faster, Smoother Menu & Cockpit Response:**
+  - **Steadier Reading While Menus Stay Open:** Reduced sudden pauses and retries when browsing menus, keeping game-screen updates flowing smoothly between keypresses.
+  - **Quicker Busy Screens:** Starport Services, maps, and cockpit flight displays respond faster because the mod now skips hidden or off-screen elements instead of scanning them every time.
+  - **Faster Menu & Mission Text:** Required in-game labels are now fetched together in one batch, and labels that will not be spoken are skipped, so menus and mission lists appear sooner.
+  - **Keyboard Input Comes First:** Background refreshes now step aside while you are actively moving through a menu, and screens you are not currently using are no longer refreshed in advance.
+  - **Lighter Background CPU & Disk Use:** Routine log entries are saved in small groups instead of one at a time, your detected Windows language is remembered instead of checked repeatedly, and unnecessary keyboard checks are skipped while nothing is being pressed.
+
+---
+
 ## [1.0.0-beta.2] - 2026-12-17
 
 ### Hotfix Highlights
