@@ -23,6 +23,7 @@ ERROR_WINHTTP_SECURE_CERT_REV_FAILED, ERROR_WINHTTP_SECURE_CERT_REVOKED = 12057,
 ERROR_WINHTTP_SECURE_FAILURE = 12175
 HARD_FAIL_CERT_ERRORS: frozenset[int] = frozenset({12037, 12038, 12044, 12045, 12157, 12169, 12170, 12175, 12179})
 WINHTTP_CALLBACK_STATUS_SECURE_FAILURE = 0x00010000
+WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS = 0xFFFFFFFF
 WINHTTP_CALLBACK_STATUS_FLAG_CERT_REV_FAILED = 0x00000001
 WINHTTP_CALLBACK_STATUS_FLAG_CERT_REVOKED = 0x00000004
 _INVALID_STATUS_CALLBACK = (1 << (ctypes.sizeof(ctypes.c_void_p) * 8)) - 1
@@ -279,7 +280,7 @@ class WinHttpClient:
         finally:
             if req and cb_registered:
                 with suppress(Exception):
-                    dll.WinHttpSetStatusCallback(req, _NULL_STATUS_CALLBACK, 0, 0)
+                    dll.WinHttpSetStatusCallback(req, _NULL_STATUS_CALLBACK, WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, 0)
             for handle in (req, conn, session):
                 if handle:
                     dll.WinHttpCloseHandle(handle)

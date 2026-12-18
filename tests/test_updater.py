@@ -129,6 +129,7 @@ class _FakeWinHttpDll:
         self.status_cb = None
         self.callbacks_registered = 0
         self.callbacks_cleared = 0
+        self.clear_flags: list[int] = []
         self.options: list[tuple[int, int, int]] = []
         self.closed: list[int] = []
         self.open_access_types: list[int] = []
@@ -170,6 +171,7 @@ class _FakeWinHttpDll:
     def WinHttpSetStatusCallback(self, r, cb, flags, reserved):
         if not cb:
             self.callbacks_cleared += 1
+            self.clear_flags.append(int(flags))
             self.status_cb = None
         else:
             self.callbacks_registered += 1
@@ -378,6 +380,7 @@ class TestUpdaterHttp(unittest.TestCase):
         self.assertEqual(dll.send_calls, 2)
         self.assertEqual(dll.callbacks_registered, 2)
         self.assertEqual(dll.callbacks_cleared, 2)
+        self.assertEqual(dll.clear_flags, [0xFFFFFFFF, 0xFFFFFFFF])
         self.assertEqual(dll.options.count((303, 31, 0)), 2)
         self.assertEqual(dll.options.count((303, 79, 1)), 1)
 
@@ -415,7 +418,9 @@ class TestUpdaterHttp(unittest.TestCase):
             cb = updater_http._STATUS_CALLBACK_TYPE(lambda *_a: None)
             prev = dll.WinHttpSetStatusCallback(session, cb, updater_http.WINHTTP_CALLBACK_STATUS_SECURE_FAILURE, 0)
             self.assertNotEqual(prev, updater_http._INVALID_STATUS_CALLBACK)
-            clear_prev = dll.WinHttpSetStatusCallback(session, updater_http._NULL_STATUS_CALLBACK, 0, 0)
+            clear_prev = dll.WinHttpSetStatusCallback(
+                session, updater_http._NULL_STATUS_CALLBACK, updater_http.WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS, 0,
+            )
             self.assertNotEqual(clear_prev, updater_http._INVALID_STATUS_CALLBACK)
         finally:
             dll.WinHttpCloseHandle(session)
@@ -684,8 +689,12 @@ class TestUpdaterApply(unittest.TestCase):
             self.assertEqual((src_dir / 'a.txt').read_text(encoding='utf-8'), 'alpha')
             self.assertEqual((src_dir / 'b.txt').read_text(encoding='utf-8'), 'beta')
 
-            # Cross-volume apply stages locally inside target so source stays untouched.
+            # Cross-volume apply stages locally inside target so source stays untouched,
+            # and cleans up leftover stale backup/stage dirs on success.
             target = _make_portable_dir(root / 'target_xv', '1.0.0')
+            (target / f'{updater_apply.BACKUP_PREFIX}stale1').mkdir()
+            (target / f'{updater_apply.STAGE_PREFIX}stale2').mkdir()
+            (target / 'user_keep').mkdir()
             source = _make_portable_dir(root / 'source_xv', '1.1.0')
             expected = updater_apply.compute_content_sha256(source)
             with mock.patch.object(updater_apply, '_same_volume', return_value=False):
@@ -695,7 +704,8 @@ class TestUpdaterApply(unittest.TestCase):
             self.assertTrue(res['ok'], res)
             self.assertEqual((target / 'src' / 'mod.py').read_text(encoding='utf-8'), "VERSION = '1.1.0'\n")
             self.assertTrue((source / 'src' / 'mod.py').is_file())
-            self.assertFalse(any(p.name.startswith(updater_apply.STAGE_PREFIX) for p in target.iterdir()))
+            self.assertFalse(any(p.name.startswith((updater_apply.STAGE_PREFIX, updater_apply.BACKUP_PREFIX)) for p in target.iterdir()))
+            self.assertTrue((target / 'user_keep').is_dir())
 
     def test_wait_and_relaunch_and_standalone_cli(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1104,6 +1114,21 @@ class TestUpdaterCore(unittest.TestCase):
             with self.assertRaises(updater.UpdateCancelledError):
                 updater.download_and_stage_update(chk_ok, transport=tr_ok, staging_parent=stage_parent, cancel_event=ev)
             self.assertEqual(list(stage_parent.iterdir()), [])
+
+            # Late cancel after extract / during hash verification or runner staging aborts and cleans up
+            for hook_name in ('_safe_extract_zip', 'compute_content_sha256', '_stage_runner'):
+                ev_late = threading.Event()
+                real_fn = getattr(updater, hook_name)
+
+                def _cancel_after(*a, _real=real_fn, _ev=ev_late, **kw):
+                    out = _real(*a, **kw)
+                    _ev.set()
+                    return out
+
+                with self.subTest(late_cancel=hook_name), mock.patch.object(updater, hook_name, side_effect=_cancel_after):
+                    with self.assertRaises(updater.UpdateCancelledError):
+                        updater.download_and_stage_update(chk_ok, transport=tr_ok, staging_parent=stage_parent, cancel_event=ev_late)
+                self.assertEqual(list(stage_parent.iterdir()), [])
 
     def test_consume_result_and_stale_cleanup_safety(self) -> None:
         with tempfile.TemporaryDirectory() as fake_tmp, tempfile.TemporaryDirectory() as outside:

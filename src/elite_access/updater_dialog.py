@@ -332,7 +332,12 @@ class UpdateDialog(wx.Dialog):
                 progress_cb=_progress,
                 cancel_event=self._cancel_event,
             )
-            if self._closed or not self._safe_call_after(self._on_staged, staged):
+            if self._closed:
+                shutil.rmtree(staged.staging_root, ignore_errors=True)
+            elif self._cancel_event.is_set():
+                shutil.rmtree(staged.staging_root, ignore_errors=True)
+                self._safe_call_after(self._on_cancelled)
+            elif not self._safe_call_after(self._on_staged, staged):
                 shutil.rmtree(staged.staging_root, ignore_errors=True)
         except UpdateCancelledError:
             self._safe_call_after(self._on_cancelled)
@@ -377,6 +382,10 @@ class UpdateDialog(wx.Dialog):
     def _on_staged(self, staged: StagedUpdate) -> None:
         if self._closed:
             shutil.rmtree(staged.staging_root, ignore_errors=True)
+            return
+        if self._cancel_event.is_set():
+            shutil.rmtree(staged.staging_root, ignore_errors=True)
+            self._on_cancelled()
             return
         self.staged_update = staged
         self.gauge.SetValue(100)

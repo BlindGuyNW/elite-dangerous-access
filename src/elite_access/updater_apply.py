@@ -285,6 +285,16 @@ def _rmdir_if_empty(path: Path | None) -> None:
                 path.rmdir()
 
 
+def _cleanup_target_work_dirs(target: Path, *, exclude: Path | None = None) -> None:
+    prefixes = (BACKUP_PREFIX.casefold(), STAGE_PREFIX.casefold())
+    with suppress(OSError):
+        for entry in target.iterdir():
+            if exclude is not None and entry == exclude:
+                continue
+            if entry.name.casefold().startswith(prefixes) and not _is_link_or_junction(entry) and entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+
+
 def apply_staged_update(
     *, target: Path, source: Path, expected_content_sha256: str, wait_pid: int = 0,
     pid_timeout_s: float = 20.0, lock_retry_timeout_s: float = 20.0, receipt: dict[str, Any] | None = None,
@@ -358,6 +368,7 @@ def apply_staged_update(
             result['error'] = f'{swap_err} (rollback errors: {"; ".join(rb_errs)})' if rb_errs else str(swap_err)
             return result
         shutil.rmtree(backup_dir, ignore_errors=True)
+        _cleanup_target_work_dirs(target, exclude=copied_stage)
         result['ok'] = True
         return result
     except Exception as err:

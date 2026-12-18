@@ -446,10 +446,37 @@ class LauncherWindowTests(unittest.TestCase):
                     unsched_staged = StagedUpdate(unsched_stage, unsched_stage, unsched_stage / 'a.zip', unsched_stage / 'p.exe', unsched_stage / 's.py',
                                                   unsched_stage / 'd.json', unsched_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
                     dlg2._closed = False
+                    dlg2._cancel_event.clear()
                     dlg2._download_fn = Mock(return_value=unsched_staged)
                     with patch.object(dlg2, '_safe_call_after', return_value=False):
                         dlg2._run_download()
                     self.assertFalse(unsched_stage.exists())
+
+                    # Late cancel before _on_staged deletes staging_root, keeps staged_update=None, routes to _on_cancelled.
+                    lc_stage = Path(tempfile.mkdtemp(prefix='eda-update-lc-'))
+                    lc_staged = StagedUpdate(lc_stage, lc_stage, lc_stage / 'a.zip', lc_stage / 'p.exe', lc_stage / 's.py',
+                                             lc_stage / 'd.json', lc_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
+                    dlg2.staged_update = None
+                    dlg2._cancel_event.set()
+                    with patch.object(dlg2, 'EndModal') as end_modal, \
+                         patch.object(dlg2, '_on_cancelled') as on_cancelled:
+                        dlg2._on_staged(lc_staged)
+                    self.assertFalse(lc_stage.exists())
+                    self.assertIsNone(dlg2.staged_update)
+                    end_modal.assert_not_called()
+                    on_cancelled.assert_called_once()
+
+                    # Late cancel right as _download_fn returns in _run_download cleans up and schedules _on_cancelled.
+                    lcr_stage = Path(tempfile.mkdtemp(prefix='eda-update-lcr-'))
+                    lcr_staged = StagedUpdate(lcr_stage, lcr_stage, lcr_stage / 'a.zip', lcr_stage / 'p.exe', lcr_stage / 's.py',
+                                              lcr_stage / 'd.json', lcr_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
+                    dlg2._download_fn = Mock(return_value=lcr_staged)
+                    dlg2._cancel_event.set()
+                    scheduled: list = []
+                    with patch.object(dlg2, '_safe_call_after', side_effect=lambda fn, *a: (scheduled.append(fn), True)[1]):
+                        dlg2._run_download()
+                    self.assertFalse(lcr_stage.exists())
+                    self.assertEqual(scheduled, [dlg2._on_cancelled])
                 finally:
                     dlg2.Destroy()
 

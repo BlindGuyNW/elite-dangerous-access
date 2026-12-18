@@ -412,7 +412,9 @@ def download_and_stage_update(
         _require(remote.zip_size <= 0 or resp.bytes_read == remote.zip_size, '다운로드한 파일 크기가 일치하지 않습니다.', 'Downloaded file size mismatch.')
         _require(resp.sha256.lower() == expected_zip, '다운로드한 파일의 SHA-256 해시가 일치하지 않습니다.', 'Downloaded ZIP SHA-256 mismatch.')
         payload_dir = _safe_extract_zip(zip_path, staging_root / 'extract', cancel_event=cancel_event)
+        _check_cancel(cancel_event)
         actual_sha = compute_content_sha256(payload_dir)
+        _check_cancel(cancel_event)
         _require(not remote.manifest_content_sha256 or actual_sha == remote.manifest_content_sha256.lower(),
                  '추출된 파일의 콘텐츠 해시가 매니페스트와 다릅니다.', 'Extracted content SHA-256 mismatch against manifest.')
         info = read_json(payload_dir / PORTABLE_BUILD_INFO_NAME, encoding='utf-8-sig')
@@ -421,6 +423,7 @@ def download_and_stage_update(
         _require(info.get('content_sha256') is None or _opt_sha(info.get('content_sha256')) == actual_sha,
                  '추출된 파일의 콘텐츠 해시가 빌드 정보와 다릅니다.', 'Extracted content SHA-256 mismatch against build info.')
         applier_py, applier_script = _stage_runner(payload_dir, staging_root)
+        _check_cancel(cancel_event)
         done_file, receipt_file, is_hotfix = staging_root / 'update-done.json', staging_root / 'receipt.json', result.status == 'hotfix_available'
         atomic_json(receipt_file, {
             'tag': remote.tag, 'version': remote.version, 'zip_name': remote.zip_name,
