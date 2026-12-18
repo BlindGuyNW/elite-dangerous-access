@@ -283,9 +283,10 @@ class UIRootViewBuildersMixin:
             for v in playlist.values():
                 if isinstance(v, dict):
                     pl_count += 1
-                    t_str = tr(v.get('title') or v.get('name'))
-                    if t_str and len(pl_titles) < 6:
-                        pl_titles.append(t_str)
+                    if len(pl_titles) < 6:
+                        t_str = tr(v.get('title') or v.get('name'))
+                        if t_str:
+                            pl_titles.append(t_str)
         elif isinstance(playlist, list):
             pl_count = len(playlist)
             pl_titles = self._flatten_translated_values(session, game, playlist, max_items=6)
@@ -323,18 +324,19 @@ class UIRootViewBuildersMixin:
             def _collect_nav(d: Any, depth: int = 0) -> None:
                 if depth > 3 or not isinstance(d, dict):
                     return
-                lbl = tr(d.get('label') or d.get('title') or d.get('name'))
-                if lbl and ('enabled' in d or 'selectable' in d or 'available' in d):
-                    raw_en = d.get('enabled')
-                    if raw_en is None:
-                        raw_en = d.get('selectable')
-                    if raw_en is None:
-                        raw_en = d.get('available')
-                    en = True if raw_en is None else bool(raw_en)
-                    target = avail if en else unavail
-                    if lbl not in target and len(target) < 16:
-                        target.append(lbl)
-                    return
+                if 'enabled' in d or 'selectable' in d or 'available' in d:
+                    lbl = tr(d.get('label') or d.get('title') or d.get('name'))
+                    if lbl:
+                        raw_en = d.get('enabled')
+                        if raw_en is None:
+                            raw_en = d.get('selectable')
+                        if raw_en is None:
+                            raw_en = d.get('available')
+                        en = True if raw_en is None else bool(raw_en)
+                        target = avail if en else unavail
+                        if lbl not in target and len(target) < 16:
+                            target.append(lbl)
+                        return
                 for v in d.values():
                     if isinstance(v, dict):
                         _collect_nav(v, depth + 1)
@@ -367,9 +369,11 @@ class UIRootViewBuildersMixin:
         missions_blk = tx.get('Missions') if isinstance(tx.get('Missions'), dict) else {}
         m_titles: list[str] = []
         for mv in missions_blk.values():
+            if len(m_titles) >= 12:
+                break
             if isinstance(mv, dict):
                 mt = tr(mv.get('missionTitle') or mv.get('title') or mv.get('name'))
-                if mt and mt not in m_titles and len(m_titles) < 12:
+                if mt and mt not in m_titles:
                     m_titles.append(mt)
 
         mdet = tx.get('MissionDetails') or raw_ep.get('MissionDetails') or {}
