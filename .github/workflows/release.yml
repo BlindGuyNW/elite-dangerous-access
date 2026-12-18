@@ -103,6 +103,7 @@ jobs:
           path: |
             build/portable/EliteDangerousAccess-v${{ steps.meta.outputs.version }}-win64-portable.zip
             build/portable/SHA256SUMS.txt
+            build/portable/RELEASE-MANIFEST.json
 
       - name: Create or update GitHub Draft Release on tag push
         if: github.ref_type == 'tag'
@@ -116,12 +117,13 @@ jobs:
           $ver = $env:RELEASE_VERSION
           $zip = "build/portable/EliteDangerousAccess-v$ver-win64-portable.zip"
           $sha = 'build/portable/SHA256SUMS.txt'
+          $manifest = 'build/portable/RELEASE-MANIFEST.json'
           & gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            & gh release upload $tag $zip $sha --clobber
+            & gh release upload $tag $zip $sha $manifest --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
-            $ghArgs = @('release', 'create', $tag, $zip, $sha, '--draft', '--title', "EliteDangerousAccess $tag", '--generate-notes')
+            $ghArgs = @('release', 'create', $tag, $zip, $sha, $manifest, '--draft', '--title', "EliteDangerousAccess $tag", '--generate-notes')
             if ($env:IS_PRERELEASE -eq 'true') {
               $ghArgs += '--prerelease'
             }

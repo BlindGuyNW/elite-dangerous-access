@@ -33,6 +33,14 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
      - **Navigation & Ship Toggles (right-hand toggles on `Left Ctrl` to avoid combat `Shift` conflicts):** `Ctrl+J` Frame Shift Drive (Jump / Supercruise), `Ctrl+H` Supercruise only (and SRV Recall/Dismiss Ship), `Ctrl+K` Target Next System in Route, `Ctrl+L` Landing Gear, `Ctrl+U` Hardpoints (and SRV Turret), `Ctrl+O` Codex; left-hand toggles `Shift+;` Cargo Scoop, `Shift+M` Combat/Analysis HUD Mode, `Shift+Z` Flight/Drive Assist, `Shift+Delete` Silent Running; maps on `` ` `` (grave) Galaxy Map and `\` System Map; `Z` Previous Page.
      - **Safety, SRV & NVDA Protection:** Unbinds **Jettison All Cargo**, bare `Left Shift`, and visual-only lights/night-vision keys that conflict with NVDA (`Insert` and Numpad), disables mouse drift, aligns SRV driving to `W`/`S`/`A`/`D` with `I`/`K` air pitch, `F` vertical thrusters, `R` reverse, and `I`/`K`/`J`/`L` turret aim, pre-binds FSS/DSS keys (`Space`, `E`/`Q`, `I`/`K`/`J`/`L`), and moves fighter orders onto `Ctrl+5` through `Ctrl+-`.
 
+### Keeping the Mod Up to Date
+
+1. **Automatic & Manual Checks:** On startup, the launcher checks the GitHub `Latest` release automatically (toggle **Auto-check for updates on startup** in settings; enabled by default). You can also open the **Mod** tab and press **Check for Updates** anytime.
+2. **Verified In-Place Updates (Portable Builds):** The updater detects both newer versions and newer same-tag hotfixes (comparing content/ZIP SHA-256 hashes and build timestamps without downgrading). It verifies GitHub downloads with Windows TLS (OS root CA, OCSP/CRL revocation check, strict GitHub host allowlist) and SHA-256 before replacing files in place, preserves `runtime/` (settings and logs), and rolls back automatically if replacement fails.
+3. **No Game Interruption:** The updater asks for confirmation first and never steals focus while you are playing or when the launcher is in the background. After updating, only the launcher restarts while Elite Dangerous stays running.
+4. **Read-Only Folders:** If installed in a read-only folder such as `Program Files`, Windows prompts for administrator approval (UAC) to swap the files, then relaunches the launcher with standard user permissions.
+5. **Source Checkouts & CLI Check:** Source/Git checkouts are check-only—use `git pull` instead. For a read-only CLI check, run `python access.py --check-update` (exit code `0` up to date, `10` update available, `1` error).
+
 ---
 
 ## 3. Entering Solo Play & Getting a Feel for Ship Movement

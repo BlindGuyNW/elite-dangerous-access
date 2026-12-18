@@ -45,6 +45,10 @@ class PortableReleasePipelineTests(unittest.TestCase):
         self.assertIn('prism.dll', ps1)
         self.assertNotIn('nvdaControllerClient.dll', ps1)
         self.assertIn('SHA256SUMS.txt', ps1)
+        self.assertIn('RELEASE-MANIFEST.json', ps1)
+        self.assertIn('content_sha256', ps1)
+        self.assertIn('managed_entries', ps1)
+        self.assertIn('compute_content_sha256', ps1)
         self.assertIn('SMOKE_OK', ps1)
 
     def test_release_workflow_gates_on_bilingual_offline_ci_and_creates_draft(self):
@@ -56,13 +60,15 @@ class PortableReleasePipelineTests(unittest.TestCase):
         self.assertIn('REF_NAME: ${{ github.ref_name }}', yml)
         self.assertIn('INPUT_VERSION: ${{ inputs.version }}', yml)
         self.assertIn('^[0-9]+\\.[0-9]+\\.[0-9]+', yml)
-        self.assertIn('gh release upload $tag $zip $sha --clobber', yml)
+        self.assertIn('gh release upload $tag $zip $sha $manifest --clobber', yml)
         self.assertIn('$ghArgs', yml)
+        self.assertIn("$zip, $sha, $manifest, '--draft'", yml)
         self.assertNotIn('$args =', yml)
         self.assertNotIn("'${{ inputs.version }}'", yml)
         self.assertNotIn("'${{ github.ref_name }}'", yml)
         self.assertIn('--draft', yml)
         self.assertIn('SHA256SUMS.txt', yml)
+        self.assertIn('RELEASE-MANIFEST.json', yml)
 
 
 if __name__ == '__main__':
