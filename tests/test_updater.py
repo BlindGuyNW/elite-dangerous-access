@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import ctypes
 from dataclasses import replace
+import errno
 import hashlib
 import io
 import json
@@ -620,6 +621,82 @@ class TestUpdaterApply(unittest.TestCase):
             self.assertFalse(res_rb_fail['rolled_back'])
             self.assertIn('rollback errors', res_rb_fail['error'])
 
+            # Rollback removal retries transient PermissionError locks and restores cleanly
+            source4 = _make_portable_dir(root / 'source4', '1.4.0', extra_files={'z_fail.txt': b'boom4'})
+            expected4 = updater_apply.compute_content_sha256(source4)
+            real_remove = updater_apply._remove_path
+            rm_attempts = {'n': 0}
+
+            def flaky_remove(path: Path) -> None:
+                if Path(path) == target / 'src':
+                    rm_attempts['n'] += 1
+                    if rm_attempts['n'] < 3:
+                        raise PermissionError('av lock')
+                return real_remove(path)
+
+            def fail_on_z4(src, dst):
+                if Path(src) == source4 / 'z_fail.txt' and Path(dst) == target / 'z_fail.txt':
+                    raise OSError('disk error')
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.os, 'replace', side_effect=fail_on_z4), \
+                 mock.patch.object(updater_apply, '_remove_path', side_effect=flaky_remove), \
+                 mock.patch.object(updater_apply.time, 'sleep', return_value=None):
+                res_rb_retry = updater_apply.apply_staged_update(
+                    target=target, source=source4, expected_content_sha256=expected4, lock_retry_timeout_s=5.0,
+                )
+            self.assertFalse(res_rb_retry['ok'])
+            self.assertTrue(res_rb_retry['rolled_back'], res_rb_retry)
+            self.assertGreaterEqual(rm_attempts['n'], 3)
+            self.assertEqual((target / 'src' / 'mod.py').read_text(encoding='utf-8'), "VERSION = '1.1.0'\n")
+
+    def test_exdev_nondestructive_retry_and_cross_volume_staging(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_dir = root / 'src_pkg'
+            src_dir.mkdir()
+            (src_dir / 'a.txt').write_text('alpha', encoding='utf-8')
+            (src_dir / 'b.txt').write_text('beta', encoding='utf-8')
+            dst_dir = root / 'dst_pkg'
+
+            real_copytree = updater_apply.shutil.copytree
+            attempts = {'n': 0}
+
+            def flaky_copytree(s, d, *a, **kw):
+                attempts['n'] += 1
+                if attempts['n'] == 1:
+                    Path(d).mkdir(parents=True, exist_ok=True)
+                    (Path(d) / 'a.txt').write_text('partial', encoding='utf-8')
+                    raise PermissionError('transient lock on b.txt')
+                return real_copytree(s, d, *a, **kw)
+
+            def raise_exdev(s, d):
+                raise OSError(errno.EXDEV, 'Invalid cross-device link')
+
+            with mock.patch.object(updater_apply.os, 'replace', side_effect=raise_exdev), \
+                 mock.patch.object(updater_apply.shutil, 'copytree', side_effect=flaky_copytree), \
+                 mock.patch.object(updater_apply.time, 'sleep', return_value=None):
+                updater_apply._move_with_retry(src_dir, dst_dir, time.monotonic() + 5.0)
+            self.assertEqual(attempts['n'], 2)
+            self.assertEqual((dst_dir / 'a.txt').read_text(encoding='utf-8'), 'alpha')
+            self.assertEqual((dst_dir / 'b.txt').read_text(encoding='utf-8'), 'beta')
+            # Source directory remains completely intact for safe retries.
+            self.assertEqual((src_dir / 'a.txt').read_text(encoding='utf-8'), 'alpha')
+            self.assertEqual((src_dir / 'b.txt').read_text(encoding='utf-8'), 'beta')
+
+            # Cross-volume apply stages locally inside target so source stays untouched.
+            target = _make_portable_dir(root / 'target_xv', '1.0.0')
+            source = _make_portable_dir(root / 'source_xv', '1.1.0')
+            expected = updater_apply.compute_content_sha256(source)
+            with mock.patch.object(updater_apply, '_same_volume', return_value=False):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected, elevated_toctou_copy=False,
+                )
+            self.assertTrue(res['ok'], res)
+            self.assertEqual((target / 'src' / 'mod.py').read_text(encoding='utf-8'), "VERSION = '1.1.0'\n")
+            self.assertTrue((source / 'src' / 'mod.py').is_file())
+            self.assertFalse(any(p.name.startswith(updater_apply.STAGE_PREFIX) for p in target.iterdir()))
+
     def test_wait_and_relaunch_and_standalone_cli(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -702,14 +779,17 @@ class TestUpdaterApply(unittest.TestCase):
                 )
             self.assertTrue(json.loads(done_hi.read_text(encoding='utf-8'))['ok'])
 
-            # Standalone subprocess run with empty PYTHONPATH
+            # Standalone subprocess run in isolated mode (-I -X utf8) ignores poisoned PYTHONPATH
             source = _make_portable_dir(root / 'source', '1.0.1')
             expected = updater_apply.compute_content_sha256(source)
             cli_done = root / 'cli-done.json'
+            poison = root / 'poison'
+            poison.mkdir()
+            (poison / 'json.py').write_text("raise RuntimeError('PYTHONPATH hijack')\n", encoding='utf-8')
             env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
-            env['PYTHONPATH'] = ''
+            env['PYTHONPATH'] = str(poison)
             proc = subprocess.run(
-                [sys.executable, str(Path(updater_apply.__file__).resolve()), '--apply', '--no-relaunch',
+                [sys.executable, '-I', '-X', 'utf8', str(Path(updater_apply.__file__).resolve()), '--apply', '--no-relaunch',
                  '--target', str(target), '--source', str(source),
                  '--expected-content-sha256', expected, '--done-file', str(cli_done)],
                 env=env, cwd=str(root), capture_output=True, text=True, timeout=30,
@@ -767,6 +847,18 @@ class TestUpdaterCore(unittest.TestCase):
             inst2 = updater.read_installed_build(port)
             self.assertIsNone(inst2.zip_sha256)
             self.assertIsNone(inst2.receipt_tag)
+
+            # Same-tag receipt with conflicting content_sha256 (manual overlay) is NOT merged
+            port_ov = _make_portable_dir(root / 'port_ov', '1.0.0', include_content_sha=True)
+            real_csha = json.loads((port_ov / updater_apply.PORTABLE_BUILD_INFO_NAME).read_text(encoding='utf-8'))['content_sha256']
+            (port_ov / 'runtime').mkdir()
+            (port_ov / 'runtime' / 'installed-release.json').write_text(json.dumps({
+                'tag': 'v1.0.0', 'zip_sha256': 'e' * 64, 'content_sha256': '0' * 64,
+            }), encoding='utf-8')
+            inst_ov = updater.read_installed_build(port_ov)
+            self.assertEqual(inst_ov.content_sha256, real_csha)
+            self.assertIsNone(inst_ov.zip_sha256)
+            self.assertIsNone(inst_ov.receipt_tag)
 
             # Dev git checkout falls back to pyproject.toml
             dev = root / 'dev'
@@ -890,6 +982,7 @@ class TestUpdaterCore(unittest.TestCase):
                     force_uac=False, popen_fn=lambda cmd, **kw: pop_calls.append((cmd, kw)),
                 )
                 self.assertTrue(lr.launched and not lr.used_uac and not lr.cancelled)
+                self.assertEqual(pop_calls[0][0][1:4], ['-I', '-X', 'utf8'])
                 self.assertEqual(pop_calls[0][1]['cwd'], str(staged.staging_root))
                 self.assertIn('--wait-pid', pop_calls[0][0])
 
@@ -912,8 +1005,10 @@ class TestUpdaterCore(unittest.TestCase):
                 )
                 self.assertTrue(lr_u.launched and lr_u.used_uac and not lr_u.cancelled)
                 self.assertEqual(se_calls[0][0], 'runas')
+                self.assertTrue(se_calls[0][2].startswith('-I -X utf8 '))
                 self.assertIn('--elevated', se_calls[0][2])
                 self.assertIn('--no-relaunch', se_calls[0][2])
+                self.assertEqual(pop_calls[0][0][1:4], ['-I', '-X', 'utf8'])
                 self.assertIn('--wait-relaunch', pop_calls[0][0])
                 self.assertIn('7777', pop_calls[0][0])
                 self.assertIn('--wait-pid', pop_calls[0][0])

@@ -196,10 +196,12 @@ def read_installed_build(project: Path) -> InstalledBuild:
     receipt_tag = receipt_built = None
     receipt = _read_dict_json(p / INSTALLED_RECEIPT_REL)
     r_tag, r_ver = _opt_str(receipt.get('tag')), _opt_str(receipt.get('version'))
-    if receipt and ((r_tag and tag and r_tag == tag) or (r_ver and version and _strip_v(r_ver) == _strip_v(version))):
+    r_csha = _opt_sha(receipt.get('content_sha256'))
+    same_id = (r_tag and tag and r_tag == tag) or (r_ver and version and _strip_v(r_ver) == _strip_v(version))
+    if receipt and same_id and not (content_sha and r_csha and content_sha != r_csha):
         receipt_tag, receipt_built = r_tag or None, _opt_str(receipt.get('built_at_utc')) or None
         zip_sha = zip_sha or _opt_sha(receipt.get('zip_sha256'))
-        content_sha = content_sha or _opt_sha(receipt.get('content_sha256'))
+        content_sha = content_sha or r_csha
         built_at = built_at or (receipt_built or '')
     return InstalledBuild(
         version, tag, _opt_str(info.get('git_commit')), built_at, content_sha, zip_sha,
@@ -481,6 +483,7 @@ def launch_update_applier(
               'close_fds': True, 'creationflags': getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0}
     extra = ['--install-root', install_root] if install_root else []
     apply_args = [
+        '-I', '-X', 'utf8',
         str(staged.applier_script), '--apply', '--target', str(project), '--source', str(staged.payload_dir),
         '--expected-content-sha256', staged.content_sha256, '--wait-pid', str(pid),
         '--done-file', str(staged.done_file), '--receipt-file', str(staged.receipt_file),
@@ -503,7 +506,7 @@ def launch_update_applier(
                 return UpdateApplyLaunchResult(False, True, True, pick('관리자 권한 승인이 취소되었습니다.', 'Administrator elevation was cancelled.'))
             return UpdateApplyLaunchResult(False, False, True, t('관리자 권한 실행에 실패했습니다 (오류 {err}).', 'Failed to launch elevated applier (error {err}).', err=err_code))
         waiter_cmd = [
-            str(staged.applier_python), str(staged.applier_script), '--wait-relaunch', '--target', str(project),
+            str(staged.applier_python), '-I', '-X', 'utf8', str(staged.applier_script), '--wait-relaunch', '--target', str(project),
             '--done-file', str(staged.done_file), '--staging-root', str(staged.staging_root),
             '--elevated-pid', str(elevated_pid), '--wait-pid', str(pid), *extra,
         ]

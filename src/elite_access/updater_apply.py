@@ -207,6 +207,40 @@ def _remove_path(path: Path) -> None:
         shutil.rmtree(path) if (path.is_dir() and not _is_link_or_junction(path)) else path.unlink()
 
 
+def _is_retryable_os_error(err: OSError) -> bool:
+    winerr = getattr(err, 'winerror', None)
+    return (isinstance(err, PermissionError) or winerr in _RETRY_WINERRORS
+            or (winerr is None and getattr(err, 'errno', None) in _RETRY_ERRNOS))
+
+
+def _same_volume(a: Path, b: Path) -> bool:
+    try:
+        return os.stat(a).st_dev == os.stat(b).st_dev
+    except OSError:
+        return a.drive.casefold() == b.drive.casefold() if os.name == 'nt' else False
+
+
+def _copy_nondestructive(src: Path, dst: Path) -> None:
+    if os.path.lexists(dst):
+        _remove_path(dst)
+    if src.is_dir() and not _is_link_or_junction(src):
+        shutil.copytree(src, dst, symlinks=False)
+    else:
+        shutil.copy2(src, dst)
+
+
+def _remove_with_retry(path: Path, deadline: float) -> None:
+    while True:
+        try:
+            _remove_path(path)
+            return
+        except OSError as err:
+            remaining = deadline - time.monotonic()
+            if not _is_retryable_os_error(err) or remaining <= 0:
+                raise
+            time.sleep(min(_LOCK_RETRY_STEP_S, remaining))
+
+
 def _move_with_retry(src: Path, dst: Path, deadline: float) -> None:
     while True:
         try:
@@ -215,16 +249,11 @@ def _move_with_retry(src: Path, dst: Path, deadline: float) -> None:
             except OSError as err:
                 if getattr(err, 'errno', None) != errno.EXDEV and getattr(err, 'winerror', None) != 17:
                     raise
-                if os.path.lexists(dst) and os.path.lexists(src):
-                    _remove_path(dst)
-                shutil.move(str(src), str(dst))
+                _copy_nondestructive(src, dst)
             return
         except OSError as err:
-            winerr = getattr(err, 'winerror', None)
-            retryable = (isinstance(err, PermissionError) or winerr in _RETRY_WINERRORS
-                         or (winerr is None and getattr(err, 'errno', None) in _RETRY_ERRNOS))
             remaining = deadline - time.monotonic()
-            if not retryable or remaining <= 0:
+            if not _is_retryable_os_error(err) or remaining <= 0:
                 raise
             time.sleep(min(_LOCK_RETRY_STEP_S, remaining))
 
@@ -276,7 +305,7 @@ def apply_staged_update(
         if not wait_for_pid_exit(wait_pid, pid_timeout_s):
             raise RuntimeError('timeout waiting for launcher exit')
         effective = source
-        if elevated_toctou_copy:
+        if elevated_toctou_copy or not _same_volume(source, target):
             _ensure_no_symlinks(source)
             copied_stage = target / f'{STAGE_PREFIX}{run_id}'
             shutil.copytree(source, copied_stage, symlinks=False)
@@ -315,7 +344,7 @@ def apply_staged_update(
             rb_deadline = time.monotonic() + max(5.0, min(lock_retry_timeout_s, 20.0))
             for name in reversed(moved_target):
                 try:
-                    _remove_path(target / name)
+                    _remove_with_retry(target / name, rb_deadline)
                 except Exception as err:
                     rb_errs.append(f'remove {name}: {err}')
             for name in reversed(moved_backup):
