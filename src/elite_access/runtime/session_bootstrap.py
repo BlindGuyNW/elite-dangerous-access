@@ -484,6 +484,8 @@ class SessionBootstrapMixin:
                 on_message_finished=self.message_finished,
                 on_focus_interrupted=self.message_interrupted,
             )
+        warning = getattr(self.hotkeys, 'warning', None)
+        self.state['hotkey_warning'] = warning
         self.publish(PRODUCT_ACTIVE)
         self.record('system', 'product_cycle_started', {'context': asdict(self.context), 'menus': self.state['menus'],
                     'official_receipt_contract': OFFICIAL_RECEIPT_CONTRACT})
@@ -492,8 +494,6 @@ class SessionBootstrapMixin:
             'Accessibility runner started. {menu_text}',
             menu_text=self.state['menus']['text'],
         ))
-        warning = getattr(self.hotkeys, 'warning', None)
-        self.state['hotkey_warning'] = warning
         if warning:
             # Some of Ctrl+Alt+F9 to F11 are held by another program; say which after the ready line.
             self.notice(warning)

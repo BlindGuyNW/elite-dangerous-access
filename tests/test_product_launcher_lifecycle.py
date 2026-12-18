@@ -155,6 +155,28 @@ class ProductLauncherLifecycleTests(unittest.TestCase):
                 self.assertEqual(notices[1], warning)
                 self.assertEqual(worker.state['hotkey_warning'], warning)
                 self.assertIn('Ctrl+Alt+F11', warning)
+                worker.pause()
+                self.assertNotIn('hotkey_warning', worker.state)
+
+    def test_hotkey_conflict_on_resume_speaks_reason(self):
+        for lang in ('en', 'ko'):
+            with self.subTest(lang=lang):
+                case = fixtures.ProductWorkerTests(methodName='runTest')
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                self.enterContext(use_language(lang))
+                worker = case.worker
+                case.transport_class.return_value.available.return_value = True
+                message = hotkey_conflict_message(['F12'])
+                case.hotkeys_class.return_value.__enter__.side_effect = HotkeyConflictError(message)
+                receipt_path = case.queue(case.command('resume'))
+                notices = []
+                with patch.object(worker, 'notice', side_effect=lambda text, **_kw: notices.append(text)):
+                    worker.process_commands()
+                self.assertTrue(receipt_path.exists())
+                self.assertFalse(worker.state['product_running'])
+                self.assertEqual(worker.state['last_error'], message)
+                self.assertEqual(notices, [message])
 
 
 if __name__ == '__main__':
