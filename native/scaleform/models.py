@@ -91,6 +91,8 @@ class UISessionCache:
     def __init__(self, module_base: int = 0) -> None:
         self.module_base = module_base
         self.class_names: dict[int, str] = {}
+        # Traits addresses verified to raise ValueError('classname_traits_type_unverified') (e.g. built-in Flash traits).
+        self.unqualified_traits: set[int] = set()
         # Maps (traits, field_name, storage_kind) -> offset int or None (known absent).
         self.field_offsets: dict[tuple[int, str, str], int | None] = {}
         # Traits addresses whose full data-slot catalog has been bulk-populated into field_offsets.
@@ -168,6 +170,7 @@ class UISessionCache:
     def invalidate_traits(self) -> None:
         """Clear InstanceTraits-keyed caches after SWF unload/reload or LFH recycling."""
         self.class_names.clear()
+        self.unqualified_traits.clear()
         self.field_offsets.clear()
         self.cataloged_traits.clear()
         self.active_root_fast = None
@@ -209,6 +212,7 @@ class UISessionCache:
     def clear(self, module_base: int = 0) -> None:
         self.module_base = module_base
         self.class_names.clear()
+        self.unqualified_traits.clear()
         self.field_offsets.clear()
         self.cataloged_traits.clear()
         self.resource_classes.clear()

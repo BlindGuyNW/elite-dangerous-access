@@ -4687,5 +4687,421 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
             self.assertEqual(visited_comps, [1])
 
 
+    def test_h1_root_select_station_active_root_fast_and_map_ui_preskip(self):
+        import struct
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from native.scaleform.root_select import _select_active_root
+
+        module_base = 0x140000000
+        holders = {
+            0x1000: 0xA100,
+            0x2000: 0xA200,
+            0x3000: 0xA300,
+            0x4000: 0xA400,
+            0x5000: 0xA500,
+            0x6000: 0xA600,
+            0x7000: 0xA700,
+        }
+        res_info = {
+            0x1000: ('Outfitting3App', True, False),
+            0x2000: ('MissionBoardApp', False, False),
+            0x3000: ('CodexApp', True, False),
+            0x4000: ('MainMenuApp', False, False),
+            0x5000: ('MapUIApp', True, False),
+            0x6000: ('BasicMenuApp', True, False),
+            0x7000: ('StationMenu2App', True, False),
+        }
+        active_ids: list[int] = []
+        probed: list[int] = []
+
+        class _BatchIO:
+            phase = 'discovery'
+            module_read = None
+            session = SimpleNamespace(supports_read_batch=True)
+
+            def read(self, addr, size, slot, owner, span):
+                if addr == owner + 0x3a8 and size == 8:
+                    return struct.pack('<Q', holders[owner])
+                raise AssertionError(f'unexpected read {hex(addr)} owner={hex(owner)}')
+
+            def read_many(self, keys):
+                return tuple(self.read(*k) for k in keys)
+
+        def _fake_registry(*_a, **_k):
+            return {
+                'group_count': 1,
+                'groups': [{'row_address': '0x9000'}],
+                'records': [{
+                    'record': '0x9100',
+                    'record_owner_slot': '0x9008',
+                    'vectors': {
+                        'pending': {'capacity': 4, 'count': 0, 'address': '0x9200'},
+                        'dispatch': {'capacity': 4, 'count': 0, 'address': '0x9300'},
+                    },
+                }],
+                'components': [{'manager': '0x50000', 'manager_owner_slot': '0x50010', 'component': '0x50100'}],
+            }
+
+        def _fake_resources(io_arg, _base, _comp):
+            io_arg._button_group_meta = {
+                0x50000: {
+                    'manager': 0x50000, 'manager_slot': 0x50010, 'component': 0x50100,
+                    'first': 0x60000, 'last': 0x60000, 'stored_target_count': len(active_ids),
+                    'list_nodes': (), 'list_node_tmasks': (),
+                },
+            }
+            return {
+                'manager': '0x50000',
+                'settled': True,
+                'resources': [
+                    {'resource': hex(r), 'node': hex(0x60000 + i * 0x20), 'target_mask_set': True}
+                    for i, r in enumerate(active_ids)
+                ],
+            }
+
+        def _fake_chain(_io, _base, res, slot, mgr):
+            probed.append(res)
+            return {
+                'resource': hex(res),
+                'resource_owner_slot': hex(slot),
+                'manager': hex(mgr),
+                'holder': hex(holders[res]),
+                'movie': hex(res + 0x10),
+                'script_root': hex(res + 0x20),
+                'stage': hex(res + 0x30),
+                'root': hex(res + 0x100),
+                'root_owner_slot': hex(res + 0x110),
+            }
+
+        class _FakeDP:
+            def __init__(self, _io, _base):
+                self.nodes = {}
+
+            def from_display(self, root_addr, slot):
+                res = root_addr - 0x100
+                cls, is_open, is_closing = res_info[res]
+                self.nodes[root_addr] = {'address': root_addr, 'owner_slot': slot, 'bridge_index': 0, 'own_visible': True}
+                return {
+                    'as3': res + 0x200, 'traits': res, 'owner_slot': slot, 'display': root_addr,
+                    'instance_vtable_rva': 0x1234, 'own_visible': True, 'class': cls,
+                    'values': {'isOpen': is_open, 'isClosing': is_closing},
+                }
+
+            def class_name(self, item):
+                return item['class']
+
+            def value(self, item, name, _kind):
+                return item['values'][name]
+
+        def _fake_slot_off(_g, _item, name, _kind, _c):
+            return 0x40 if name == 'isOpen' else (0x41 if name == 'isClosing' else None)
+
+        io = _BatchIO()
+        with patch('native.scaleform.root_select.read_ui_scheduler_components', side_effect=_fake_registry), \
+             patch('native.scaleform.root_select._read_registered_resources_fast', side_effect=_fake_resources), \
+             patch('native.scaleform.root_select._read_resource_chain_fast', side_effect=_fake_chain), \
+             patch('native.scaleform.root_select.DiscoveryPacket', _FakeDP), \
+             patch('native.scaleform.root_select._resolve_slot_offset', side_effect=_fake_slot_off):
+            # 1. gui_focus=5: Outfitting3App (prio 2 station_service) with peer MissionBoardApp,
+            #    cached CodexApp, cached MapUIApp, and closed MainMenuApp -> active_root_fast is cached.
+            active_ids[:] = [0x1000, 0x2000, 0x3000, 0x4000, 0x5000]
+            cache = UISessionCache(module_base)
+            cache.last_active_root_class = 'Outfitting3App'
+            for r in active_ids:
+                cache.set_resource_class(r, res_info[r][0], r + 0x100, holder_addr=holders[r])
+            probed.clear()
+            chosen = _select_active_root(io, module_base, gui_focus=5, cache=cache)
+            self.assertIsNotNone(chosen)
+            self.assertEqual(chosen[1], 'Outfitting3App')
+            self.assertEqual(probed, [0x4000, 0x1000])
+            self.assertIsNotNone(cache.active_root_fast)
+            self.assertEqual(
+                [hc['resource'] for hc in cache.active_root_fast['higher_prio_checks']],
+                [0x4000],
+            )
+
+            # 2. gui_focus=5 with cold/unseen open CodexApp + StationMenu2App (prio 3):
+            #    CodexApp is ignored on post-chain filter and active_root_fast still caches StationMenu2App.
+            active_ids[:] = [0x3000, 0x7000]
+            cache_cold = UISessionCache(module_base)
+            probed.clear()
+            chosen_cold = _select_active_root(io, module_base, gui_focus=5, cache=cache_cold)
+            self.assertIsNotNone(chosen_cold)
+            self.assertEqual(chosen_cold[1], 'StationMenu2App')
+            self.assertIsNotNone(cache_cold.active_root_fast)
+            self.assertEqual(cache_cold.active_root_fast['higher_prio_checks'], ())
+
+            # 3. gui_focus=5 with open BasicMenuApp (prio 2, kind='menu') alongside Outfitting3App:
+            #    BasicMenuApp must NOT be skipped by early-return and must win the tie-breaker.
+            active_ids[:] = [0x1000, 0x6000]
+            cache_menu = UISessionCache(module_base)
+            cache_menu.last_active_root_class = 'Outfitting3App'
+            for r in active_ids:
+                cache_menu.set_resource_class(r, res_info[r][0], r + 0x100, holder_addr=holders[r])
+            probed.clear()
+            chosen_menu = _select_active_root(io, module_base, gui_focus=5, cache=cache_menu)
+            self.assertIsNotNone(chosen_menu)
+            self.assertEqual(chosen_menu[1], 'BasicMenuApp')
+            self.assertIn(0x6000, probed)
+
+            # 4. Cached MapUIApp pre-skipped at gui_focus=0 and 9, probed at 6 and None.
+            active_ids[:] = [0x5000]
+            for gf, expect_probed in ((0, False), (9, False), (6, True), (None, True)):
+                with self.subTest(gui_focus=gf):
+                    cache_map = UISessionCache(module_base)
+                    cache_map.set_resource_class(0x5000, 'MapUIApp', 0x5100, holder_addr=holders[0x5000])
+                    probed.clear()
+                    _select_active_root(io, module_base, gui_focus=gf, cache=cache_map)
+                    self.assertEqual(0x5000 in probed, expect_probed)
+
+    def test_h2_read_ref_or_child_text_short_circuits_resolved_hidden_and_empty_refs(self):
+        from unittest.mock import Mock, patch
+        from native.scaleform import dom as sf_dom
+
+        owner_obj = {'as3': 0x100, 'traits': 0x200, 'owner_slot': 0x108}
+        owner_node = {'address': 0x1000, 'owner_slot': 0x1008, 'kind': 'container', 'own_visible': True}
+        fallback_child = {'address': 0x2000, 'owner_slot': 0x2008, 'kind': 'text', 'name': 'title', 'own_visible': True}
+
+        def _make_graph(nodes, text_map, *, fail_node=False, children_map=None):
+            g = Mock()
+            g.nodes = dict(nodes)
+            g.menu = Mock()
+            g.menu.text.side_effect = lambda n: text_map.get(n['address'], '')
+            g.menu.children.side_effect = lambda n: (children_map or {}).get(n['address'], ())
+            if fail_node:
+                g.menu.node.side_effect = ValueError('missing_node')
+            return g
+
+        # 1. Hidden ref (own_visible=False) -> no BFS.
+        g_hid = _make_graph({}, {0x2000: 'Fallback'})
+        with patch.object(sf_dom._mem, '_read_reference_fast', return_value={'as3': 0x10, 'own_visible': False}), \
+             patch.object(sf_dom, '_find_visible_child', return_value=fallback_child) as bfs:
+            self.assertIsNone(sf_dom._read_ref_or_child_text(g_hid, owner_obj, owner_node, 'title', None))
+            self.assertEqual(bfs.call_count, 0)
+
+        # 2. Resolved hidden display node -> no BFS.
+        g_nhid = _make_graph({0x30: {'address': 0x30, 'kind': 'text', 'own_visible': False}}, {0x2000: 'Fallback'})
+        with patch.object(sf_dom._mem, '_read_reference_fast', return_value={'as3': 0x10, 'display': 0x30}), \
+             patch.object(sf_dom, '_find_visible_child', return_value=fallback_child) as bfs:
+            self.assertIsNone(sf_dom._read_ref_or_child_text(g_nhid, owner_obj, owner_node, 'title', None))
+            self.assertEqual(bfs.call_count, 0)
+
+        # 3. Resolved empty text display node -> no BFS.
+        g_empty_txt = _make_graph({0x31: {'address': 0x31, 'kind': 'text', 'own_visible': True}}, {0x31: '', 0x2000: 'Fallback'})
+        with patch.object(sf_dom._mem, '_read_reference_fast', return_value={'as3': 0x10, 'display': 0x31, 'own_visible': True}), \
+             patch.object(sf_dom, '_find_visible_child', return_value=fallback_child) as bfs:
+            self.assertIsNone(sf_dom._read_ref_or_child_text(g_empty_txt, owner_obj, owner_node, 'title', None))
+            self.assertEqual(bfs.call_count, 0)
+            self.assertIsNone(sf_dom._read_text_ref(g_empty_txt, owner_obj, 'title', None))
+
+        # 4. Resolved empty container display node -> no BFS.
+        g_empty_cont = _make_graph({0x32: {'address': 0x32, 'kind': 'container', 'own_visible': True}}, {0x2000: 'Fallback'})
+        with patch.object(sf_dom._mem, '_read_reference_fast', return_value={'as3': 0x10, 'display': 0x32, 'own_visible': True}), \
+             patch.object(sf_dom, '_find_visible_child', return_value=fallback_child) as bfs:
+            self.assertIsNone(sf_dom._read_ref_or_child_text(g_empty_cont, owner_obj, owner_node, 'title', None))
+            self.assertEqual(bfs.call_count, 0)
+
+        # 5. Missing/null ref -> falls back to BFS.
+        g_null = _make_graph({}, {0x2000: 'Fallback'})
+        with patch.object(sf_dom._mem, '_read_reference_fast', return_value=None), \
+             patch.object(sf_dom, '_find_visible_child', return_value=fallback_child) as bfs:
+            self.assertEqual(sf_dom._read_ref_or_child_text(g_null, owner_obj, owner_node, 'title', None), 'Fallback')
+            self.assertEqual(bfs.call_count, 1)
+
+        # 6. Ref with unresolved display in minimal synthetic fixture -> falls back to BFS.
+        g_unres = _make_graph({}, {0x2000: 'Fallback'}, fail_node=True)
+        with patch.object(sf_dom._mem, '_read_reference_fast', return_value={'as3': 0x10, 'display': 0x999, 'owner_slot': 0x18}), \
+             patch.object(sf_dom, '_find_visible_child', return_value=fallback_child) as bfs:
+            self.assertEqual(sf_dom._read_ref_or_child_text(g_unres, owner_obj, owner_node, 'title', None), 'Fallback')
+            self.assertEqual(bfs.call_count, 1)
+
+        # 7. _read_text_ref still returns plain str | None when populated.
+        g_ok = _make_graph({}, {})
+        with patch.object(sf_dom._mem, '_read_reference_fast', return_value={'as3': 0x10, 'text': 'Shields', 'own_visible': True}):
+            self.assertEqual(sf_dom._read_text_ref(g_ok, owner_obj, 'title', None), 'Shields')
+
+    def test_h19_hud_batch_holder_precheck_skips_matching_and_probes_changed(self):
+        import struct
+        from unittest.mock import patch
+        from native.current_menu_probe import BUILD_ID
+        from native.scaleform.hud.compass import read_compass_state
+        from native.scaleform.hud.orbital import read_orbital_hud
+
+        module_base = 0x140000000
+        game = {'pid': 4242, 'creation': 133000000000000000, 'path': r'C:\Games\EliteDangerous64.exe'}
+        holders = {0x1000: 0xA100, 0x2000: 0xA200, 0x3000: 0xA300}
+        batch_owners: list[tuple[int, ...]] = []
+
+        class _BatchSess:
+            build_id = BUILD_ID
+            closed = False
+            connection_failed = False
+            max_read_batch_items = 64
+            max_read_batch_bytes = 32768
+            max_read_batch_line_chars = 3960
+            command_id = 0
+
+            def __init__(self, *, batch: bool):
+                self.game = dict(game)
+                self.module_base = module_base
+                self.supports_read_batch = batch
+                self.supports_fast_packet = True
+                self.packet_id = None
+
+            def begin(self, *_a, **_k):
+                self.packet_id = 1
+
+            def end_retry(self):
+                self.packet_id = None
+                return {'validated': True, 'identity_and_file_verified_at_end': True, 'elapsed_ms': 1.0}
+
+            def discard(self):
+                self.packet_id = None
+
+            def read(self, addr, size, slot, owner, span):
+                assert addr == owner + 0x3a8 and size == 8
+                return struct.pack('<Q', holders[owner])
+
+            def read_batch(self, reqs):
+                batch_owners.append(tuple(r[3] for r in reqs))
+                return tuple(self.read(*r) for r in reqs)
+
+        group = {
+            'settled': True,
+            'manager': '0x50000',
+            'resources': [
+                {'resource': '0x1000', 'node': '0x60000'},
+                {'resource': '0x2000', 'node': '0x60020'},
+                {'resource': '0x3000', 'node': '0x60040'},
+            ],
+        }
+        probed: list[int] = []
+        cls_by_res = {0x1000: 'MainMenuApp', 0x2000: 'StationMenu2App', 0x3000: 'OtherApp'}
+
+        def _fake_chain(_io, _mb, res, _slot, _mgr):
+            probed.append(res)
+            return {'root': hex(res + 0x100), 'root_owner_slot': hex(res + 0x110), 'holder': hex(holders[res])}
+
+        def _fake_from_display(self_g, root_addr, slot):
+            res = root_addr - 0x100
+            self_g.nodes[root_addr] = {'address': root_addr, 'owner_slot': slot, 'own_visible': True, 'kind': 'container'}
+            return {'as3': res + 0x200, 'traits': res, 'owner_slot': slot, 'display': root_addr, 'own_visible': True}
+
+        # 1. Orbital HUD: matching non-targets (0x1000, 0x2000) skipped; target (0x3000) still probed and excluded from batch.
+        cache = UISessionCache(module_base)
+        cache.set_resource_class(0x1000, 'MainMenuApp', 0x1100, holder_addr=0xA100)
+        cache.set_resource_class(0x2000, 'StationMenu2App', 0x2100, holder_addr=0xA200)
+        cache.set_resource_class(0x3000, 'OrbitalHudApp', 0x3100, holder_addr=0xA300)
+        cls_by_res[0x3000] = 'OtherApp'  # Target recycled away without stopping early.
+        with patch('native.scaleform.hud.orbital.read_ui_scheduler_components', return_value={'components': [{}]}), \
+             patch('native.scaleform.hud.orbital._read_registered_resources_fast', return_value=group), \
+             patch('native.scaleform.hud.orbital._read_resource_chain_fast', side_effect=_fake_chain), \
+             patch('native.menu_discovery.DiscoveryPacket.from_display', _fake_from_display), \
+             patch('native.scaleform.hud.orbital._cached_class_name', side_effect=lambda _g, o, _c: cls_by_res[o['traits']]):
+            read_orbital_hud(_BatchSess(batch=True), game=game, cache=cache)
+            self.assertEqual(batch_owners, [(0x1000, 0x2000)])
+            self.assertEqual(probed, [0x3000])
+
+            # 2. Holder changed on 0x2000 (LFH reuse into OrbitalHudApp): 0x2000 invalidated, traits cleared, and probed.
+            cache.class_names[0x9999] = 'StaleTrait'
+            cache.set_resource_class(0x3000, 'OtherApp', 0x3100, holder_addr=0xA300)
+            holders[0x2000] = 0xB200
+            cls_by_res[0x2000] = 'OrbitalHudApp'
+            batch_owners.clear()
+            probed.clear()
+            with patch('native.scaleform.hud.orbital._read_field_fast', return_value=False):
+                snap = read_orbital_hud(_BatchSess(batch=True), game=game, cache=cache)
+            self.assertIsNotNone(snap)
+            self.assertNotIn(0x9999, cache.class_names)
+            self.assertEqual(probed, [0x2000])
+            self.assertNotIn(0x1000, probed)
+            self.assertEqual(cache.resource_classes[0x2000], 'OrbitalHudApp')
+            self.assertEqual(cache.resource_holders[0x2000], 0xB200)
+
+        # 3. Compass: early break only skips verified matching non-targets; changed holder and non-batch both probe.
+        cls_by_res = {0x1000: 'CockpitGaugePanelApp', 0x2000: 'MainMenuApp', 0x3000: 'StationMenu2App'}
+        holders = {0x1000: 0xA100, 0x2000: 0xB200, 0x3000: 0xA300}
+        cache_cmp = UISessionCache(module_base)
+        cache_cmp.set_resource_class(0x1000, 'CockpitGaugePanelApp', 0x1100, holder_addr=0xA100)
+        cache_cmp.set_resource_class(0x2000, 'MainMenuApp', 0x2100, holder_addr=0xA200)  # stale!
+        cache_cmp.set_resource_class(0x3000, 'StationMenu2App', 0x3100, holder_addr=0xA300)  # valid
+        batch_owners.clear()
+        probed.clear()
+        with patch('native.scaleform.hud.compass.read_ui_scheduler_components', return_value={'components': [{}]}), \
+             patch('native.scaleform.hud.compass._read_registered_resources_fast', return_value=group), \
+             patch('native.scaleform.hud.compass._read_resource_chain_fast', side_effect=_fake_chain), \
+             patch('native.menu_discovery.DiscoveryPacket.from_display', _fake_from_display), \
+             patch('native.scaleform.hud.compass._cached_class_name', side_effect=lambda _g, o, _c: cls_by_res[o['traits']]), \
+             patch('native.scaleform.hud.compass._read_reference_fast', side_effect=lambda _g, _o, fld, _c: {'as3': 0x9} if fld == '_content' else None), \
+             patch('native.scaleform.hud.compass._read_target_panel_summary', return_value=(None, None, None)):
+            read_compass_state(_BatchSess(batch=True), game=game, cache=cache_cmp)
+            self.assertEqual(probed, [0x1000, 0x2000])
+            self.assertNotIn(0x3000, probed)
+
+            # Without supports_read_batch, no batch runs and unverified non-targets are still probed (fail-closed).
+            batch_owners.clear()
+            probed.clear()
+            read_compass_state(_BatchSess(batch=False), game=game, cache=cache_cmp)
+            self.assertEqual(batch_owners, [])
+            self.assertEqual(probed, [0x1000, 0x2000, 0x3000])
+
+    def test_m21_cached_class_name_negative_caches_unqualified_traits(self):
+        from elite_access.native_client import NativeReadError
+        from native.scaleform.memory import _cached_class_name
+
+        calls: list[int] = []
+        behavior: dict[int, object] = {
+            0x10: ValueError('classname_traits_type_unverified'),
+            0x20: ValueError('classname_other_error'),
+            0x30: NativeReadError('transient_read'),
+        }
+
+        class _FakeGraph:
+            def class_name(self, item):
+                t = item['traits']
+                calls.append(t)
+                act = behavior[t]
+                if isinstance(act, BaseException):
+                    raise act
+                return act
+
+        g = _FakeGraph()
+        cache = UISessionCache(0x140000000)
+
+        with self.assertRaisesRegex(ValueError, '^classname_traits_type_unverified$'):
+            _cached_class_name(g, {'traits': 0x10}, cache)
+        self.assertIn(0x10, cache.unqualified_traits)
+        self.assertEqual(calls, [0x10])
+
+        # Second lookup hits negative cache without calling graph.class_name again.
+        with self.assertRaisesRegex(ValueError, '^classname_traits_type_unverified$'):
+            _cached_class_name(g, {'traits': 0x10}, cache)
+        self.assertEqual(calls, [0x10])
+
+        # Other ValueError and transient NativeReadError must NOT be negative-cached.
+        for t, exc_cls in ((0x20, ValueError), (0x30, NativeReadError)):
+            with self.assertRaises(exc_cls):
+                _cached_class_name(g, {'traits': t}, cache)
+            with self.assertRaises(exc_cls):
+                _cached_class_name(g, {'traits': t}, cache)
+        self.assertNotIn(0x20, cache.unqualified_traits)
+        self.assertNotIn(0x30, cache.unqualified_traits)
+        self.assertEqual(calls.count(0x20), 2)
+        self.assertEqual(calls.count(0x30), 2)
+
+        # invalidate_traits() clears unqualified_traits so recycled traits are re-queried.
+        cache.invalidate_traits()
+        self.assertEqual(cache.unqualified_traits, set())
+        behavior[0x10] = 'RecycledApp'
+        self.assertEqual(_cached_class_name(g, {'traits': 0x10}, cache), 'RecycledApp')
+        self.assertEqual(calls.count(0x10), 2)
+
+        # clear() also clears unqualified_traits.
+        cache.unqualified_traits.add(0x40)
+        cache.clear(0x140000000)
+        self.assertEqual(cache.unqualified_traits, set())
+
+
 if __name__ == '__main__':
     unittest.main()

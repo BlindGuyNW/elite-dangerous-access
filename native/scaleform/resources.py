@@ -8,7 +8,7 @@ from elite_access.native_client import NativeReadError
 from native.current_menu_probe import VT, number
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform.memory import _io_read_many, _valid_ptr
-from native.scaleform.models import UISessionCache
+from native.scaleform.models import UIReadAborted, UISessionCache
 from native.ui_button_ownership import (
     BUTTON_GROUP_VTABLE_RVA,
     COMPONENT_VTABLE_RVAS,
@@ -252,6 +252,98 @@ def _read_resource_chain_fast(io, module_base: int, resource: int, resource_slot
         'script_root': hex(script_root), 'stage': hex(stage), 'root': hex(root),
         'root_owner_slot': hex(stage + 0x110), 'source_scope': 'registered_ui_button_group_resource',
     }
+
+
+def _validate_cached_resource_holders(
+    io,
+    cache: UISessionCache | None,
+    entries: list[tuple[int, int]] | tuple[tuple[int, int], ...],
+    *,
+    exclude_classes: frozenset[str] | set[str] | None = None,
+    require_read_batch: bool = True,
+) -> frozenset[int] | None:
+    """Validate cached resource holders (+0x3a8) in one batched IPC before trusting cached classes.
+
+    Returns the resource addresses whose live holder matched the cached holder, or
+    ``None`` when the pre-check did not run (missing cache, or missing batch read
+    capability when ``require_read_batch=True``). Resources with null, misaligned,
+    missing, or changed holders are invalidated (clearing traits when any holder
+    changed). On read errors, all queried entries are invalidated.
+    """
+    if cache is None:
+        return None
+    if require_read_batch:
+        if (not callable(getattr(io, 'read_many', None))
+                or getattr(getattr(io, 'session', None), 'supports_read_batch', False) is not True):
+            return None
+    elif not callable(getattr(io, 'read', None)) and not callable(getattr(io, 'read_many', None)):
+        return None
+    cached_entries = [
+        (res, slot)
+        for res, slot in entries
+        if (cached_cls := cache.resource_classes.get(res)) is not None
+        and (not exclude_classes or cached_cls not in exclude_classes)
+    ]
+    if not cached_entries:
+        return frozenset()
+    holder_keys = tuple(
+        (res + 0x3a8, 8, slot, res, 0x3b0)
+        for res, slot in cached_entries
+    )
+    try:
+        holder_raws = _io_read_many(io, holder_keys)
+    except UIReadAborted:
+        raise
+    except (PacketAnchorChanged, NativeReadError):
+        for res, _slot in cached_entries:
+            cache.invalidate_resource(res, clear_traits=False)
+        raise
+    except Exception:
+        for res, _slot in cached_entries:
+            cache.invalidate_resource(res, clear_traits=False)
+        return frozenset()
+    verified: set[int] = set()
+    any_holder_changed = False
+    for (res, _slot), raw in zip(cached_entries, holder_raws):
+        observed_holder = struct.unpack('<Q', raw)[0]
+        cached_holder = cache.resource_holders.get(res)
+        if not observed_holder or (observed_holder & 7):
+            cache.invalidate_resource(res, clear_traits=False)
+            if cached_holder is not None:
+                any_holder_changed = True
+        elif cached_holder is None:
+            cache.invalidate_resource(res, clear_traits=False)
+        elif observed_holder != cached_holder:
+            cache.invalidate_resource(res, clear_traits=False)
+            any_holder_changed = True
+        else:
+            verified.add(res)
+    if any_holder_changed:
+        cache.invalidate_traits()
+    return frozenset(verified)
+
+
+def _validate_group_non_target_holders(
+    io,
+    cache: UISessionCache | None,
+    rows: list[dict[str, Any]],
+    target_classes: frozenset[str] | set[str],
+    seen: set[int] | frozenset[int] = frozenset(),
+) -> frozenset[int] | None:
+    """Batch-validate cached non-target resource holders for one settled button-group."""
+    if cache is None or not cache.resource_classes or not rows:
+        return None
+    if (not callable(getattr(io, 'read_many', None))
+            or getattr(getattr(io, 'session', None), 'supports_read_batch', False) is not True):
+        return None
+    entries = [
+        (res_id, number(row['node']) + 16)
+        for row in rows
+        if (res_id := number(row['resource'])) not in seen
+    ]
+    return _validate_cached_resource_holders(
+        io, cache, entries, exclude_classes=target_classes, require_read_batch=True,
+    )
 
 
 def _finish_packet(session, *, discard_only: bool) -> dict | None:
