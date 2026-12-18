@@ -1,6 +1,7 @@
 """The first spoken line after start must be player language with the help key."""
 from pathlib import Path
 import sys
+from contextlib import ExitStack
 import unittest
 from unittest.mock import patch
 
@@ -28,18 +29,19 @@ class ScaleformStatusProvider(UnavailableMenuProvider):
 class StartupNoticeTests(unittest.TestCase):
     def test_start_cycle_speaks_plain_ready_line_and_keeps_menu_status_in_trace(self):
         for lang, expected in EXPECTED.items():
-            with self.subTest(lang=lang):
+            # Each language gets its own fixture, cleaned up before the next one starts.
+            with self.subTest(lang=lang), ExitStack() as cleanup:
                 case = fixtures.ProductWorkerTests(methodName='runTest')
                 case.setUp()
-                self.addCleanup(case.doCleanups)
+                cleanup.callback(case.doCleanups)
                 # The shared fixture pins Korean; switch after it is built.
-                self.enterContext(use_language(lang))
+                cleanup.enter_context(use_language(lang))
                 worker = case.worker
                 worker.provider_factory = ScaleformStatusProvider
                 notices = []
                 with patch.object(worker, 'notice', side_effect=lambda text, **_kw: notices.append(text)):
                     self.assertTrue(worker.start_cycle())
-                self.addCleanup(worker.pause)
+                cleanup.callback(worker.pause)
                 self.assertEqual(notices, [expected])
                 started = next(row for row in case.records if row['kind'] == 'product_cycle_started')
                 self.assertEqual(started['payload']['menus']['text'], MENU_STATUS_TEXT)
