@@ -28,9 +28,17 @@ def _io_read_many(io, keys):
 
 def _cached_class_name(graph: DiscoveryPacket, item: dict, cache: UISessionCache | None) -> str:
     traits = item['traits']
-    if cache is not None and traits in cache.class_names:
-        return cache.class_names[traits]
-    name = graph.class_name(item)
+    if cache is not None:
+        if traits in cache.class_names:
+            return cache.class_names[traits]
+        if traits in cache.unqualified_traits:
+            raise ValueError('classname_traits_type_unverified')
+    try:
+        name = graph.class_name(item)
+    except ValueError as exc:
+        if cache is not None and type(exc) is ValueError and str(exc) == 'classname_traits_type_unverified':
+            cache.unqualified_traits.add(traits)
+        raise
     if cache is not None:
         cache.class_names[traits] = name
     return name

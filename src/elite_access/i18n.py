@@ -20,6 +20,7 @@ import locale
 import os
 import threading
 from typing import Any, Iterator
+import weakref
 
 SUPPORTED_LANGUAGES: tuple[str, ...] = ('ko', 'en')
 VALID_LANGUAGE_SETTINGS: tuple[str, ...] = ('auto', 'ko', 'en')
@@ -27,6 +28,8 @@ _LANG_KOREAN_PRIMARY = 0x12
 
 _LOCK = threading.RLock()
 _OVERRIDE: str | None = None  # None means 'auto'
+_DETECTED_AUTO_LANG: str | None = None
+_CONFIGURED_GET_UI_LANG_REF: weakref.ref[Any] | None = None
 
 
 def _normalize_override(value: str | None) -> str | None:
@@ -48,8 +51,15 @@ def detect_windows_language() -> str:
         try:
             kernel32 = ctypes.windll.kernel32
             get_ui_lang = kernel32.GetUserDefaultUILanguage
-            get_ui_lang.argtypes = []
-            get_ui_lang.restype = ctypes.c_uint16
+            global _CONFIGURED_GET_UI_LANG_REF
+            with _LOCK:
+                if _CONFIGURED_GET_UI_LANG_REF is None or _CONFIGURED_GET_UI_LANG_REF() is not get_ui_lang:
+                    get_ui_lang.argtypes = []
+                    get_ui_lang.restype = ctypes.c_uint16
+                    try:
+                        _CONFIGURED_GET_UI_LANG_REF = weakref.ref(get_ui_lang)
+                    except TypeError:
+                        _CONFIGURED_GET_UI_LANG_REF = None
             lang_id = int(get_ui_lang())
             if lang_id:
                 primary = lang_id & 0x3FF
@@ -72,6 +82,9 @@ def detect_windows_language() -> str:
     return 'en'
 
 
+_DEFAULT_DETECT_WINDOWS_LANGUAGE = detect_windows_language
+
+
 def get_language_setting() -> str:
     """Return configured setting: 'auto', 'ko', or 'en'."""
     with _LOCK:
@@ -91,15 +104,27 @@ def current_language() -> str:
             env_norm = None
         if env_norm is not None:
             return env_norm
-    return detect_windows_language()
+    detector = detect_windows_language
+    if detector is not _DEFAULT_DETECT_WINDOWS_LANGUAGE:
+        return detector()
+    global _DETECTED_AUTO_LANG
+    with _LOCK:
+        if _DETECTED_AUTO_LANG is not None:
+            return _DETECTED_AUTO_LANG
+    detected = detector()
+    with _LOCK:
+        if _DETECTED_AUTO_LANG is None:
+            _DETECTED_AUTO_LANG = detected
+        return _DETECTED_AUTO_LANG
 
 
 def set_language(lang: str | None) -> str:
     """Set runtime language preference ('auto' | 'ko' | 'en' | None). Returns effective language."""
     norm = _normalize_override(lang)
     with _LOCK:
-        global _OVERRIDE
+        global _OVERRIDE, _DETECTED_AUTO_LANG
         _OVERRIDE = norm
+        _DETECTED_AUTO_LANG = None
     return current_language()
 
 
@@ -108,14 +133,18 @@ def use_language(lang: str | None) -> Iterator[str]:
     """Temporarily override active language (process-wide so worker threads inherit it)."""
     norm = _normalize_override(lang)
     with _LOCK:
-        global _OVERRIDE
+        global _OVERRIDE, _DETECTED_AUTO_LANG
         previous = _OVERRIDE
         _OVERRIDE = norm
+        if norm is None:
+            _DETECTED_AUTO_LANG = None
     try:
         yield current_language()
     finally:
         with _LOCK:
             _OVERRIDE = previous
+            if previous is None:
+                _DETECTED_AUTO_LANG = None
 
 
 def is_korean(lang: str | None = None) -> bool:

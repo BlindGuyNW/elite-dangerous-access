@@ -33,6 +33,76 @@ class TestI18nCore(unittest.TestCase):
             fake_fn.return_value = 0x0407  # de-DE -> fallback en
             self.assertEqual(i18n.detect_windows_language(), 'en')
 
+    def test_current_language_caches_auto_detection_and_guards_signature_setup(self) -> None:
+        class _TrackedUiLang:
+            def __init__(self, value: int) -> None:
+                self.value = value
+                self.calls = 0
+                self.argtypes_writes = 0
+                self.restype_writes = 0
+                self._argtypes = None
+                self._restype = None
+
+            @property
+            def argtypes(self):
+                return self._argtypes
+
+            @argtypes.setter
+            def argtypes(self, val) -> None:
+                self.argtypes_writes += 1
+                self._argtypes = val
+
+            @property
+            def restype(self):
+                return self._restype
+
+            @restype.setter
+            def restype(self, val) -> None:
+                self.restype_writes += 1
+                self._restype = val
+
+            def __call__(self) -> int:
+                self.calls += 1
+                return self.value
+
+        tracker = _TrackedUiLang(0x0412)
+        fake_kernel = SimpleNamespace(GetUserDefaultUILanguage=tracker)
+        with mock.patch.object(i18n.os, 'name', 'nt'), \
+             mock.patch.object(i18n.ctypes, 'windll', SimpleNamespace(kernel32=fake_kernel), create=True), \
+             mock.patch.dict(os.environ, {'ELITE_ACCESS_LANG': ''}, clear=False):
+            self.assertEqual(i18n.set_language('auto'), 'ko')
+            self.assertEqual((tracker.calls, tracker.argtypes_writes, tracker.restype_writes), (1, 1, 1))
+
+            tracker.value = 0x0409
+            # current_language() stays cached until invalidated.
+            self.assertEqual(i18n.current_language(), 'ko')
+            self.assertEqual(i18n.current_language(), 'ko')
+            self.assertEqual(tracker.calls, 1)
+
+            # detect_windows_language() itself remains uncached, and signature is set only once.
+            self.assertEqual(i18n.detect_windows_language(), 'en')
+            self.assertEqual((tracker.calls, tracker.argtypes_writes, tracker.restype_writes), (2, 1, 1))
+
+            # patch.object on detect_windows_language bypasses cache without polluting it.
+            with mock.patch.object(i18n, 'detect_windows_language', return_value='en'):
+                self.assertEqual(i18n.current_language(), 'en')
+            self.assertEqual(i18n.current_language(), 'ko')
+            self.assertEqual(tracker.calls, 2)
+
+            # ELITE_ACCESS_LANG and explicit override take precedence over cached auto language.
+            with mock.patch.dict(os.environ, {'ELITE_ACCESS_LANG': 'en'}, clear=False):
+                self.assertEqual(i18n.current_language(), 'en')
+                with i18n.use_language('ko') as eff:
+                    self.assertEqual(eff, 'ko')
+                    self.assertEqual(i18n.current_language(), 'ko')
+            # Exiting use_language restored 'auto', invalidating the cache for the next lookup.
+            self.assertEqual(i18n.current_language(), 'en')
+            self.assertEqual(tracker.calls, 3)
+
+            tracker.value = 0x0412
+            self.assertEqual(i18n.set_language('auto'), 'ko')
+            self.assertEqual(tracker.calls, 4)
+
     def test_precedence_override_over_env_over_windows(self) -> None:
         with mock.patch.object(i18n, 'detect_windows_language', return_value='en'):
             with mock.patch.dict(os.environ, {'ELITE_ACCESS_LANG': ''}, clear=False):

@@ -198,10 +198,13 @@ class InputEpochGate:
             self._flight_held.clear()
             self._signal_epoch('stopped')
 
-    def wait_for_epoch_change(self, epoch, timeout, *, cancelled):
+    def wait_for_epoch_change(self, epoch, timeout, *, cancelled, wake=None):
         # The speech-cancellation event has a separate consumer.
         with self._epoch_changed:
-            self._epoch_changed.wait_for(lambda: self._epoch != epoch or cancelled.is_set(), timeout)
+            self._epoch_changed.wait_for(
+                lambda: self._epoch != epoch or cancelled.is_set() or (wake is not None and wake.is_set()),
+                timeout,
+            )
 
     def wait_until_observable(self, timeout, *, cancelled, wake=None):
         """Wait without waking on held-key auto-repeat until observable, terminal, cancelled, or woken."""

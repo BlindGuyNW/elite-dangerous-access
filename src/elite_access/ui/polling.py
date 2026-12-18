@@ -241,15 +241,13 @@ class PollingMixin:
                             'Outfitting3App',
                             'MissionBoardApp',
                             'StationMenu2App',
-                            'StationServicesApp',
                             'MapUIApp',
                             'RolePanel3App',
                             'CockpitRolePanelApp',
                             'CodexApp',
                             'PowerplayPledgeApp',
-                            'StationContactApp',
                         )
-                        _POWERPLAY_UI_APPS = ('PowerplayPledgeApp', 'StationContactApp', 'MapUIApp')
+                        _POWERPLAY_UI_APPS = ('PowerplayPledgeApp',)
                         ran_pre_refresh = False
                         if snap_root_cls in _DATASTORE_UI_APPS:
                             now_root = time.monotonic()
@@ -258,24 +256,44 @@ class PollingMixin:
                             with self._lock:
                                 cur_prev_obs = self._prev_announced if self._prev_announced is not None else self._current_snapshot
                                 cur_ui_root_cached = self._last_ui_root_snapshot
+                                same_announced_sig = (
+                                    self._announced_sig is not None
+                                    and snapshot.signature == self._announced_sig
+                                    and (snap_root_cls != 'Outfitting3App' or self._outfitting_header_announced)
+                                )
+                                can_publish_pre = (
+                                    not self._cancel.is_set()
+                                    and (self._host_stop is None or not self._host_stop.is_set())
+                                    and not self._paused_for_dashboard
+                                    and self._input_allows_locked(stamp)
+                                    and gui_focus_epoch == self._gui_focus_epoch
+                                    and not (
+                                        self._gui_focus is None
+                                        and getattr(snapshot, 'screen_kind', None) == 'cockpit_panel'
+                                    )
+                                )
                             same_class_fail_throttled = (
                                 last_ui_root_fail_class == snap_root_cls
                                 and (now_root - last_ui_root_fail_mono) < 0.25
                             )
                             pre_refresh = (
-                                (snap_root_cls != last_ui_root_class and not same_class_fail_throttled)
-                                or (cur_ui_root_cached is None and not same_class_fail_throttled)
-                                or self._needs_intra_screen_ui_root_refresh(
-                                    snap_root_cls,
-                                    snapshot,
-                                    cur_prev_obs,
-                                    cur_ui_root_cached,
-                                    elapsed_since_poll=(now_root - last_outfitting_root_poll),
+                                can_publish_pre
+                                and not same_announced_sig
+                                and not same_class_fail_throttled
+                                and (
+                                    snap_root_cls != last_ui_root_class
+                                    or cur_ui_root_cached is None
+                                    or self._needs_intra_screen_ui_root_refresh(
+                                        snap_root_cls,
+                                        snapshot,
+                                        cur_prev_obs,
+                                        cur_ui_root_cached,
+                                        elapsed_since_poll=(now_root - last_outfitting_root_poll),
+                                    )
                                 )
                             )
                             if pre_refresh and callable(root_fn):
                                 ran_pre_refresh = True
-                                last_outfitting_root_poll = now_root
                                 want_pp = snap_root_cls in _POWERPLAY_UI_APPS
                                 try:
                                     try:
@@ -283,15 +301,15 @@ class PollingMixin:
                                             self._context,
                                             include_outfitting=(snap_root_cls == 'Outfitting3App'),
                                             include_outfitting_items=False,
-                                            include_mission_board=(snap_root_cls in ('MissionBoardApp', 'StationServicesApp')),
+                                            include_mission_board=(snap_root_cls == 'MissionBoardApp'),
                                             include_role_panel=(snap_root_cls in ('RolePanel3App', 'CockpitRolePanelApp')),
-                                            include_station_menu=(snap_root_cls in ('StationMenu2App', 'StationServicesApp')),
+                                            include_station_menu=(snap_root_cls == 'StationMenu2App'),
                                             include_external_panel=False,
                                             include_map_ui=(snap_root_cls == 'MapUIApp'),
                                             include_codex=(snap_root_cls == 'CodexApp'),
                                             include_main_menu=False,
                                             include_powerplay=want_pp,
-                                            include_player_data=True,
+                                            include_player_data=False,
                                             include_audio_player=False,
                                             include_extra_contexts=False,
                                             max_attempts=1,
@@ -326,9 +344,10 @@ class PollingMixin:
                                         if self._ui_root_last_error != err_str:
                                             self._ui_root_last_error = err_str
                                             self._record('ui_root_error', where='pre_refresh', root_class=snap_root_cls, error=err_str)
+                                finally:
+                                    last_outfitting_root_poll = time.monotonic()
                             elif pre_refresh and snap_root_cls == 'Outfitting3App' and callable(outf_fn):
                                 ran_pre_refresh = True
-                                last_outfitting_root_poll = now_root
                                 try:
                                     ores = outf_fn(self._context)
                                     if ores is not None:
@@ -347,6 +366,8 @@ class PollingMixin:
                                 except Exception:
                                     last_ui_root_fail_class = snap_root_cls
                                     last_ui_root_fail_mono = time.monotonic()
+                                finally:
+                                    last_outfitting_root_poll = time.monotonic()
                         else:
                             last_ui_root_class = snap_root_cls
                         publish_ns = time.monotonic_ns() if ran_pre_refresh else completed_ns

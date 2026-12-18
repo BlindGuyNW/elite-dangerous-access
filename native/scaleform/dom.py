@@ -480,34 +480,51 @@ def _display_node_for_ref(graph: DiscoveryPacket, ref: dict) -> dict | None:
     return node
 
 
-def _read_text_ref(graph: DiscoveryPacket, parent: dict, field_name: str,
-                   cache: UISessionCache | None = None) -> str | None:
-    """Read a direct TextField child reference (e.g. speed.speedText) using bulk-cached offsets."""
+def _read_text_ref_resolved(
+    graph: DiscoveryPacket,
+    parent: dict,
+    field_name: str,
+    cache: UISessionCache | None = None,
+) -> tuple[bool, str | None]:
+    """Read a direct TextField child reference, returning (resolved, text)."""
     ref = None
     for is_text in (True, False):
         ref = _mem._read_reference_fast(graph, parent, field_name, cache, text=is_text)
         if ref is not None:
             break
-    if ref is None or ref.get('own_visible') is False:
-        return None
+    if ref is None:
+        return False, None
+    if ref.get('own_visible') is False:
+        return True, None
     if isinstance(ref.get('text'), str) and ref['text'].strip():
-        return _clean_hud_text(ref['text'])
+        return True, _clean_hud_text(ref['text'])
     node = _display_node_for_ref(graph, ref)
     if node is None:
-        return None
+        disp = ref.get('display')
+        nodes = getattr(graph, 'nodes', None)
+        if disp and isinstance(nodes, dict) and disp in nodes and nodes[disp].get('own_visible') is False:
+            return True, None
+        return False, None
     if node.get('kind') == 'text':
         try:
-            return _clean_hud_text(graph.menu.text(node))
+            return True, _clean_hud_text(graph.menu.text(node))
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
             raise
         except Exception:
-            return None
+            return True, None
     txts = _collect_named_texts(graph, node, max_nodes=8)
     for _n, val in txts:
         cleaned = _clean_hud_text(val)
         if cleaned:
-            return cleaned
-    return None
+            return True, cleaned
+    return True, None
+
+
+def _read_text_ref(graph: DiscoveryPacket, parent: dict, field_name: str,
+                   cache: UISessionCache | None = None) -> str | None:
+    """Read a direct TextField child reference (e.g. speed.speedText) using bulk-cached offsets."""
+    _resolved, text = _read_text_ref_resolved(graph, parent, field_name, cache)
+    return text
 
 
 def _read_multiline_text_ref(
@@ -694,9 +711,9 @@ def _read_ref_or_child_text(
     case_insensitive: bool = False,
 ) -> str | None:
     if owner_obj is not None:
-        val = _read_text_ref(graph, owner_obj, field_name, cache)
-        if val:
-            return val
+        resolved, val = _read_text_ref_resolved(graph, owner_obj, field_name, cache)
+        if resolved:
+            return val or None
     if owner_node is not None:
         child = _find_visible_child(
             graph, owner_node, (field_name,),

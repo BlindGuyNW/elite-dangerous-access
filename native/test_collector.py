@@ -603,6 +603,112 @@ def run_packet_tests(collector, digest):
         server.send("begin 2 10000")
         invalid(server, server.send(f"scan_vtable {ready['vtable_rva']} 8 3000"), "scan_vtable_forbidden_in_packet")
         passed("server_scan_vtable_rejected_inside_packet")
+
+    with packet_fixture(collector, digest) as (_, ready, _, server):
+        # Fast packet expiring past the 200 ms WAIT_TIMEOUT loop must stay alive and discard on the next command.
+        fast_idle = server.send("begin_fast 8 100")
+        fast_idle_pid = fast_idle["payload"]["packet_id"]
+        time.sleep(0.35)
+        assert server.process.poll() is None
+        discarded_read = server.send(command(ready))
+        assert server.process.poll() is None
+        dp = discarded_read["payload"]
+        assert discarded_read["kind"] == "native_packet_discarded" and dp["reason"] == "packet_time_limit_exceeded", discarded_read
+        assert dp["packet_id"] == fast_idle_pid and dp["commands"] == 0 and dp["packet_invalidated"] is True
+        assert dp["pending"] is False and dp["validated"] is False
+        # Also cover end_retry after a fast packet with one completed read expires past 200 ms.
+        fast_end_exp = server.send("begin_fast 8 80")
+        fast_end_pid = fast_end_exp["payload"]["packet_id"]
+        pending_fast = server.send(command(ready))
+        assert pending_fast["kind"] == "native_pending_sample" and pending_fast["payload"]["packet_id"] == fast_end_pid
+        time.sleep(0.30)
+        assert server.process.poll() is None
+        discarded_end = server.send(f"end_retry {fast_end_pid}")
+        assert server.process.poll() is None
+        ep = discarded_end["payload"]
+        assert discarded_end["kind"] == "native_packet_discarded" and ep["reason"] == "packet_time_limit_exceeded", discarded_end
+        assert ep["packet_id"] == fast_end_pid and ep["commands"] == 1 and ep["packet_invalidated"] is True
+        # PacketScope::reset must clear fastMode and prior packet counters/anchors/mappings.
+        normal_start = server.send("begin 2 10000")
+        normal_pid = normal_start["payload"]["packet_id"]
+        assert normal_start["payload"]["mapping_validation"] == "packet_observed_pages_ranges_end_pending_v3"
+        pending(server.send(command(ready)), "native_pending_sample", normal_pid)
+        normal_end = server.send(f"end {normal_pid}")["payload"]
+        assert normal_end["validated"] is True and normal_end["commands"] == 1
+        assert normal_end["first_command_id"] == normal_end["last_command_id"]
+        assert normal_end["anchors"] == 1 and normal_end["mapping_pages"] == 1
+        # Explicit discard resets scope cleanly and emits elapsed_ms.
+        disc_start = server.send("begin 2 10000")
+        disc_pid = disc_start["payload"]["packet_id"]
+        pending(server.send(command(ready)), "native_pending_sample", disc_pid)
+        disc_row = server.send(f"discard {disc_pid}")
+        assert disc_row["kind"] == "native_packet_discarded" and disc_row["payload"]["reason"] == "packet_discarded_by_client"
+        assert disc_row["payload"]["packet_id"] == disc_pid and disc_row["payload"]["commands"] == 1
+        assert isinstance(disc_row["payload"]["elapsed_ms"], int) and disc_row["payload"]["elapsed_ms"] >= 0
+        assert server.send(command(ready))["kind"] == "native_sample"
+        empty_start = server.send("begin 2 10000")
+        empty_pid = empty_start["payload"]["packet_id"]
+        empty_end = server.send(f"end {empty_pid}")["payload"]
+        assert empty_end["validated"] is True and empty_end["commands"] == 0
+        assert empty_end["first_command_id"] == 0 and empty_end["last_command_id"] == 0
+        assert empty_end["anchors"] == 0 and empty_end["mapping_pages"] == 0
+        passed("fast_packet_idle_timeout_past_wait_window_and_scope_reset")
+
+    with packet_fixture(collector, digest) as (_, ready, base, _):
+        def run_script(script):
+            proc = subprocess.run(base + ["--serve", "--metrics"], input=script, capture_output=True, text=True, timeout=10)
+            assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
+            return [json.loads(line) for line in proc.stdout.splitlines()]
+
+        obj_rows = run_script(f"begin_fast 8 5000\n{object_command(ready)}\nend 1\nquit\n")
+        obj_row = next(r for r in obj_rows if r["kind"] == "native_pending_object_snapshot")
+        op = obj_row["payload"]
+        assert set(op.keys()) == {
+            "command_id", "pid", "creation_filetime", "build_id", "sample", "started_at",
+            "object_address", "vtable_rva", "vtable_checked_per_field", "mapping_validation",
+            "fields", "atomic_snapshot", "candidate_only", "owner_proven", "object_lifetime",
+            "runtime_semantics", "packet_id", "pending", "validated", "product_eligible", "aba_excluded",
+        }, sorted(op.keys())
+        assert op["vtable_checked_per_field"] is True and op["mapping_validation"] == "packet_rpm_anchors_fast_v1"
+        assert len(op["fields"]) == 2 and all(f["stable"] and f["first_hex"] == f["second_hex"] and f["error"] is None for f in op["fields"])
+        # 1 header + (2*2 + 1) vtable checks + 2*2 field reads + 1 end anchor = 11 RPMs.
+        assert obj_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 11, obj_rows[-1]
+        assert obj_rows[-1]["payload"]["VirtualQueryEx"]["calls"] == 2, obj_rows[-1]
+
+        addr = int(ready["address"], 16)
+        slot_a = ready["heap_owner_address"]
+        slot_b = ready["owner_address"]
+        same_items = " ".join(f"{hex(addr + i * 4)}:4:{slot_a}:{ready['address']}:4096" for i in range(4))
+        fast_batch_rows = run_script(f"begin_fast 8 5000\nread_batch {same_items}\nend 1\nquit\n")
+        fast_batch = next(r["payload"] for r in fast_batch_rows if r["kind"] == "native_pending_batch_sample")
+        assert b"".join(bytes.fromhex(x) for x in fast_batch["items"]) == b"EliteAccessOwnPr"
+        # 1 header + (2*4 + 1) coalesced owner checks + 2*4 data reads + 1 end anchor = 19 RPMs.
+        assert fast_batch_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 19, fast_batch_rows[-1]
+
+        norm_batch_rows = run_script(f"begin 8 5000\nread_batch {same_items}\nend 1\nquit\n")
+        # 1 header + 3*4 uncoalesced owner checks + 2*4 data reads + 1 end anchor = 22 RPMs.
+        assert norm_batch_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 22, norm_batch_rows[-1]
+
+        alt_items = " ".join(
+            f"{hex(addr + i * 4)}:4:{slot_a if i % 2 == 0 else slot_b}:{ready['address']}:4096"
+            for i in range(4)
+        )
+        alt_batch_rows = run_script(f"begin_fast 8 5000\nread_batch {alt_items}\nend 1\nquit\n")
+        alt_batch = next(r["payload"] for r in alt_batch_rows if r["kind"] == "native_pending_batch_sample")
+        assert b"".join(bytes.fromhex(x) for x in alt_batch["items"]) == b"EliteAccessOwnPr"
+        # 1 header + 3*4 owner checks (alternating slots) + 2*4 data reads + 2 end anchors = 23 RPMs.
+        assert alt_batch_rows[-1]["payload"]["ReadProcessMemory"]["calls"] == 23, alt_batch_rows[-1]
+
+        # Pipelined CRLF commands spanning multiple 16 KiB chunks exercise ServerInput cursor and queuedNewlines.
+        crlf_script = ("begin_fast 400 10000\r\n" + (command(ready) + "\r\n") * 400 + "end 1\r\nquit\r\n").encode("ascii")
+        assert len(crlf_script) > 16384
+        crlf_proc = subprocess.run(base + ["--serve", "--metrics"], input=crlf_script, capture_output=True, timeout=10)
+        assert crlf_proc.returncode == 0, (crlf_proc.returncode, crlf_proc.stdout, crlf_proc.stderr)
+        crlf_rows = [json.loads(line) for line in crlf_proc.stdout.decode("utf-8").splitlines()]
+        assert sum(r["kind"] == "native_pending_sample" for r in crlf_rows) == 400
+        crlf_end = next(r["payload"] for r in crlf_rows if r["kind"] == "native_packet_finished")
+        assert crlf_end["validated"] is True and crlf_end["commands"] == 400
+        passed("fast_packet_object_batch_rpm_counts_and_pipelined_crlf")
     return tests
 
 

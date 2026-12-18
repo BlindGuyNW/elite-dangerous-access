@@ -33,6 +33,7 @@ from native.scaleform.resources import (
     _read_registered_resources_fast,
     _read_resource_chain_fast,
     _sort_resources_for_class,
+    _validate_group_non_target_holders,
 )
 from native.scaleform.screens.map_panels import (
     _MAP_LHS_PANEL_CLASSES,
@@ -313,6 +314,9 @@ def _read_galaxy_map_item_details(
     }
 
 
+_GALAXY_MAP_LABELS_CLASSES = frozenset({'GalaxyMapLabelsApp'})
+
+
 def _read_galaxy_map_labels_overlay(
     io,
     module_base: int,
@@ -350,12 +354,19 @@ def _read_galaxy_map_labels_overlay(
         if not group.get('settled'):
             continue
         mgr = number(group['manager'])
+        verified_holders = _validate_group_non_target_holders(
+            io, cache, group['resources'], _GALAXY_MAP_LABELS_CLASSES, seen,
+        )
         rows = _sort_resources_for_class(group['resources'], cache, 'GalaxyMapLabelsApp')
         for row in rows:
             res = number(row['resource'])
             if res in seen:
                 continue
             seen.add(res)
+            if cache is not None and verified_holders and res in verified_holders:
+                pre_cls = cache.get_resource_class(res)
+                if pre_cls is not None and pre_cls != 'GalaxyMapLabelsApp':
+                    continue
             graph = DiscoveryPacket(io, module_base)
             try:
                 chain = _read_resource_chain_fast(io, module_base, res, number(row['node']) + 16, mgr)
