@@ -7,7 +7,7 @@
       2. Compiles native/collector.cpp and runner/desktop.cpp with static CRT (/MT) and CFG (/guard:cf).
       3. Installs exact locked production dependencies from uv.lock directly into the bundled Python.
       4. Stages only clean runtime files (excluding runtime/, tests/, __pycache__/, and source archives).
-      5. Packages a portable ZIP + SHA256SUMS.txt and smoke-tests the extracted ZIP in an isolated temp dir.
+      5. Packages a portable ZIP + SHA256SUMS.txt + RELEASE-MANIFEST.json and smoke-tests the extracted ZIP in an isolated temp dir.
 #>
 [CmdletBinding()]
 param(
@@ -88,6 +88,7 @@ $stageRoot = Join-Path $outRoot $bundleName
 $workRoot = Join-Path $outRoot '_work'
 $zipPath = Join-Path $outRoot "$bundleName.zip"
 $shaPath = Join-Path $outRoot 'SHA256SUMS.txt'
+$manifestPath = Join-Path $outRoot 'RELEASE-MANIFEST.json'
 
 Write-Host "Building portable bundle: $bundleName"
 Write-Host "Output directory: $outRoot"
@@ -95,6 +96,7 @@ Write-Host "Output directory: $outRoot"
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 if (Test-Path $workRoot) { Remove-Item -Recurse -Force $workRoot }
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+if (Test-Path $manifestPath) { Remove-Item -Force $manifestPath }
 New-Item -ItemType Directory -Force -Path $stageRoot, $workRoot | Out-Null
 
 # 1. Ensure standalone managed CPython 3.11 is available (never copy a local .venv)
@@ -251,15 +253,56 @@ try {
     $pyVersion = ([string]$pyVersionRaw[0]).Trim()
     $collectorSha = (Get-FileHash -Path (Join-Path $stageCollectorDir 'elite-native-collector.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     $desktopSha = (Get-FileHash -Path (Join-Path $stageRunnerDir 'desktop-helper.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+
+    # Compute content hash via the updater's own helper so build and runtime share one implementation.
+    $prevHashPyPath = $env:PYTHONPATH
+    $prevHashVenv = $env:VIRTUAL_ENV
+    $prevHashNoUser = $env:PYTHONNOUSERSITE
+    $contentSha = ''
+    try {
+        $env:PYTHONPATH = ''
+        $env:VIRTUAL_ENV = ''
+        $env:PYTHONNOUSERSITE = '1'
+        $env:EDA_STAGE_ROOT = $stageRoot
+        $contentShaRaw = @(& $stagePythonExe -B -c "import os, sys; from pathlib import Path; r = Path(os.environ['EDA_STAGE_ROOT']); sys.path.insert(0, str(r / 'src')); from elite_access.updater_apply import compute_content_sha256; print(compute_content_sha256(r))")
+        if ($LASTEXITCODE -ne 0 -or $contentShaRaw.Count -eq 0 -or -not $contentShaRaw[0]) {
+            throw "Failed to compute staged content SHA-256 (exit code $LASTEXITCODE)."
+        }
+        $contentSha = ([string]$contentShaRaw[0]).Trim()
+    } finally {
+        Remove-Item Env:EDA_STAGE_ROOT -ErrorAction SilentlyContinue
+        $env:PYTHONPATH = $prevHashPyPath
+        $env:VIRTUAL_ENV = $prevHashVenv
+        $env:PYTHONNOUSERSITE = $prevHashNoUser
+    }
+    if (-not ($contentSha -cmatch '^[0-9a-f]{64}$')) {
+        throw "Invalid staged content SHA-256: $contentSha"
+    }
+
+    $managedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($entry in @(Get-ChildItem -Path $stageRoot -Force)) {
+        if ($entry.Name -eq 'runtime' -or $entry.Name -eq '.git') {
+            continue
+        }
+        [void]$managedSet.Add($entry.Name)
+    }
+    [void]$managedSet.Add('PORTABLE-BUILD-INFO.json')
+    $managedList = [System.Collections.Generic.List[string]]::new($managedSet)
+    $managedList.Sort([System.StringComparer]::Ordinal)
+    $managedEntries = $managedList.ToArray()
+
+    $builtAtUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $buildInfo = [ordered]@{
         name = 'EliteDangerousAccess'
         version = $resolvedVersion
         git_commit = $gitSha
         python_version = $pyVersion
         arch = 'win-x64'
-        built_at_utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+        built_at_utc = $builtAtUtc
+        content_sha256 = $contentSha
         collector_sha256 = $collectorSha
         desktop_helper_sha256 = $desktopSha
+        managed_entries = @($managedEntries)
     }
     [System.IO.File]::WriteAllText(
         (Join-Path $stageRoot 'PORTABLE-BUILD-INFO.json'),
@@ -267,7 +310,7 @@ try {
         [System.Text.UTF8Encoding]::new($false)
     )
 
-    # 8. Package portable ZIP and SHA256SUMS.txt
+    # 8. Package portable ZIP, SHA256SUMS.txt, and RELEASE-MANIFEST.json
     Write-Host "==> Create portable archive: $zipPath"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::CreateFromDirectory(
@@ -281,7 +324,29 @@ try {
     $zipFileName = [System.IO.Path]::GetFileName($zipPath)
     $shaLine = "$zipHash *$zipFileName`n"
     [System.IO.File]::WriteAllText($shaPath, $shaLine, [System.Text.UTF8Encoding]::new($false))
-    $zipSizeMb = [Math]::Round((Get-Item $zipPath).Length / 1MB, 2)
+    $zipSize = (Get-Item $zipPath).Length
+    $releaseManifest = [ordered]@{
+        schema = 1
+        name = 'EliteDangerousAccess'
+        tag = "v$resolvedVersion"
+        version = $resolvedVersion
+        git_commit = $gitSha
+        built_at_utc = $builtAtUtc
+        arch = 'win-x64'
+        python_version = $pyVersion
+        zip_name = $zipFileName
+        zip_size = [int64]$zipSize
+        zip_sha256 = $zipHash
+        content_sha256 = $contentSha
+        collector_sha256 = $collectorSha
+        desktop_helper_sha256 = $desktopSha
+    }
+    [System.IO.File]::WriteAllText(
+        $manifestPath,
+        ($releaseManifest | ConvertTo-Json -Depth 4) + [Environment]::NewLine,
+        [System.Text.UTF8Encoding]::new($false)
+    )
+    $zipSizeMb = [Math]::Round($zipSize / 1MB, 2)
     Write-Host "Built $zipFileName ($zipSizeMb MB) SHA256=$zipHash"
 
     # 9. Clean-environment smoke test (extract ZIP to isolated temp dir with no repo/venv env)
@@ -306,10 +371,13 @@ try {
                     if ($LASTEXITCODE -ne 0) { throw "Portable access.py --help failed ($LASTEXITCODE)" }
 
                     $smokeScript = @'
+import json
 from pathlib import Path
 import sys
 import elite_access
 import elite_access._product_worker
+import elite_access.updater
+from elite_access.updater_apply import compute_content_sha256
 import wx
 import synthizer
 import prism
@@ -339,6 +407,14 @@ assert desktop.is_file(), f"desktop-helper missing: {desktop}"
 prism_dll = Path(prism.__file__).resolve().parent / "_native" / "prism.dll"
 assert prism_dll.is_relative_to(root) and prism_dll.is_file(), f"prism.dll missing: {prism_dll}"
 _ctx = prism.Context()
+build_info = json.loads((root / "PORTABLE-BUILD-INFO.json").read_text(encoding="utf-8"))
+managed = build_info.get("managed_entries")
+assert isinstance(managed, list) and len(managed) > 0, f"managed_entries invalid: {managed!r}"
+expected_sha = build_info.get("content_sha256")
+actual_sha = compute_content_sha256(root)
+assert isinstance(expected_sha, str) and len(expected_sha) == 64 and actual_sha == expected_sha, (
+    f"content_sha256 mismatch: {actual_sha!r} != {expected_sha!r}"
+)
 print("SMOKE_OK", pkg, collector.name, sha[:12], prism_dll.name)
 '@
                     $smokeScriptPath = Join-Path $smokeDir '_smoke_check.py'

@@ -40,6 +40,8 @@ class _OwnerStopping(Exception):
 
 KEY_DOWN = {0x100, 0x104}
 KEY_UP = {0x101, 0x105}
+_KEY_EVENTS = frozenset(KEY_DOWN | KEY_UP)
+_VK_MODIFIERS = frozenset({0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5})
 # Restrict neutral-state polling to standard keyboard VKs so held mouse buttons
 # (0x01-0x06), gamepad virtual keys (0xC3-0xDA), or virtual HID keys cannot
 # permanently block InputEpochGate._neutral.
@@ -74,10 +76,15 @@ class ObserverStopProof:
 
 
 class _WindowsAPI:
+    _dword_ptr = None
+    _kbd_struct = None
+    _kbd_struct_ptr = None
+
     def __init__(self):
         import ctypes as C
         from ctypes import wintypes as W
         self.C, self.W = C, W
+        self._dword_ptr = C.POINTER(W.DWORD)
         self.user = C.WinDLL('user32', use_last_error=True)
         self.kernel = C.WinDLL('kernel32', use_last_error=True)
         self.callback_type = C.WINFUNCTYPE(C.c_ssize_t, C.c_int, W.WPARAM, W.LPARAM)
@@ -86,7 +93,7 @@ class _WindowsAPI:
             'CallNextHookEx': ([W.HHOOK, C.c_int, W.WPARAM, W.LPARAM], C.c_ssize_t),
             'UnhookWindowsHookEx': ([W.HHOOK], W.BOOL),
             'GetForegroundWindow': ([], W.HWND),
-            'GetWindowThreadProcessId': ([W.HWND, C.POINTER(W.DWORD)], W.DWORD),
+            'GetWindowThreadProcessId': ([W.HWND, self._dword_ptr], W.DWORD),
             'GetAsyncKeyState': ([C.c_int], C.c_short),
             'PeekMessageW': ([C.POINTER(W.MSG), W.HWND, W.UINT, W.UINT, W.UINT], W.BOOL),
             'TranslateMessage': ([C.POINTER(W.MSG)], W.BOOL),
@@ -109,16 +116,26 @@ class _WindowsAPI:
         if not self._stop_event:
             raise self.C.WinError(self.C.get_last_error())
         self._event_array = (W.HANDLE * 1)(self._stop_event)
+        self._ensure_kbd_struct_ptr()
 
-        class _KBDLLHOOKSTRUCT(C.Structure):
-            _fields_ = [
-                ('vkCode', W.DWORD),
-                ('scanCode', W.DWORD),
-                ('flags', W.DWORD),
-                ('time', W.DWORD),
-                ('dwExtraInfo', C.c_size_t),
-            ]
-        self._kbd_struct = _KBDLLHOOKSTRUCT
+    def _ensure_kbd_struct_ptr(self):
+        ptr_type = self._kbd_struct_ptr
+        if ptr_type is None:
+            kbd = self._kbd_struct
+            if kbd is None:
+                class _KBDLLHOOKSTRUCT(self.C.Structure):
+                    _fields_ = [
+                        ('vkCode', self.W.DWORD),
+                        ('scanCode', self.W.DWORD),
+                        ('flags', self.W.DWORD),
+                        ('time', self.W.DWORD),
+                        ('dwExtraInfo', self.C.c_size_t),
+                    ]
+                kbd = _KBDLLHOOKSTRUCT
+                self._kbd_struct = kbd
+            ptr_type = self.C.POINTER(kbd)
+            self._kbd_struct_ptr = ptr_type
+        return ptr_type
 
     def install(self, callback):
         self.callback = self.callback_type(callback)
@@ -147,11 +164,21 @@ class _WindowsAPI:
 
     def key(self, lparam):
         # Only vkCode is dereferenced, never characters/scans/flags/extra data.
-        return int(self.C.cast(lparam, self.C.POINTER(self.W.DWORD)).contents.value)
+        ptr_type = self._dword_ptr
+        if ptr_type is None:
+            ptr_type = self.C.POINTER(self.W.DWORD)
+            self._dword_ptr = ptr_type
+        return int(self.C.cast(lparam, ptr_type).contents.value)
 
     def is_own_synthetic(self, lparam):
-        info = self.C.cast(lparam, self.C.POINTER(self._kbd_struct)).contents
+        ptr_type = self._kbd_struct_ptr or self._ensure_kbd_struct_ptr()
+        info = self.C.cast(lparam, ptr_type).contents
         return int(info.dwExtraInfo) == ED_SYNTHETIC_EXTRA_INFO
+
+    def key_and_synthetic(self, lparam):
+        ptr_type = self._kbd_struct_ptr or self._ensure_kbd_struct_ptr()
+        info = self.C.cast(lparam, ptr_type).contents
+        return int(info.vkCode), int(info.dwExtraInfo) == ED_SYNTHETIC_EXTRA_INFO
 
     def modifiers(self):
         alt = bool(self.user.GetAsyncKeyState(0x12) & 0x8000)
@@ -217,6 +244,11 @@ class WindowsInputObserver:
         self._dashboard_gate = dashboard_gate
         self._api_factory = _api_factory
         self._api = self._hook = self._thread = None
+        self._bound_api = None
+        self._api_key_and_synthetic = None
+        self._api_is_own_synthetic = None
+        self._api_modifiers = None
+        self._api_alt_sides = None
         self._target_hwnd = 0
         self._last_owner_ok_mono = 0.0
         self._last_sampled_hwnd = None
@@ -232,6 +264,17 @@ class WindowsInputObserver:
         self._error_detail = None
         self._owner_check_failure = None
         self._stage = 'not_started'
+
+    def _bind_api_callables(self, api):
+        self._bound_api = api
+        key_and_synth = getattr(api, 'key_and_synthetic', None)
+        self._api_key_and_synthetic = key_and_synth if callable(key_and_synth) else None
+        own_synth = getattr(api, 'is_own_synthetic', None)
+        self._api_is_own_synthetic = own_synth if callable(own_synth) else None
+        mod_fn = getattr(api, 'modifiers', None)
+        self._api_modifiers = mod_fn if callable(mod_fn) else None
+        alt_fn = getattr(api, 'alt_sides', None)
+        self._api_alt_sides = alt_fn if callable(alt_fn) else None
 
     def _signal_api_stop(self):
         api = self._api
@@ -297,21 +340,38 @@ class WindowsInputObserver:
             self._callbacks += 1
         consumed = False
         try:
-            if code == 0 and message in KEY_DOWN | KEY_UP:
-                hwnd = self._api.foreground()
+            if code == 0 and message in _KEY_EVENTS:
+                api = self._api
+                if api is not self._bound_api:
+                    self._bind_api_callables(api)
+                hwnd = api.foreground()
                 if not self._target_hwnd or hwnd != self._target_hwnd:
                     self.gate.foreground(False)
                     if self._dashboard_gate is not None:
                         self._dashboard_gate.force_close()
                 else:
-                    vk = self._api.key(lparam)
+                    if self._api_key_and_synthetic is not None:
+                        vk, own_synthetic = self._api_key_and_synthetic(lparam)
+                        own_synthetic = bool(own_synthetic)
+                    else:
+                        vk = api.key(lparam)
+                        own_synth_fn = self._api_is_own_synthetic
+                        own_synthetic = bool(own_synth_fn(lparam)) if own_synth_fn is not None else False
                     is_down = message in KEY_DOWN
-                    own_synthetic = bool(getattr(self._api, 'is_own_synthetic', lambda _lp: False)(lparam))
                     if self._dashboard_gate is not None and not own_synthetic:
-                        mod_fn = getattr(self._api, 'modifiers', None)
-                        live_mods = mod_fn() if callable(mod_fn) else None
-                        alt_fn = getattr(self._api, 'alt_sides', None)
-                        live_alts = alt_fn() if callable(alt_fn) else None
+                        if not is_down or vk in _VK_MODIFIERS:
+                            live_mods = None
+                            live_alts = None
+                        else:
+                            mod_fn = self._api_modifiers
+                            live_mods = mod_fn() if mod_fn is not None else None
+                            alt_fn = self._api_alt_sides
+                            if alt_fn is None:
+                                live_alts = None
+                            elif live_mods is not None and not live_mods[0]:
+                                live_alts = (False, False)
+                            else:
+                                live_alts = alt_fn()
                         consumed = bool(self._dashboard_gate.handle_key(
                             vk, is_down, live_modifiers=live_mods, alt_sides=live_alts,
                         ))
@@ -477,6 +537,7 @@ class WindowsInputObserver:
         try:
             self._stage = 'api_create'
             self._api = self._api_factory()
+            self._bind_api_callables(self._api)
             self._stage = 'initial_owner'
             if self._read_owner() is not True:
                 raise RuntimeError('input_original_owner_changed')

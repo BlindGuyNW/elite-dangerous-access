@@ -61,7 +61,7 @@ class ABCMemory(CurrentMetadataMemory):
         self.vm, self.default_ns = self.alloc(0x1e0), self.alloc(64)
         self.pack(self.file + 0x28, '<Q', self.vm)
         self.pack(self.vm + 0x1d8, '<Q', self.default_ns)
-        self.pack(self.default_ns, '<Q', self.base + 0x04ea78a0)
+        self.pack(self.default_ns, '<Q', self.base + 0x04ea78c0)
         self.pack(self.default_ns + 0x38, '<Q', self.text(''))
         parent = struct.unpack_from('<Q', self.data, self.t + 0x30)[0]
         inherited = struct.unpack_from('<Q', self.data, parent + 16)[0]

@@ -312,7 +312,7 @@ def read_dialog_original_focus(read, *, build_id, module_base, as3, as3_owner_sl
     vm = pointer(q(file + 0x28, ct + 0x100, file, 0x148), "file_vm")
     default_namespace = pointer(q(vm + 0x1d8, file + 0x28, vm, 0x1e0), "default_namespace")
     default_header = checked(default_namespace, 64, vm + 0x1d8, default_namespace, 64)
-    if struct.unpack_from("<Q", default_header)[0] != module_base + 0x04ea78a0:
+    if struct.unpack_from("<Q", default_header)[0] != module_base + 0x04ea78c0:
         raise OriginalABCError("default_namespace_vtable_mismatch")
     uri_node = pointer(struct.unpack_from("<Q", default_header, 0x38)[0], "namespace_uri_node")
     uri_header = checked(uri_node, 40, default_namespace + 0x38, uri_node, 40)

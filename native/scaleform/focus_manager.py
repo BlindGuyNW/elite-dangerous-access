@@ -41,7 +41,7 @@ from native.scaleform.screens.text_input import _is_text_input_control
 
 
 _FOCUS_MANAGER_DOMAIN_HASH = _scaleform_hash24(b'FocusManager') ^ (_scaleform_hash24(b'core.focus') << 2)
-_DISPLAY_AS3_VTABLES = (0x04ec3fc0, 0x04ec3e58)
+_DISPLAY_AS3_VTABLES = (0x04ec3fe0, 0x04ec3e78)
 
 
 def _resolve_focus_manager_for_root(

@@ -206,7 +206,6 @@ class TransitionsMixin:
     ) -> bool:
         """True only when the focused control consumes dynamic per-focus UIRootHub fields."""
         ctl_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1].casefold()
-        sec_nm = (getattr(snapshot, 'section_name', None) or '').casefold()
         ctl_nm = getattr(snapshot, 'control_name', None) or ''
         prev_pop = getattr(prev_obs, 'popup_label', None) if prev_obs is not None else None
         cur_pop = getattr(snapshot, 'popup_label', None)
@@ -231,8 +230,6 @@ class TransitionsMixin:
             return False
 
         if snap_root_cls == 'MissionBoardApp':
-            if any(k in (ctl_cls + ' ' + sec_nm) for k in ('detail', 'reward', 'complete', 'accept')):
-                return focus_changed and elapsed_since_poll >= 0.25
             cur_txts = [
                 t.strip() for t in (getattr(snapshot, 'texts', ()) or ())
                 if isinstance(t, str) and t.strip()
@@ -259,11 +256,6 @@ class TransitionsMixin:
                 )
                 if mb_unhydrated and elapsed_since_poll >= 0.25:
                     return True
-            return False
-
-        if snap_root_cls in ('CockpitExternalPanelApp', 'CockpitLeftPanelApp'):
-            if 'transaction' in sec_nm or 'mission' in sec_nm:
-                return focus_changed and elapsed_since_poll >= 0.25
             return False
 
         if snap_root_cls == 'MapUIApp':
@@ -482,8 +474,8 @@ class TransitionsMixin:
                 if gate.ui_press_epoch() != ui_press_epoch:
                     return
             else:
-                gate.wait_for_epoch_change(input_epoch, step, cancelled=self._cancel)
-                if gate.status()['epoch'] != input_epoch:
+                gate.wait_for_epoch_change(input_epoch, step, cancelled=self._cancel, wake=self._wake)
+                if self._wake.is_set() or gate.status()['epoch'] != input_epoch:
                     return
 
     def _wait_unobservable(self, delay: float) -> None:

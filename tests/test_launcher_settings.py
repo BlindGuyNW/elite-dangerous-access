@@ -127,6 +127,25 @@ class LauncherSettingsTests(unittest.TestCase):
                     norm = LauncherSettings.from_mapping({'eddn_enabled': bad})
                     self.assertFalse(norm.eddn_enabled)
 
+    def test_auto_check_updates_defaults_true_roundtrips_and_normalizes(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td)
+            self.assertTrue(LauncherSettings().auto_check_updates)
+            self.assertTrue(load_launcher_settings(project).auto_check_updates)
+
+            saved_off = save_launcher_settings(project, LauncherSettings(auto_check_updates=False))
+            self.assertFalse(saved_off.auto_check_updates)
+            self.assertFalse(load_launcher_settings(project).auto_check_updates)
+
+            saved_on = save_launcher_settings(project, LauncherSettings(auto_check_updates=True))
+            self.assertTrue(saved_on.auto_check_updates)
+            self.assertTrue(load_launcher_settings(project).auto_check_updates)
+
+            for bad in ('false', 0, None, [], {}):
+                with self.subTest(bad_auto_check=bad):
+                    norm = LauncherSettings.from_mapping({'auto_check_updates': bad})
+                    self.assertTrue(norm.auto_check_updates)
+
 
 if __name__ == '__main__':
     unittest.main()

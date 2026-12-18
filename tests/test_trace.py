@@ -1,10 +1,12 @@
-import json
 from contextlib import closing
+import hashlib
+import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from elite_access.trace import TraceStore, TraceBusyError, TraceError, TraceIntegrityError, replay
 
@@ -158,6 +160,106 @@ class TraceTests(unittest.TestCase):
         # Writer lock must be released so a new TraceStore can immediately reopen the session.
         with TraceStore(self.root, "build", "sqlite-close-err", durable=False) as reopened:
             self.assertEqual(reopened.append("system", "after_reopen", {})["seq"], 2)
+
+    @staticmethod
+    def _wrap_counting_db(store):
+        class _CountingDb:
+            def __init__(self, real_db):
+                self._real = real_db
+                self.commits = 0
+
+            def execute(self, *args, **kwargs):
+                return self._real.execute(*args, **kwargs)
+
+            def commit(self):
+                self.commits += 1
+                return self._real.commit()
+
+            def close(self):
+                return self._real.close()
+
+        wrapped = _CountingDb(store._db)
+        store._db = wrapped
+        return wrapped
+
+    @staticmethod
+    def _external_row_count(db_path):
+        with closing(sqlite3.connect(db_path)) as conn:
+            return conn.execute("SELECT count(*) FROM observations").fetchone()[0]
+
+    def test_durable_false_batches_commits_and_flushes_on_query_flush_close(self):
+        with mock.patch("elite_access.trace.time.monotonic", return_value=10.0):
+            store = TraceStore(self.root, "build", "batch-count", durable=False)
+            wrapped = self._wrap_counting_db(store)
+            for i in range(31):
+                store.append("fixture", "ev", {"i": i})
+            self.assertEqual(wrapped.commits, 0)
+            self.assertEqual(self._external_row_count(store.db_path), 0)
+            self.assertEqual(len(replay(store.path, strict=True).records), 31)
+
+            store.append("fixture", "ev", {"i": 31})
+            self.assertEqual(wrapped.commits, 1)
+            self.assertEqual(self._external_row_count(store.db_path), 32)
+
+            store.append("fixture", "ev", {"i": 32})
+            self.assertEqual(wrapped.commits, 1)
+            self.assertEqual(len(store.query(limit=50)), 33)
+            self.assertEqual(wrapped.commits, 2)
+            self.assertEqual(self._external_row_count(store.db_path), 33)
+
+            store.append("fixture", "ev", {"i": 33})
+            self.assertEqual(wrapped.commits, 2)
+            store.flush()
+            self.assertEqual(wrapped.commits, 3)
+            self.assertEqual(self._external_row_count(store.db_path), 34)
+
+            store.append("fixture", "ev", {"i": 34})
+            self.assertEqual(wrapped.commits, 3)
+            store.close()
+            self.assertEqual(wrapped.commits, 4)
+            self.assertEqual(self._external_row_count(store.db_path), 35)
+
+    def test_durable_false_commits_when_batch_interval_elapses(self):
+        now = 0.0
+        with mock.patch("elite_access.trace.time.monotonic", side_effect=lambda: now):
+            with TraceStore(self.root, "build", "batch-time", durable=False) as store:
+                wrapped = self._wrap_counting_db(store)
+                store.append("fixture", "ev", {"i": 0})
+                now = 0.24
+                store.append("fixture", "ev", {"i": 1})
+                self.assertEqual(wrapped.commits, 0)
+                now = 0.25
+                store.append("fixture", "ev", {"i": 2})
+                self.assertEqual(wrapped.commits, 1)
+                self.assertEqual(self._external_row_count(store.db_path), 3)
+
+    def test_durable_true_commits_every_append_and_preserves_digest_and_payload_json(self):
+        payload = {"label": "성계", "nested": {"vals": [1, 2.5, True, None]}}
+        expected_payload_json = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+        with TraceStore(self.root, "build", "durable-parity", durable=True) as store:
+            wrapped = self._wrap_counting_db(store)
+            returned = store.append("fixture", "ev", payload)
+            payload["nested"]["vals"].append(99)
+            self.assertEqual(returned["payload"]["nested"]["vals"], [1, 2.5, True, None])
+            store.append("fixture", "ev", {"n": 2})
+            store.append("fixture", "ev", {"n": 3})
+            self.assertEqual(wrapped.commits, 3)
+            with self.assertRaises(ValueError):
+                store.append("fixture", "bad_tuple", {"t": (1, 2)})
+            with self.assertRaises(ValueError):
+                store.append("fixture", "bad_key", {1: "a"})
+            with self.assertRaises(ValueError):
+                store.append("fixture", "bad_type", ["not-a-dict"])
+            raw_lines = store.path.read_bytes().splitlines(keepends=True)
+            self.assertEqual(len(raw_lines), 3)
+            with closing(sqlite3.connect(store.db_path)) as conn:
+                offset, length, digest, stored_payload_json = conn.execute(
+                    "SELECT file_offset, byte_length, sha256, payload_json FROM observations WHERE seq=1"
+                ).fetchone()
+            self.assertEqual(offset, 0)
+            self.assertEqual(length, len(raw_lines[0]))
+            self.assertEqual(digest, hashlib.sha256(raw_lines[0]).hexdigest())
+            self.assertEqual(stored_payload_json, expected_payload_json)
 
 
 if __name__ == "__main__":

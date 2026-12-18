@@ -21,9 +21,9 @@ class DynamicMemory:
         self.buckets = (self.values + 6 * 32 + 15) & ~15
         self.pack(self.object_slot, '<Q', self.object)
         self.pack(self.name_slot, '<Q', self.name)
-        self.pack(self.object, '<Q', self.base + 0x04ea6dd0)
+        self.pack(self.object, '<Q', self.base + 0x04ea6df0)
         self.pack(self.object + 0x28, '<QQ', self.traits, self.table)
-        self.pack(self.traits, '<Q', self.base + 0x04ea6e90)
+        self.pack(self.traits, '<Q', self.base + 0x04ea6eb0)
         self.pack(self.traits + 0x88, '<B', 2)
         self.pack(self.table, '<QIIQQQQQQ', 0x5000, 1, 1, self.bitmap_end,
                   6, self.keys, self.values, 7, self.buckets)

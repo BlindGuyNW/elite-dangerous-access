@@ -1784,7 +1784,8 @@ class DataFlowHubTests(unittest.TestCase):
         h._poll_native_status_and_requests(r, _make_loop_state(1.0), True)
         self.assertEqual(r.df_calls, 0)
 
-        # 4. Active Scaleform menu past 3.0s max-deferral cap -> refreshes cleanly!
+        # 4. Active Scaleform menu once settled (no pending settle retries) past 3.0s cap -> refreshes cleanly!
+        h._settle_retries = 0
         r = _Reader()
         h._poll_native_status_and_requests(r, _make_loop_state(3.5), True)
         self.assertEqual(r.df_calls, 1)

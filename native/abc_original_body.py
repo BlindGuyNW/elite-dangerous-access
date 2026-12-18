@@ -15,7 +15,7 @@ from typing import Callable
 
 from native.as3_catalog import BUILD_ID, USER_LIMIT
 
-VT_FILE, VT_ABC = 0x04ea00f8, 0x04ea1fd8
+VT_FILE, VT_ABC = 0x04ea0118, 0x04ea1ff8
 MAX_BODY_TABLE_ENTRIES = 8192
 Reader = Callable[[int, int, int, int, int], bytes]
 

@@ -12,10 +12,10 @@ import time
 
 from native.as3_catalog import BUILD_ID, _namespace_uri_header, qualified_class_name
 
-VT = {'file': 0x04ea00f8, 'abc': 0x04ea1fd8, 'namespace': 0x04ea78a0,
-      'domain': 0x04ea01c0, 'class_descriptor': 0x04eaa5e8,
-      'instance_traits': 0x04eaa570, 'class': 0x04eaa2f0,
-      'class_object_traits': 0x04eaa4f8}
+VT = {'file': 0x04ea0118, 'abc': 0x04ea1ff8, 'namespace': 0x04ea78c0,
+      'domain': 0x04ea01e0, 'class_descriptor': 0x04eaa608,
+      'instance_traits': 0x04eaa590, 'class': 0x04eaa310,
+      'class_object_traits': 0x04eaa518}
 LIMIT = 1 << 47
 
 

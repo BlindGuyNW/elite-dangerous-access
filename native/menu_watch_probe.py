@@ -843,7 +843,7 @@ class NarrowMenu:
         if (u64(raw) != self.base + VT['movieclip_bridge'] or u64(raw, 24) != address or
                 s != expected_s or not s or s & 7):
             raise ValueError('current_bridge_or_instance_changed')
-        if u64(self.io.read(s, 8, slot, s, 0x90)) - self.base not in (0x04ec3fc0, 0x04ec3e58):
+        if u64(self.io.read(s, 8, slot, s, 0x90)) - self.base not in (0x04ec3fe0, 0x04ec3e78):
             raise ValueError('current_as3_type_unknown')
         if u64(self.io.read(s + 0x88, 8, slot, s, 0x90)) != address:
             raise ValueError('current_as3_display_backlink_changed')
@@ -857,7 +857,7 @@ class NarrowMenu:
         key = traits, name, kind
         if key in self.bindings:
             return self.bindings[key]
-        if u64(self.io.read(traits, 8, s + 0x28, traits, 0x48)) != self.base + 0x04eaa570:
+        if u64(self.io.read(traits, 8, s + 0x28, traits, 0x48)) != self.base + 0x04eaa590:
             raise ValueError('current_traits_type_unknown')
         groups = self.plan.catalog(traits)
         found = [(i, group, row) for i, group in enumerate(groups) for row in group['slots'] if row.get('name') == name]

@@ -65,43 +65,55 @@ class RequestPollingMixin:
         elapsed_df = now_ns_poll - loop_state.last_data_flow_poll
         input_busy = False
         gate = self._input_gate
-        if gate is not None and active_scaleform_ui and elapsed_df < 3.0:
-            try:
-                g_st = gate.status()
-            except Exception:
-                g_st = None
-            try:
-                press_now = gate.ui_press_epoch() if hasattr(gate, 'ui_press_epoch') else None
-            except Exception:
-                press_now = None
-            # Defer synchronous DataFlowHub polling while actively navigating a live Scaleform
-            # menu (including held scroll keys and recent press_epoch transitions).
-            if cur_settle > 0:
-                input_busy = True
-            elif isinstance(g_st, dict) and (
-                g_st.get('epoch') != cur_epoch_seen
-                or bool(g_st.get('keys_held'))
-            ):
-                input_busy = True
-            elif press_now is not None and press_now != cur_press_seen:
-                input_busy = True
+        if gate is not None and active_scaleform_ui and fg_ns:
+            can_obs = True
+            if hasattr(gate, 'can_observe_ui'):
+                try:
+                    can_obs = bool(gate.can_observe_ui())
+                except Exception:
+                    can_obs = False
+            if can_obs:
+                try:
+                    press_now = gate.ui_press_epoch() if hasattr(gate, 'ui_press_epoch') else None
+                except Exception:
+                    press_now = None
+                # Defer DataFlowHub past a fresh keypress or pending settle retries (up to a
+                # 15.0s hard starvation ceiling) so a slow synchronous read never stalls the
+                # focus read that just woke the loop.
+                if elapsed_df < 15.0 and (
+                    cur_settle > 0 or (press_now is not None and press_now != cur_press_seen)
+                ):
+                    input_busy = True
+                elif elapsed_df < 3.0:
+                    try:
+                        g_st = gate.status()
+                    except Exception:
+                        g_st = None
+                    # Defer during held scroll keys or other epoch transitions up to the 3.0s cap
+                    # so DataFlowHub still refreshes once the key settles or between bursts.
+                    if isinstance(g_st, dict) and (
+                        g_st.get('epoch') != cur_epoch_seen
+                        or bool(g_st.get('keys_held'))
+                    ):
+                        input_busy = True
         if df_build_ok and not input_busy and elapsed_df >= df_interval:
             df_fn = getattr(reader, 'read_data_flow_snapshot', None)
             if callable(df_fn):
-                loop_state.last_data_flow_poll = now_ns_poll
                 try:
                     with self._lock:
                         cur_ship = self._last_ship_state_snapshot
                         cur_st = self._last_native_status
-                    in_ship_now = bool(cur_st is not None and (getattr(cur_st, 'flags', 0) & (1 << 24)))
+                    st_flags = getattr(cur_st, 'flags', 0) if cur_st is not None else 0
+                    in_ship_now = bool(st_flags & (1 << 24))
+                    docked_or_landed = bool(st_flags & 3)
+                    ship_interval = 5.0 if docked_or_landed else 2.0
                     ship_elapsed = now_ns_poll - loop_state.last_ship_state_poll
                     need_ship_refresh = (
                         (cur_ship is None and (in_ship_now or ship_elapsed >= 5.0))
-                        or (in_ship_now and ship_elapsed >= 2.0)
+                        or (in_ship_now and ship_elapsed >= ship_interval)
                     )
                     ship_fn = getattr(reader, 'read_ship_state_snapshot', None) if need_ship_refresh else None
                     if callable(ship_fn):
-                        loop_state.last_ship_state_poll = now_ns_poll
                         try:
                             ss_res = ship_fn(
                                 self._context,
@@ -121,6 +133,8 @@ class RequestPollingMixin:
                                 cur_ship = ss_snap
                         except Exception:
                             pass
+                        finally:
+                            loop_state.last_ship_state_poll = time.monotonic()
                     df_res = df_fn(self._context, ship_snapshot=cur_ship, status_snapshot=cur_st)
                     if df_res is not None:
                         df_snap, df_events, df_ns = df_res
@@ -133,6 +147,8 @@ class RequestPollingMixin:
                                 self._data_flow_events.extend(df_events)
                 except Exception:
                     pass
+                finally:
+                    loop_state.last_data_flow_poll = time.monotonic()
         if self._ship_state_req_event.is_set():
             self._ship_state_req_event.clear()
             ship_fn = getattr(reader, 'read_ship_state_snapshot', None)

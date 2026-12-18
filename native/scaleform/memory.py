@@ -28,9 +28,17 @@ def _io_read_many(io, keys):
 
 def _cached_class_name(graph: DiscoveryPacket, item: dict, cache: UISessionCache | None) -> str:
     traits = item['traits']
-    if cache is not None and traits in cache.class_names:
-        return cache.class_names[traits]
-    name = graph.class_name(item)
+    if cache is not None:
+        if traits in cache.class_names:
+            return cache.class_names[traits]
+        if traits in cache.unqualified_traits:
+            raise ValueError('classname_traits_type_unverified')
+    try:
+        name = graph.class_name(item)
+    except ValueError as exc:
+        if cache is not None and type(exc) is ValueError and str(exc) == 'classname_traits_type_unverified':
+            cache.unqualified_traits.add(traits)
+        raise
     if cache is not None:
         cache.class_names[traits] = name
     return name
@@ -286,7 +294,7 @@ def _display_node_with_name(
 
 
 _AS3_USER_LIMIT = 1 << 47
-_AS3_DYNAMIC_OBJECT_VTABLE_RVA = 0x04ea6dd0
+_AS3_DYNAMIC_OBJECT_VTABLE_RVA = 0x04ea6df0
 _AS3_EMPTY_DYNAMIC_TABLE_RVA = 0x05f2cfb0
 
 

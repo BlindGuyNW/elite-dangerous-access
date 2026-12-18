@@ -233,7 +233,23 @@ def main(argv=None) -> int:
         description=i18n.pick('Elite Dangerous 접근성 실행기', 'Elite Dangerous Accessibility Runner'),
     )
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[2])
-    sub = parser.add_subparsers(dest='command', required=True)
+    parser.add_argument(
+        '--check-update',
+        action='store_true',
+        help=i18n.pick(
+            '최신 릴리즈 또는 같은 태그 핫픽스 여부를 읽기 전용으로 확인합니다.',
+            'Check read-only whether a newer release or same-tag hotfix is available.',
+        ),
+    )
+    parser.add_argument(
+        '--text',
+        action='store_true',
+        help=i18n.pick(
+            '--check-update 결과를 읽기 쉬운 문장으로 출력합니다.',
+            'Print --check-update output as a plain-language sentence.',
+        ),
+    )
+    sub = parser.add_subparsers(dest='command', required=False)
     beginning = sub.add_parser(
         'start',
         help=i18n.pick(
@@ -293,6 +309,24 @@ def main(argv=None) -> int:
     gui_command.add_argument('--install-root')
     args = parser.parse_args(argv)
     project = args.project.resolve()
+    if args.check_update:
+        from .updater import check_for_update, format_update_check_summary, update_check_exit_code
+        res = check_for_update(project)
+        payload = {
+            'status': res.status,
+            'reason': res.reason,
+            'can_apply': res.can_apply,
+            'installed_version': res.installed.version,
+            'remote_tag': res.remote.tag if res.remote else None,
+            'remote_version': res.remote.version if res.remote else None,
+            'revocation_soft_failed': res.revocation_soft_failed,
+            'error': res.error,
+            'text': format_update_check_summary(res),
+        }
+        print(payload['text'] if args.text else json.dumps(payload, ensure_ascii=False, indent=2))
+        return update_check_exit_code(res)
+    if not args.command:
+        parser.error('the following arguments are required: command')
     try:
         if args.command == 'gui':
             from .launcher_window import main as gui_main

@@ -6,6 +6,20 @@ Notable player-facing updates and milestones for **EliteDangerousAccess**.
 
 ---
 
+## [1.0.0-beta.3] - 2026-12-18
+
+### Highlights
+
+- **Built-In Verified Auto-Updater:** Portable Windows builds can now check for and install updates directly from the `Latest` release on GitHub—including newer hotfix uploads that reuse the same version tag—without ever downgrading. The launcher checks automatically in the background on startup (configurable on the **Mod** tab, enabled by default) and never steals focus while you are playing, launching the game, or using another window. You can also check manually anytime with **Check for Updates** or the read-only command `python access.py --check-update` (exit codes: `0` up to date, `10` update available, `1` error). Before replacing any files, downloads are verified over Windows HTTPS/TLS (OS root certificates and revocation checks, restricted to official GitHub hosts) and SHA-256 checksums. Your `runtime/` folder (saved settings and logs) is preserved, failed updates roll back automatically, read-only install folders (such as `Program Files`) prompt for Windows administrator approval (UAC) and restart the launcher at standard permissions, and only the launcher restarts while Elite Dangerous stays running. Source/Git checkouts remain check-only (`git pull`). *(Existing `v1.0.0-beta.2` users should download `v1.0.0-beta.3` manually once; automatic in-place updates activate starting from this release, which now ships with `RELEASE-MANIFEST.json` alongside the ZIP and `SHA256SUMS.txt`.)*
+- **Faster, Smoother Menu & Cockpit Response:**
+  - **Steadier Reading While Menus Stay Open:** Reduced sudden pauses and retries when browsing menus, keeping game-screen updates flowing smoothly between keypresses.
+  - **Quicker Busy Screens:** Starport Services, maps, and cockpit flight displays respond faster because the mod now skips hidden or off-screen elements instead of scanning them every time.
+  - **Faster Menu & Mission Text:** Required in-game labels are now fetched together in one batch, and labels that will not be spoken are skipped, so menus and mission lists appear sooner.
+  - **Keyboard Input Comes First:** Background refreshes now step aside while you are actively moving through a menu, and screens you are not currently using are no longer refreshed in advance.
+  - **Lighter Background CPU & Disk Use:** Routine log entries are saved in small groups instead of one at a time, your detected Windows language is remembered instead of checked repeatedly, and unnecessary keyboard checks are skipped while nothing is being pressed.
+
+---
+
 ## [1.0.0-beta.2] - 2026-12-17
 
 ### Hotfix Highlights
@@ -17,6 +31,7 @@ Thank you to the AudioGames.net testers (`@Thistles`, `@riknagaru`, `@hadi.gsf`,
 - **Improved Menu Caching, Lower Disk Overhead & Clearer Error Feedback:** Fixed menu-root caching edge cases when empty button groups or the resident chat window are present alongside another open panel, stopped writing synchronous status-file flushes on every keypress, narrowed neutral-key detection to standard keyboard keys (so held mouse buttons or virtual gamepad/HID devices cannot block menu reading), and replaced silent 125 Hz retries on unsupported game builds or administrator-permission mismatches with a single spoken warning and slow backoff.
 - **Text Input Safety, Explicit UI Preset Keys & Flight Cue Fixes:** Fixed an unhandled error when scanning nearby labels around text input fields (such as ship name and ID boxes). Added explicit `Space` / `Enter` (`UI_Select`) and `W/A/S/D` + arrow (`UI_Up/Down/Left/Right`) bindings to `EliteAccessKeyboard` while preserving any existing non-keyboard/HOTAS secondary bindings. Updated two outdated `J` key prompts to `Ctrl+J` (post-interdiction escape) and `Ctrl+H` (Orbital Cruise), paused `Left Alt + C` auto-alignment while Supercruise Assist is active, updated `Left Alt + R` to report deployed landing gear, cargo scoop, or hardpoints, and bundled `docs/` and `vendor/nvda-controller/` inside the portable ZIP.
 - **Epic Games & Standalone Auto-Detection + Localized Attach Errors (2026-12-17 refresh):** Automatically detects an already-running Live `EliteDangerous64.exe` (or running `EDLaunch.exe` beside a Live install) so Epic Games, Standalone, and dual-store setups attach without `--install-root`. When the game is not running yet, also checks Epic Games manifests and standard Epic/Standalone folders alongside Steam, normalizes explicit `Products`, `elite-dangerous-odyssey-64`, `EDLaunch.exe`, and `EliteDangerous64.exe` paths, clearly flags non-Live/Legacy builds, and translates install/attach errors into English and Korean so English NVDA voices no longer read skipped Korean text (such as `live.0`).
+- **Odyssey 4.5.0.2 Compatibility Update (2026-12-18 refresh):** Updated verified build tables and live status/UI offsets for Elite Dangerous Odyssey `4.5.0.2` (`b1e9c86c...`) so menus, cockpit panels (`1`–`4`), the `/` dashboard, and live status telemetry stay aligned with the updated game build.
 
 ---
 

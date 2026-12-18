@@ -20,6 +20,40 @@ from .pools import CobraPoolRegistry
 from .views import ScaleformRootGate, UIRootSnapshot, _clean_ui_text, _safe_int
 
 
+def _collect_token_strings(roots: list[Any], *, max_depth: int = 16) -> list[str]:
+    """Recursively gather distinct string values containing ``'$'`` with cycle and depth guards."""
+    collected: list[str] = []
+    seen_ids: set[int] = set()
+    seen_strs: set[str] = set()
+
+    def walk(obj: Any, depth: int) -> None:
+        if obj is None or depth > max_depth:
+            return
+        if isinstance(obj, str):
+            if '$' in obj and obj not in seen_strs:
+                seen_strs.add(obj)
+                collected.append(obj)
+            return
+        if isinstance(obj, dict):
+            oid = id(obj)
+            if oid in seen_ids:
+                return
+            seen_ids.add(oid)
+            for v in obj.values():
+                walk(v, depth + 1)
+        elif isinstance(obj, (list, tuple)):
+            oid = id(obj)
+            if oid in seen_ids:
+                return
+            seen_ids.add(oid)
+            for elem in obj:
+                walk(elem, depth + 1)
+
+    for root in roots:
+        walk(root, 0)
+    return collected
+
+
 class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
     """Single read-only coordinator for native direct-memory UI roots and Scaleform root gates."""
 
@@ -205,15 +239,12 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
         game_state_view = self.build_game_state_view(game_state_raw) if game_state_raw else None
 
         raw_pd = trees.get('/PlayerData')
-        player_data_view = (
-            self.build_player_data_view(session, game, raw_pd)
-            if (include_player_data and isinstance(raw_pd, dict) and raw_pd)
-            else None
-        )
+        pd_enabled = raw_pd if (include_player_data and isinstance(raw_pd, dict) and raw_pd) else None
 
         raw_outf = trees.get('/outfitting')
+        outf_enabled: dict[str, Any] | None = None
+        slot_items_lookup: dict[tuple[int, int], dict[str, Any]] | None = None
         if include_outfitting and isinstance(raw_outf, dict) and raw_outf:
-            slot_items_lookup: dict[tuple[int, int], dict[str, Any]] | None = None
             if not include_outfitting_items:
                 raw_outf = dict(raw_outf)
                 raw_outf.pop('items', None)
@@ -253,82 +284,83 @@ class UIRootHub(UIRootViewBuildersMixin, OutfittingViewBuilderMixin):
                                 leaf = item_res[1].get(f'/outfitting/items/{c}/{i}')
                                 if isinstance(leaf, dict):
                                     slot_items_lookup[(c, i)] = leaf
-            outf_view = self.build_outfitting_view(
-                session, game, raw_outf, slot_items_lookup=slot_items_lookup,
-            )
-        else:
-            outf_view = None
+            outf_enabled = raw_outf
 
         raw_mb = trees.get('/MissionBoard')
-        mb_view = (
-            self.build_mission_board_view(session, game, raw_mb)
-            if (include_mission_board and isinstance(raw_mb, dict) and raw_mb)
-            else None
-        )
+        mb_enabled = raw_mb if (include_mission_board and isinstance(raw_mb, dict) and raw_mb) else None
 
         raw_rp = trees.get('/RolePanelDataStore')
-        rp_view = (
-            self.build_role_panel_view(session, game, raw_rp)
-            if (include_role_panel and isinstance(raw_rp, dict) and raw_rp)
-            else None
-        )
+        rp_enabled = raw_rp if (include_role_panel and isinstance(raw_rp, dict) and raw_rp) else None
 
         raw_ap = trees.get('/audioPlayer')
-        ap_view = (
-            self.build_audio_player_view(session, game, raw_ap)
-            if (include_audio_player and isinstance(raw_ap, dict) and raw_ap)
-            else None
-        )
+        ap_enabled = raw_ap if (include_audio_player and isinstance(raw_ap, dict) and raw_ap) else None
 
         raw_sm = trees.get('/StationMenu') or trees.get('/stationMenu') or trees.get('/StationServices')
-        sm_view = (
-            self.build_station_menu_view(session, game, raw_sm)
-            if (include_station_menu and isinstance(raw_sm, dict) and raw_sm)
-            else None
-        )
+        sm_enabled = raw_sm if (include_station_menu and isinstance(raw_sm, dict) and raw_sm) else None
 
         raw_ep = trees.get('/CockpitExternal')
-        ep_view = (
-            self.build_external_panel_view(session, game, raw_ep)
-            if (include_external_panel and isinstance(raw_ep, dict) and raw_ep)
-            else None
-        )
+        ep_enabled = raw_ep if (include_external_panel and isinstance(raw_ep, dict) and raw_ep) else None
 
         raw_gmap = trees.get('/GalaxyMap')
         raw_smap = trees.get('/SystemMap')
         raw_mapui = trees.get('/MapUI')
-        map_view = None
+        map_enabled: dict[str, Any] | None = None
+        map_is_system = False
         if include_map_ui:
             live_gf = live_status.gui_focus if live_status is not None else None
             if live_gf == 6 and isinstance(raw_gmap, dict) and raw_gmap:
-                map_view = self.build_map_ui_view(session, game, raw_gmap, is_system_map=False)
+                map_enabled = raw_gmap
             elif isinstance(raw_smap, dict) and raw_smap:
-                map_view = self.build_map_ui_view(session, game, raw_smap, is_system_map=True)
+                map_enabled = raw_smap
+                map_is_system = True
             elif isinstance(raw_gmap, dict) and raw_gmap:
-                map_view = self.build_map_ui_view(session, game, raw_gmap, is_system_map=False)
+                map_enabled = raw_gmap
             elif isinstance(raw_mapui, dict) and raw_mapui:
-                map_view = self.build_map_ui_view(session, game, raw_mapui, is_system_map=False)
+                map_enabled = raw_mapui
 
         raw_codex = trees.get('/Codex')
-        codex_view = (
-            self.build_codex_view(session, game, raw_codex)
-            if (include_codex and isinstance(raw_codex, dict) and raw_codex)
-            else None
-        )
+        codex_enabled = raw_codex if (include_codex and isinstance(raw_codex, dict) and raw_codex) else None
 
         raw_mm = trees.get('/MainMenu')
-        mm_view = (
-            self.build_main_menu_view(session, game, raw_mm)
-            if (include_main_menu and isinstance(raw_mm, dict) and raw_mm)
-            else None
-        )
+        mm_enabled = raw_mm if (include_main_menu and isinstance(raw_mm, dict) and raw_mm) else None
 
         raw_pp = trees.get('/Powerplay')
-        pp_view = (
-            self.build_powerplay_view(session, game, raw_pp)
-            if (include_powerplay and isinstance(raw_pp, dict) and raw_pp)
+        pp_enabled = raw_pp if (include_powerplay and isinstance(raw_pp, dict) and raw_pp) else None
+
+        prefetch = getattr(self.localisation, 'prefetch_texts', None) if self.localisation is not None else None
+        if callable(prefetch):
+            prefetch_roots = [
+                r for r in (
+                    pd_enabled, outf_enabled, slot_items_lookup, mb_enabled, rp_enabled,
+                    ap_enabled, sm_enabled, ep_enabled, map_enabled, codex_enabled,
+                    mm_enabled, pp_enabled,
+                )
+                if r
+            ]
+            if prefetch_roots:
+                collected = _collect_token_strings(prefetch_roots)
+                if collected:
+                    prefetch(session, game, collected)
+
+        player_data_view = self.build_player_data_view(session, game, pd_enabled) if pd_enabled else None
+        outf_view = (
+            self.build_outfitting_view(session, game, outf_enabled, slot_items_lookup=slot_items_lookup)
+            if outf_enabled is not None
             else None
         )
+        mb_view = self.build_mission_board_view(session, game, mb_enabled) if mb_enabled else None
+        rp_view = self.build_role_panel_view(session, game, rp_enabled) if rp_enabled else None
+        ap_view = self.build_audio_player_view(session, game, ap_enabled) if ap_enabled else None
+        sm_view = self.build_station_menu_view(session, game, sm_enabled) if sm_enabled else None
+        ep_view = self.build_external_panel_view(session, game, ep_enabled) if ep_enabled else None
+        map_view = (
+            self.build_map_ui_view(session, game, map_enabled, is_system_map=map_is_system)
+            if map_enabled
+            else None
+        )
+        codex_view = self.build_codex_view(session, game, codex_enabled) if codex_enabled else None
+        mm_view = self.build_main_menu_view(session, game, mm_enabled) if mm_enabled else None
+        pp_view = self.build_powerplay_view(session, game, pp_enabled) if pp_enabled else None
 
         active_components: tuple[str, ...] = ()
         if include_components:

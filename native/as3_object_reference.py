@@ -19,8 +19,8 @@ import struct
 from native.as3_catalog import BUILD_ID, Reader, catalog_slots, qualified_class_name
 
 
-GENERIC_INSTANCE_VTABLE = 0x04ea6dd0
-CUSTOM_TRAITS_VTABLE = 0x04eaa570
+GENERIC_INSTANCE_VTABLE = 0x04ea6df0
+CUSTOM_TRAITS_VTABLE = 0x04eaa590
 MAX_POINTER = 0x00007fffffffffff
 
 

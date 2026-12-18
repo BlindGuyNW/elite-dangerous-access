@@ -15,9 +15,9 @@ import time
 from native.abc_original_body import BUILD_ID, pointer
 from native.as3_catalog import qualified_class_name
 
-INSTANCE = 0x04eb8890
-CUSTOM_TRAITS = 0x04eaa570
-PARENT_TRAITS = 0x04eb8960
+INSTANCE = 0x04eb88b0
+CUSTOM_TRAITS = 0x04eaa590
+PARENT_TRAITS = 0x04eb8980
 
 
 class EventListenerError(ValueError):

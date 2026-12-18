@@ -12,7 +12,7 @@ import struct
 from typing import Callable
 
 
-BUILD_ID = 'ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e'
+BUILD_ID = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
 IMAGE_SIZE = 105_758_720
 USER_LIMIT = 1 << 47
 Reader = Callable[[int, int, int, int, int], bytes]
@@ -71,7 +71,7 @@ def qualified_class_name(read: Reader, *, build_id: str, module_base: int,
         return value
 
     vtable = block(traits, 8, traits_owner_slot, traits, 0xe8)
-    if struct.unpack('<Q', vtable)[0] != module_base + 0x04eaa570:
+    if struct.unpack('<Q', vtable)[0] != module_base + 0x04eaa590:
         raise ValueError('classname_traits_type_unverified')
     links = block(traits + 0xd8, 16, traits_owner_slot, traits, 0xe8)
     namespace, name_node = struct.unpack('<2Q', links)

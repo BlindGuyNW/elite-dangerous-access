@@ -87,7 +87,7 @@ class DialogMemory(HelpMemory):
         self.pack(int(self.list_info['as3'], 0) + 0x248, '<Q', self.vector)
         self.set_logical_rows(self.dialog_rows)
         self.handler = self.alloc(0x180)
-        self.pack(self.handler, '<Q', self.module_base + 0x04ea6dd0)
+        self.pack(self.handler, '<Q', self.module_base + 0x04ea6df0)
         self.pack(self.handler + 0x28, '<Q', self.handler_t)
         self.pack(int(self.list_info['as3'], 0) + 0x258, '<Q', self.handler)
         # The observed list field stayed zero while the actual handler changed.
@@ -158,9 +158,9 @@ class DialogMemory(HelpMemory):
             buckets = (value_array + 6 * 32 + 15) & ~15
             self.pack(s + 0xc0, '<Q', name)
             self.pack(s + 0xe0, '<4Q', 0xc, 0, obj, 0)
-            self.pack(obj, '<Q', self.module_base + 0x04ea6dd0)
+            self.pack(obj, '<Q', self.module_base + 0x04ea6df0)
             self.pack(obj + 0x28, '<QQ', traits, table)
-            self.pack(traits, '<Q', self.module_base + 0x04ea6e90)
+            self.pack(traits, '<Q', self.module_base + 0x04ea6eb0)
             self.pack(traits + 0x88, '<B', 2)
             self.pack(table, '<QIIQQQQQQ', 0x5000, 1, 1, end, 6, keys, value_array, 7, buckets)
             self.pack(table + 0x40, '<Q', 1)

@@ -34,6 +34,7 @@ from native.scaleform.resources import (
     _finish_packet,
     _read_registered_resources_fast,
     _read_resource_chain_fast,
+    _validate_group_non_target_holders,
 )
 from native.ui_scheduler_discovery import read_ui_scheduler_components
 
@@ -229,15 +230,20 @@ def read_compass_state(
             if not group['settled']:
                 continue
             mgr = number(group['manager'])
+            verified_holders = _validate_group_non_target_holders(
+                io, cache, group['resources'], _COMPASS_APP_CLASSES, seen,
+            )
             for row in _sort_compass_resources(group['resources'], cache):
                 res = number(row['resource'])
                 if res in seen:
                     continue
                 seen.add(res)
-                if found_gauge and cache is not None:
+                if cache is not None and verified_holders and res in verified_holders:
                     pre_cls = cache.get_resource_class(res)
                     if pre_cls is not None and pre_cls not in _COMPASS_APP_CLASSES:
-                        break
+                        if found_gauge:
+                            break
+                        continue
                 graph = DiscoveryPacket(io, session.module_base)
                 try:
                     chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)

@@ -29,12 +29,23 @@ class _DefaultScaleformReader:
         self._collector_sha: str | None = None
 
     def _ensure_session(self, context: ProductContext):
-        if self._session is not None and (
-            self._session.packet_id is not None
-            or self._session.connection_failed
-            or self._session.closed
-        ):
-            self.close()
+        if self._session is not None:
+            if (
+                self._session.packet_id is not None
+                and not self._session.connection_failed
+                and not self._session.closed
+                and getattr(self._session, 'supports_packet_discard', False)
+            ):
+                try:
+                    self._session.discard()
+                except Exception:
+                    pass
+            if (
+                self._session.packet_id is not None
+                or self._session.connection_failed
+                or self._session.closed
+            ):
+                self.close()
         if self._session is None:
             from native.module_watch import ModuleWatchSession
             from native.scaleform.models import UISessionCache
@@ -161,16 +172,14 @@ class _DefaultScaleformReader:
             snapshot = handler.read_hud_telemetry(session, game=game, topic=topic, cache=cache)
             if snapshot is not None:
                 break
+        need_speed = topic in ('all', 'speed', 'summary')
+        need_heat = topic in ('all', 'vitals', 'summary')
+        need_distance = topic in ('all', 'distance', 'summary')
         needs_ship_fallback = (
             snapshot is None
-            or (
-                topic in ('all', 'speed', 'vitals', 'distance', 'summary')
-                and (
-                    snapshot.speed_text is None
-                    or snapshot.heat_text is None
-                    or snapshot.target_distance is None
-                )
-            )
+            or (need_speed and snapshot.speed_text is None)
+            or (need_heat and snapshot.heat_text is None)
+            or (need_distance and snapshot.target_distance is None)
         )
         if needs_ship_fallback:
             try:
