@@ -10,9 +10,11 @@ import ctypes
 from ctypes import wintypes as W
 import os
 from pathlib import Path
+import shutil
 import sys
+import threading
 import time
-from typing import Sequence
+from typing import Any, Callable, Sequence
 
 import wx
 
@@ -26,6 +28,13 @@ from .launcher_controller import (
 from .launcher_settings import VALID_LANGUAGES, VALID_VERBOSITIES
 from .launcher_tabs import EliteLauncherTabs
 from .launcher_uia_proxy import LauncherUiaProxy
+from . import updater as _updater
+from .updater_dialog import (
+    UpdateDialog,
+    consume_temp_update_result,
+    prompt_uac_confirmation,
+    update_button_label,
+)
 
 
 WINDOW_TITLE_KO = 'Elite Dangerous 접근성 실행기'
@@ -162,6 +171,11 @@ class LauncherFrame(wx.Frame):
         *,
         auto_start: bool = True,
         launcher_proxy: LauncherUiaProxy | None = None,
+        update_result_file: Path | None = None,
+        check_update_fn: Callable[..., _updater.UpdateCheckResult] | None = None,
+        download_update_fn: Callable[..., _updater.StagedUpdate] | None = None,
+        launch_applier_fn: Callable[..., _updater.UpdateApplyLaunchResult] | None = None,
+        writable_fn: Callable[[Path], bool] | None = None,
     ) -> None:
         super().__init__(
             None,
@@ -173,7 +187,17 @@ class LauncherFrame(wx.Frame):
         self.controller = controller
         self._closing = False
         self._restart_on_close = False
+        self._updating_on_close = False
         self._last_status_text = ''
+        self._last_raw_status_text = ''
+        self._update_banner_text = ''
+        self._update_check_in_flight = False
+        self._latest_update_result: _updater.UpdateCheckResult | None = None
+        self._update_cancel_event = threading.Event()
+        self._check_update_fn = check_update_fn or _updater.check_for_update
+        self._download_update_fn = download_update_fn or _updater.download_and_stage_update
+        self._launch_applier_fn = launch_applier_fn or _updater.launch_update_applier
+        self._writable_fn = writable_fn or _updater.is_install_dir_writable
         self._last_log_text = ''
         self._last_phase = ''
         self._rendered_lang: str | None = None
@@ -243,16 +267,19 @@ class LauncherFrame(wx.Frame):
         self.chk_post_jump = wx.CheckBox(self.settings_box, label='')
         self.chk_auto_attach = wx.CheckBox(self.settings_box, label='')
         self.chk_eddn = wx.CheckBox(self.settings_box, label='')
+        self.chk_auto_check_updates = wx.CheckBox(self.settings_box, label='')
         set_sizer.Add(self.chk_horizon, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         set_sizer.Add(self.chk_proximity, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         set_sizer.Add(self.chk_post_jump, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         set_sizer.Add(self.chk_auto_attach, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         set_sizer.Add(self.chk_eddn, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        set_sizer.Add(self.chk_auto_check_updates, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         root.Add(set_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         # 4. Tools & keyboard preset
         self.tools_box = wx.StaticBox(panel, label='')
-        tools_sizer = wx.StaticBoxSizer(self.tools_box, wx.HORIZONTAL)
+        tools_outer = wx.StaticBoxSizer(self.tools_box, wx.VERTICAL)
+        tools_sizer = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_preset_apply = wx.Button(self.tools_box, label='')
         self.btn_preset_restore = wx.Button(self.tools_box, label='')
         self.btn_speech_test = wx.Button(self.tools_box, label='')
@@ -261,7 +288,10 @@ class LauncherFrame(wx.Frame):
         tools_sizer.Add(self.btn_preset_restore, 1, wx.EXPAND | wx.ALL, 4)
         tools_sizer.Add(self.btn_speech_test, 1, wx.EXPAND | wx.ALL, 4)
         tools_sizer.Add(self.btn_help, 1, wx.EXPAND | wx.ALL, 4)
-        root.Add(tools_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        tools_outer.Add(tools_sizer, 0, wx.EXPAND)
+        self.btn_check_update = wx.Button(self.tools_box, label='')
+        tools_outer.Add(self.btn_check_update, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
+        root.Add(tools_outer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         # 5. Activity log
         self.log_box = wx.StaticBox(panel, label='')
@@ -302,18 +332,23 @@ class LauncherFrame(wx.Frame):
         self.chk_post_jump.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.chk_auto_attach.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.chk_eddn.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
+        self.chk_auto_check_updates.Bind(wx.EVT_CHECKBOX, self._on_checkbox_changed)
         self.btn_preset_apply.Bind(wx.EVT_BUTTON, self._on_preset_apply)
         self.btn_preset_restore.Bind(wx.EVT_BUTTON, self._on_preset_restore)
         self.btn_speech_test.Bind(wx.EVT_BUTTON, self._on_speech_test)
         self.btn_help.Bind(wx.EVT_BUTTON, self._on_help)
+        self.btn_check_update.Bind(wx.EVT_BUTTON, self._on_check_update)
         self.Bind(wx.EVT_CLOSE, self._on_close)
 
         self.controller.set_on_update(self._schedule_refresh)
         initial_snap = self.controller.snapshot()
         self.refresh_language(active_or_waiting=initial_snap.active_or_waiting)
         self.apply_snapshot(initial_snap)
+        update_failed = bool(update_result_file is not None and self._report_update_result_file(update_result_file, speak=auto_start))
         if auto_start:
             self.controller.start()
+            if initial_snap.settings.auto_check_updates and not update_failed:
+                self._start_update_check(manual=False)
         if not initial_snap.game_detected:
             self.notebook.SetSelection(self.launcher_tabs.controls_page_index)
             self.launcher_tabs.expect_launcher_ready_focus()
@@ -381,11 +416,22 @@ class LauncherFrame(wx.Frame):
             ),
         )
 
+        self.chk_auto_check_updates.SetLabel(
+            i18n.pick('시작 시 업데이트 자동 확인(&W)', 'Auto-check for updates on startup (&W)'),
+        )
+
         self.tools_box.SetLabel(i18n.pick('도구 및 키보드 프리셋', 'Tools & Keyboard Preset'))
         self.btn_preset_apply.SetLabel(i18n.pick('키보드 프리셋 적용(&K)', 'Apply &Keyboard Preset'))
         self.btn_preset_restore.SetLabel(i18n.pick('키보드 프리셋 복원(&U)', 'Restore Keyboard Preset (&U)'))
         self.btn_speech_test.SetLabel(i18n.pick('NVDA 음성 테스트(&T)', '&Test NVDA Speech'))
         self.btn_help.SetLabel(i18n.pick('단축키 도움말(&D)', 'Shortcut Help (&D)'))
+        self.btn_check_update.SetLabel(
+            update_button_label(self._latest_update_result, checking=self._update_check_in_flight),
+        )
+        if self._latest_update_result is not None and self._update_banner_text:
+            summary = _updater.format_update_check_summary(self._latest_update_result)
+            self._update_banner_text = i18n.t('업데이트: {summary}', 'Update: {summary}', summary=summary)
+            self._refresh_status_banner()
 
         self.log_box.SetLabel(i18n.pick('최근 활동 로그', 'Recent Activity Log'))
         self.log_ctrl.SetName(i18n.pick('최근 활동 로그', 'Recent Activity Log'))
@@ -412,9 +458,15 @@ class LauncherFrame(wx.Frame):
             return
         if i18n.current_language() != self._rendered_lang:
             self.refresh_language(active_or_waiting=snap.active_or_waiting)
-        if snap.status_text != self._last_status_text:
-            self._last_status_text = snap.status_text
-            self.status_ctrl.ChangeValue(snap.status_text)
+        self._last_raw_status_text = snap.status_text
+        combined_status = (
+            f'{snap.status_text}\r\n{self._update_banner_text}'
+            if self._update_banner_text
+            else snap.status_text
+        )
+        if combined_status != self._last_status_text:
+            self._last_status_text = combined_status
+            self.status_ctrl.ChangeValue(combined_status)
         log_text = '\r\n'.join(snap.log_lines)
         if log_text != self._last_log_text:
             self._last_log_text = log_text
@@ -453,6 +505,8 @@ class LauncherFrame(wx.Frame):
             self.chk_auto_attach.SetValue(snap.settings.auto_attach)
         if self.chk_eddn.GetValue() != snap.settings.eddn_enabled:
             self.chk_eddn.SetValue(snap.settings.eddn_enabled)
+        if self.chk_auto_check_updates.GetValue() != snap.settings.auto_check_updates:
+            self.chk_auto_check_updates.SetValue(snap.settings.auto_check_updates)
 
     def _on_toggle(self, _evt: wx.CommandEvent) -> None:
         snap = self.controller.snapshot()
@@ -495,6 +549,7 @@ class LauncherFrame(wx.Frame):
             post_jump_avoidance_enabled=bool(self.chk_post_jump.GetValue()),
             auto_attach=bool(self.chk_auto_attach.GetValue()),
             eddn_enabled=bool(self.chk_eddn.GetValue()),
+            auto_check_updates=bool(self.chk_auto_check_updates.GetValue()),
         )
 
     def _on_preset_apply(self, _evt: wx.CommandEvent) -> None:
@@ -537,13 +592,158 @@ class LauncherFrame(wx.Frame):
         finally:
             dlg.Destroy()
 
+    def _refresh_status_banner(self) -> None:
+        base = self._last_raw_status_text
+        combined = f'{base}\r\n{self._update_banner_text}' if self._update_banner_text and base else (base or self._update_banner_text)
+        if combined != self._last_status_text:
+            self._last_status_text = combined
+            self.status_ctrl.ChangeValue(combined)
+
+    def _report_update_result_file(self, result_file: Path, *, speak: bool) -> bool:
+        payload = consume_temp_update_result(result_file)
+        if not payload:
+            return False
+        msg = _updater.format_update_result_message(payload)
+        self.controller._append_log(msg)
+        if speak:
+            try:
+                wx.CallAfter(self.controller._speak_notice, msg)
+            except RuntimeError:
+                pass
+        return not bool(payload.get('ok'))
+
+    def _is_foreground_for_update_prompt(self) -> bool:
+        try:
+            return bool(self.IsShown() and self.IsActive())
+        except RuntimeError:
+            return False
+
+    def _on_check_update(self, _evt: wx.CommandEvent | None = None) -> None:
+        cached = self._latest_update_result
+        if cached is not None and cached.status in ('update_available', 'hotfix_available') and not self._update_check_in_flight:
+            self._open_update_dialog(cached)
+            return
+        self._start_update_check(manual=True)
+
+    def _start_update_check(self, *, manual: bool) -> None:
+        if self._closing or self._update_check_in_flight:
+            return
+        self._update_check_in_flight = True
+        if wx.Window.FindFocus() is self.btn_check_update:
+            self.status_ctrl.SetFocus()
+        self.btn_check_update.Enable(False)
+        self.btn_check_update.SetLabel(update_button_label(self._latest_update_result, checking=True))
+        if manual:
+            msg = i18n.pick('최신 업데이트를 확인하는 중입니다...', 'Checking for updates...')
+            self.controller._append_log(msg)
+            self.controller._speak_notice(msg)
+
+        def _worker() -> None:
+            if not manual:
+                _updater.cleanup_stale_staging_dirs()
+            try:
+                res = self._check_update_fn(self.controller.project, cancel_event=self._update_cancel_event)
+            except Exception as err:
+                res = _updater.UpdateCheckResult(
+                    'error', _updater.read_installed_build(self.controller.project), None, '', str(err), False, False,
+                )
+            if not self._closing:
+                try:
+                    wx.CallAfter(self._on_update_check_done, res, manual)
+                except RuntimeError:
+                    pass
+
+        threading.Thread(target=_worker, name='launcher-update-check', daemon=True).start()
+
+    def _on_update_check_done(self, result: _updater.UpdateCheckResult, manual: bool) -> None:
+        self._update_check_in_flight = False
+        if self._closing:
+            return
+        self._latest_update_result = result if result.status in ('update_available', 'hotfix_available') else None
+        self.btn_check_update.Enable(True)
+        self.btn_check_update.SetLabel(update_button_label(self._latest_update_result, checking=False))
+        summary = _updater.format_update_check_summary(result)
+        if result.status in ('update_available', 'hotfix_available'):
+            self._update_banner_text = i18n.t('업데이트: {summary}', 'Update: {summary}', summary=summary)
+            self._refresh_status_banner()
+            self.controller._append_log(summary)
+            snap = self.controller.snapshot()
+            if manual or (self._is_foreground_for_update_prompt() and not snap.game_detected and snap.phase != 'launching_game'):
+                self._open_update_dialog(result)
+            return
+        self._update_banner_text = ''
+        self._refresh_status_banner()
+        if manual or result.revocation_soft_failed or result.status == 'error':
+            self.controller._append_log(summary)
+        if manual:
+            icon = wx.ICON_ERROR if result.status == 'error' else wx.ICON_INFORMATION
+            wx.MessageBox(summary, window_title(), wx.OK | icon, self)
+
+    def _open_update_dialog(self, result: _updater.UpdateCheckResult) -> None:
+        if self._closing:
+            return
+        game_running = bool(self.controller.snapshot().game_detected)
+        needs_uac = bool(result.can_apply and not self._writable_fn(self.controller.project))
+        dlg = UpdateDialog(
+            self,
+            result,
+            game_running=game_running,
+            needs_uac=needs_uac,
+            download_fn=self._download_update_fn,
+            on_log=self.controller._append_log,
+            on_notice=self.controller._speak_notice,
+        )
+        try:
+            choice = dlg.ShowModal()
+            staged = dlg.staged_update
+        finally:
+            dlg.Destroy()
+        if choice != wx.ID_OK or staged is None or self._closing:
+            if staged is not None:
+                shutil.rmtree(staged.staging_root, ignore_errors=True)
+            return
+        self._apply_staged_update(staged, needs_uac=needs_uac)
+
+    def _apply_staged_update(self, staged: _updater.StagedUpdate, *, needs_uac: bool) -> bool:
+        if needs_uac and not prompt_uac_confirmation(self, window_title()):
+            shutil.rmtree(staged.staging_root, ignore_errors=True)
+            self.controller._append_log(i18n.pick('업데이트가 취소되었습니다.', 'Update was cancelled.'))
+            return False
+        launch_res = self._launch_applier_fn(
+            self.controller.project,
+            staged,
+            current_pid=os.getpid(),
+            install_root=self.controller.snapshot().settings.install_root,
+            force_uac=needs_uac,
+        )
+        if not launch_res.launched or launch_res.cancelled:
+            shutil.rmtree(staged.staging_root, ignore_errors=True)
+            detail = launch_res.error or i18n.pick('업데이트가 취소되었습니다.', 'Update was cancelled.')
+            self.controller._append_log(detail)
+            icon = wx.ICON_INFORMATION if launch_res.cancelled else wx.ICON_ERROR
+            wx.MessageBox(detail, window_title(), wx.OK | icon, self)
+            return False
+        if launch_res.error:
+            self.controller._append_log(launch_res.error)
+        notice = i18n.pick(
+            '업데이트를 적용하고 실행기를 다시 시작합니다. 게임은 계속 실행됩니다.',
+            'Applying update and restarting launcher. The game will stay running.',
+        )
+        self.controller._append_log(notice)
+        self.controller._speak_notice(notice)
+        self._restart_on_close = False
+        self._updating_on_close = True
+        self.Close()
+        return True
+
     def _on_close(self, _evt: wx.CloseEvent) -> None:
         if self._closing:
             return
         self._closing = True
+        self._update_cancel_event.set()
         self.launcher_tabs.mark_closing()
         self.controller.set_on_update(None)
-        if self._restart_on_close:
+        if self._restart_on_close and not self._updating_on_close:
             try:
                 self.controller.spawn_replacement_launcher()
             except Exception:
@@ -563,6 +763,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument('--install-root')
     parser.add_argument('--wait-pid', type=int, default=0)
+    parser.add_argument('--update-result-file', type=Path, default=None)
     args = parser.parse_args(list(argv) if argv is not None else None)
     project_root = str(args.project.resolve())
     if project_root not in sys.path:
@@ -580,7 +781,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         app = wx.App(False)
         controller = LauncherController(args.project.resolve(), install_root=args.install_root)
-        frame = LauncherFrame(controller, auto_start=True)
+        frame = LauncherFrame(controller, auto_start=True, update_result_file=args.update_result_file)
         frame.Show()
         app.MainLoop()
         return 0

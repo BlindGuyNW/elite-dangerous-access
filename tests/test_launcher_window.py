@@ -70,10 +70,12 @@ class LauncherWindowTests(unittest.TestCase):
             frame.chk_post_jump,
             frame.chk_auto_attach,
             frame.chk_eddn,
+            frame.chk_auto_check_updates,
             frame.btn_preset_apply,
             frame.btn_preset_restore,
             frame.btn_speech_test,
             frame.btn_help,
+            frame.btn_check_update,
         ]
         seen: dict[str, str] = {}
         for ctrl in controls:
@@ -120,11 +122,13 @@ class LauncherWindowTests(unittest.TestCase):
                 # Toggle checkboxes
                 self.assertTrue(frame.chk_proximity.GetValue())
                 self.assertFalse(frame.chk_eddn.GetValue())
+                self.assertTrue(frame.chk_auto_check_updates.GetValue())
                 frame.chk_horizon.SetValue(False)
                 frame.chk_proximity.SetValue(False)
                 frame.chk_post_jump.SetValue(False)
                 frame.chk_auto_attach.SetValue(True)
                 frame.chk_eddn.SetValue(True)
+                frame.chk_auto_check_updates.SetValue(False)
                 frame._on_checkbox_changed(wx.CommandEvent(wx.wxEVT_CHECKBOX))
                 saved = load_launcher_settings(self.project)
                 self.assertFalse(saved.horizon_beacon_enabled)
@@ -132,6 +136,7 @@ class LauncherWindowTests(unittest.TestCase):
                 self.assertFalse(saved.post_jump_avoidance_enabled)
                 self.assertTrue(saved.auto_attach)
                 self.assertTrue(saved.eddn_enabled)
+                self.assertFalse(saved.auto_check_updates)
 
                 # Trigger speech test & preset buttons
                 frame._on_speech_test(wx.CommandEvent(wx.wxEVT_BUTTON))
@@ -252,6 +257,261 @@ class LauncherWindowTests(unittest.TestCase):
              patch('elite_access.launcher_window.ctypes.WinDLL', return_value=fake_user32):
             self.assertFalse(_activate_existing_window())
         fake_user32.ShowWindow.assert_not_called()
+
+    def test_update_check_focus_guard_uac_cancel_and_result_file_handling(self):
+        import json
+        from elite_access.updater import (
+            InstalledBuild,
+            RemoteRelease,
+            StagedUpdate,
+            UpdateApplyLaunchResult,
+            UpdateCheckResult,
+        )
+        from elite_access.updater_dialog import UpdateDialog
+
+        installed = InstalledBuild(
+            version='1.0.0-beta.2', tag='v1.0.0-beta.2', git_commit='aaa',
+            built_at_utc='2026-12-17T00:00:00Z', content_sha256='1' * 64,
+            zip_sha256='2' * 64, collector_sha256=None, desktop_helper_sha256=None,
+            managed_entries=('access_gui.py',), is_portable=True, is_git_checkout=False,
+        )
+        remote = RemoteRelease(
+            tag='v1.0.0-beta.3', version='1.0.0-beta.3', name='v1.0.0-beta.3',
+            body='Performance fixes', html_url='https://github.com/sheldon-im/elite-dangerous-access/releases/tag/v1.0.0-beta.3',
+            published_at_utc='2026-12-18T00:00:00Z',
+            zip_name='EliteDangerousAccess-v1.0.0-beta.3-win64-portable.zip',
+            zip_url='https://github.com/sheldon-im/elite-dangerous-access/releases/download/v1.0.0-beta.3/EliteDangerousAccess-v1.0.0-beta.3-win64-portable.zip',
+            zip_size=1234, zip_updated_at_utc='2026-12-18T00:00:00Z',
+            api_zip_sha256='3' * 64, sha256sums_url=None, manifest_url=None,
+        )
+        avail = UpdateCheckResult('update_available', installed, remote, 'newer_semver', None, True, False)
+
+        # Updating another setting (verbosity) must preserve auto_check_updates=False.
+        self.controller.update_setting(auto_check_updates=False)
+        self.controller.update_setting(verbosity='quiet')
+        self.assertFalse(load_launcher_settings(self.project).auto_check_updates)
+
+        # Temp update result file is consumed and logged; outside-temp file is ignored/not deleted.
+        fake_temp = self.project / 'isolated_temp'
+        fake_temp.mkdir()
+        outside_file = self.project / 'keep-me.json'
+        outside_file.write_text('{"ok": true}', encoding='utf-8')
+        with patch('elite_access.updater_dialog.tempfile.gettempdir', return_value=str(fake_temp)):
+            frame_out = LauncherFrame(self.controller, auto_start=False, update_result_file=outside_file)
+            try:
+                self.assertTrue(outside_file.is_file())
+            finally:
+                frame_out.Close()
+                self._app.ProcessPendingEvents()
+
+        staging_dir = Path(tempfile.mkdtemp(prefix='eda-update-test-'))
+        done_file = staging_dir / 'update-done.json'
+        done_file.write_text(json.dumps({'ok': True, 'version': '1.0.0-beta.3', 'is_hotfix': False, 'staging_root': str(staging_dir)}), encoding='utf-8')
+        with i18n.use_language('en'):
+            frame = LauncherFrame(self.controller, auto_start=False, update_result_file=done_file)
+            try:
+                self.assertFalse(done_file.exists())
+                self.assertFalse(staging_dir.exists())
+                self.assertIn('1.0.0-beta.3', '\n'.join(self.controller.snapshot().log_lines))
+
+                # Auto-check when unfocused MUST NOT pop UpdateDialog.
+                with patch.object(frame, '_is_foreground_for_update_prompt', return_value=False), \
+                     patch.object(frame, '_open_update_dialog') as open_dlg:
+                    frame._on_update_check_done(avail, manual=False)
+                open_dlg.assert_not_called()
+                self.assertIn('1.0.0-beta.3', frame.btn_check_update.GetLabel())
+                self.assertIn('1.0.0-beta.3', frame.status_ctrl.GetValue())
+
+                # Auto-check when foreground BUT game is running MUST NOT pop UpdateDialog.
+                with patch.object(frame, '_is_foreground_for_update_prompt', return_value=True), \
+                     patch.object(self.controller, 'snapshot', return_value=replace(self.controller.snapshot(), game_detected=True)), \
+                     patch.object(frame, '_open_update_dialog') as open_dlg:
+                    frame._on_update_check_done(avail, manual=False)
+                open_dlg.assert_not_called()
+
+                # Auto-check when foreground BUT game is currently launching MUST NOT pop UpdateDialog.
+                with patch.object(frame, '_is_foreground_for_update_prompt', return_value=True), \
+                     patch.object(self.controller, 'snapshot', return_value=replace(self.controller.snapshot(), game_detected=False, phase='launching_game')), \
+                     patch.object(frame, '_open_update_dialog') as open_dlg:
+                    frame._on_update_check_done(avail, manual=False)
+                open_dlg.assert_not_called()
+
+                # Auto-check when foreground AND game not running opens UpdateDialog.
+                with patch.object(frame, '_is_foreground_for_update_prompt', return_value=True), \
+                     patch.object(frame, '_open_update_dialog') as open_dlg:
+                    frame._on_update_check_done(avail, manual=False)
+                open_dlg.assert_called_once_with(avail)
+
+                # UpdateDialog renders cleanly for both applicable and dev/non-portable results.
+                dlg = UpdateDialog(frame, avail, game_running=True, needs_uac=True)
+                try:
+                    self.assertTrue(dlg.btn_update.IsEnabled())
+                    self.assertIn('UAC', dlg.summary_ctrl.GetValue())
+                    self.assertIn('Performance fixes', dlg.notes_ctrl.GetValue())
+                finally:
+                    dlg.Destroy()
+
+                dev_res = UpdateCheckResult('update_available', replace(installed, is_portable=False, is_git_checkout=True), remote, 'newer_semver', None, False, False)
+                dev_dlg = UpdateDialog(frame, dev_res)
+                try:
+                    self.assertFalse(dev_dlg.btn_update.IsEnabled())
+                    self.assertIn('git pull', dev_dlg.summary_ctrl.GetValue())
+                finally:
+                    dev_dlg.Destroy()
+
+                # UAC cancellation keeps launcher open and removes staged temp dir.
+                uac_stage = Path(tempfile.mkdtemp(prefix='eda-update-uac-'))
+                staged = StagedUpdate(uac_stage, uac_stage, uac_stage / 'a.zip', uac_stage / 'p.exe', uac_stage / 's.py',
+                                      uac_stage / 'd.json', uac_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
+                frame._launch_applier_fn = Mock(return_value=UpdateApplyLaunchResult(False, True, True, 'cancelled'))
+                with patch('elite_access.launcher_window.prompt_uac_confirmation', return_value=True), \
+                     patch('elite_access.launcher_window.wx.MessageBox'):
+                    ok = frame._apply_staged_update(staged, needs_uac=True)
+                self.assertFalse(ok)
+                self.assertFalse(frame._closing)
+                self.assertFalse(uac_stage.exists())
+
+                # UpdateDialog focus transitions, Escape cancel, modal notices, layout, and closed cleanup.
+                logs: list[str] = []
+                notices: list[str] = []
+                dlg2 = UpdateDialog(frame, avail, on_log=logs.append, on_notice=notices.append)
+                try:
+                    with patch.object(dlg2.btn_cancel, 'SetFocus', side_effect=lambda: self.assertTrue(dlg2.btn_update.IsEnabled())) as cancel_focus, \
+                         patch.object(dlg2._panel, 'Layout') as panel_layout:
+                        dlg2._set_downloading(True)
+                    cancel_focus.assert_called_once()
+                    panel_layout.assert_called()
+                    self.assertTrue(dlg2.btn_cancel.IsShown() and dlg2.btn_cancel.IsEnabled())
+                    self.assertFalse(dlg2.btn_update.IsEnabled())
+                    self.assertFalse(dlg2.btn_later.IsShown())
+                    self.assertEqual(dlg2.GetEscapeId(), dlg2.btn_cancel.GetId())
+
+                    esc_evt = wx.KeyEvent(wx.wxEVT_CHAR_HOOK)
+                    esc_evt.SetKeyCode(wx.WXK_ESCAPE)
+                    with patch('elite_access.updater_dialog.wx.Window.FindFocus', return_value=dlg2.btn_cancel), \
+                         patch.object(dlg2.summary_ctrl, 'SetFocus') as summary_focus, \
+                         patch.object(esc_evt, 'Skip') as skip_fn:
+                        dlg2._on_char_hook(esc_evt)
+                        dlg2._on_char_hook(esc_evt)
+                    skip_fn.assert_not_called()
+                    summary_focus.assert_called_once()
+                    self.assertTrue(dlg2._cancel_event.is_set())
+                    self.assertFalse(dlg2.btn_cancel.IsEnabled())
+                    self.assertEqual(len(notices), 1)
+                    self.assertIn('Cancelling', dlg2.progress_label.GetLabel())
+
+                    with patch.object(dlg2.btn_update, 'SetFocus') as update_focus, \
+                         patch.object(dlg2._panel, 'Layout') as panel_layout2, \
+                         patch('elite_access.updater_dialog.wx.MessageBox') as msg_box:
+                        dlg2._on_cancelled()
+                    update_focus.assert_called_once()
+                    panel_layout2.assert_called()
+                    self.assertEqual(dlg2.GetEscapeId(), wx.ID_CANCEL)
+                    self.assertTrue(dlg2.btn_update.IsEnabled() and dlg2.btn_later.IsShown())
+                    self.assertFalse(dlg2.btn_cancel.IsShown())
+                    self.assertTrue(any('cancelled' in m.lower() for m in logs))
+                    msg_box.assert_called_once()
+                    self.assertTrue(bool(msg_box.call_args.args[2] & wx.ICON_INFORMATION))
+
+                    # _on_later while downloading delegates to _on_cancel_download.
+                    dlg2._cancel_event.clear()
+                    dlg2._set_downloading(True)
+                    dlg2._on_later()
+                    self.assertTrue(dlg2._cancel_event.is_set())
+                    self.assertFalse(dlg2.btn_cancel.IsEnabled())
+                    self.assertEqual(len(notices), 2)
+
+                    with patch.object(dlg2.btn_update, 'SetFocus') as update_focus2, \
+                         patch('elite_access.updater_dialog.wx.MessageBox') as msg_box2:
+                        dlg2._on_failed('disk full')
+                    update_focus2.assert_called_once()
+                    msg_box2.assert_called_once()
+                    self.assertIn('disk full', msg_box2.call_args.args[0])
+                    self.assertTrue(bool(msg_box2.call_args.args[2] & wx.ICON_ERROR))
+
+                    # _on_staged after dialog closed deletes staging_root immediately.
+                    late_stage = Path(tempfile.mkdtemp(prefix='eda-update-late-'))
+                    late_staged = StagedUpdate(late_stage, late_stage, late_stage / 'a.zip', late_stage / 'p.exe', late_stage / 's.py',
+                                               late_stage / 'd.json', late_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
+                    dlg2._closed = True
+                    dlg2._on_staged(late_staged)
+                    self.assertFalse(late_stage.exists())
+
+                    # _run_download cleans up staging_root if scheduling _on_staged fails.
+                    unsched_stage = Path(tempfile.mkdtemp(prefix='eda-update-unsched-'))
+                    unsched_staged = StagedUpdate(unsched_stage, unsched_stage, unsched_stage / 'a.zip', unsched_stage / 'p.exe', unsched_stage / 's.py',
+                                                  unsched_stage / 'd.json', unsched_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
+                    dlg2._closed = False
+                    dlg2._download_fn = Mock(return_value=unsched_staged)
+                    with patch.object(dlg2, '_safe_call_after', return_value=False):
+                        dlg2._run_download()
+                    self.assertFalse(unsched_stage.exists())
+                finally:
+                    dlg2.Destroy()
+
+                # _open_update_dialog passes on_notice and cleans up staged dir when closing or cancelled.
+                drop_stage = Path(tempfile.mkdtemp(prefix='eda-update-drop-'))
+                drop_staged = StagedUpdate(drop_stage, drop_stage, drop_stage / 'a.zip', drop_stage / 'p.exe', drop_stage / 's.py',
+                                           drop_stage / 'd.json', drop_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
+                fake_dlg = Mock()
+                fake_dlg.ShowModal.return_value = wx.ID_CANCEL
+                fake_dlg.staged_update = drop_staged
+                with patch('elite_access.launcher_window.UpdateDialog', return_value=fake_dlg) as dlg_cls:
+                    frame._open_update_dialog(avail)
+                self.assertEqual(dlg_cls.call_args.kwargs['on_notice'], frame.controller._speak_notice)
+                self.assertFalse(drop_stage.exists())
+
+                # Manual update check moves focus off btn_check_update before disabling and speaks notice.
+                frame._update_check_in_flight = False
+                frame.btn_check_update.Enable(True)
+                with patch('elite_access.launcher_window.wx.Window.FindFocus', return_value=frame.btn_check_update), \
+                     patch.object(frame.status_ctrl, 'SetFocus', side_effect=lambda: self.assertTrue(frame.btn_check_update.IsEnabled())) as status_focus, \
+                     patch.object(self.controller, '_speak_notice') as speak_fn, \
+                     patch('elite_access.launcher_window.threading.Thread') as thread_cls:
+                    frame._start_update_check(manual=True)
+                status_focus.assert_called_once()
+                self.assertFalse(frame.btn_check_update.IsEnabled())
+                speak_fn.assert_called_once()
+                self.assertIn('Checking for updates', speak_fn.call_args.args[0])
+                thread_cls.return_value.start.assert_called_once()
+                frame._update_check_in_flight = False
+
+                # Failed update result skips startup auto-check so rollback speech is not interrupted.
+                self.controller.update_setting(auto_check_updates=True)
+                fail_stage = Path(tempfile.mkdtemp(prefix='eda-update-fail-'))
+                fail_done = fail_stage / 'update-done.json'
+                fail_done.write_text(json.dumps({'ok': False, 'rolled_back': True, 'error': 'disk full', 'staging_root': str(fail_stage)}), encoding='utf-8')
+                with patch.object(self.controller, 'start'), \
+                     patch.object(self.controller, '_speak_notice') as fail_speak, \
+                     patch.object(LauncherFrame, '_start_update_check') as start_chk:
+                    fail_frame = LauncherFrame(self.controller, auto_start=True, update_result_file=fail_done)
+                    try:
+                        start_chk.assert_not_called()
+                    finally:
+                        fail_frame.Close()
+                        self._app.ProcessPendingEvents()
+                fail_speak.assert_called_once()
+                self.assertFalse(fail_done.exists())
+                self.assertFalse(fail_stage.exists())
+
+                # Successful update result still allows startup auto-check when enabled.
+                ok_stage = Path(tempfile.mkdtemp(prefix='eda-update-ok-'))
+                ok_done = ok_stage / 'update-done.json'
+                ok_done.write_text(json.dumps({'ok': True, 'version': '1.0.0-beta.3', 'staging_root': str(ok_stage)}), encoding='utf-8')
+                with patch.object(self.controller, 'start'), \
+                     patch.object(self.controller, '_speak_notice'), \
+                     patch.object(LauncherFrame, '_start_update_check') as start_chk:
+                    ok_frame = LauncherFrame(self.controller, auto_start=True, update_result_file=ok_done)
+                    try:
+                        start_chk.assert_called_once_with(manual=False)
+                    finally:
+                        ok_frame.Close()
+                        self._app.ProcessPendingEvents()
+                self.assertFalse(ok_stage.exists())
+            finally:
+                if not frame._closing:
+                    frame.Close()
+                self._app.ProcessPendingEvents()
 
 
 if __name__ == '__main__':
