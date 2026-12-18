@@ -40,8 +40,8 @@ from .native_data_readers import (
 def startup_notice() -> str:
     """First words a player hears once the mod is running."""
     return pick(
-        'Elite Dangerous Access가 켜졌습니다. 도움말은 Ctrl+Alt+F9를 누르세요.',
-        'Elite Dangerous Access is on. Press Ctrl+Alt+F9 for help.',
+        'Elite Dangerous Access가 켜졌습니다. 도움말은 컨트롤 알트 F9를 누르세요.',
+        'Elite Dangerous Access is on. Press Control Alt F9 for help.',
     )
 
 
