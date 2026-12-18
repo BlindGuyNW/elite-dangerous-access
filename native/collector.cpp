@@ -224,6 +224,18 @@ void appendBytesHex(std::string& out, const unsigned char* data, size_t size) {
         dst[i * 2 + 1] = digits[byte & 15];
     }
 }
+void emitFastLine(std::string& emitBuf, const char* kind, const std::string& payload, bool flush) {
+    emitBuf.clear();
+    emitBuf += "{\"schema\":1,\"source\":\"native\",\"kind\":\"";
+    emitBuf += kind;
+    emitBuf += "\",\"observed_at\":\"";
+    appendNowIso(emitBuf);
+    emitBuf += "\",\"payload\":";
+    emitBuf += payload;
+    emitBuf += "}\n";
+    std::cout.write(emitBuf.data(), static_cast<std::streamsize>(emitBuf.size()));
+    if (flush) std::cout.flush();
+}
 uint64_t parseU64Ascii(std::string_view text) {
     if (text.empty() || text.front() == '-' || text.front() == '+') throw Error("invalid_unsigned_integer");
     const bool isHex = text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
@@ -487,9 +499,28 @@ struct PacketScope {
         id = commandId; maximumCommands = count; maximumMilliseconds = milliseconds; fastMode = fast;
         commands = firstCommand = lastCommand = 0; mapping.clear(); initialRanges.clear(); anchors.clear();
         recordedPageIndex.clear(); lastInitialRange = {}; hasLastInitialRange = false;
-        mapping.reserve(256); recordedPageIndex.reserve(256); anchors.reserve(256);
+        if (!fast) { mapping.reserve(256); recordedPageIndex.reserve(256); }
+        anchors.reserve(256);
         pendingStr = ",\"packet_id\":" + std::to_string(id) + ",\"pending\":true,\"validated\":false,\"product_eligible\":false,\"aba_excluded\":false";
         started = std::chrono::steady_clock::now(); active = true;
+    }
+    void reset() {
+        active = false;
+        fastMode = false;
+        id = 0;
+        maximumCommands = 0;
+        maximumMilliseconds = 0;
+        commands = 0;
+        firstCommand = 0;
+        lastCommand = 0;
+        started = {};
+        mapping.clear();
+        initialRanges.clear();
+        anchors.clear();
+        recordedPageIndex.clear();
+        lastInitialRange = {};
+        hasLastInitialRange = false;
+        pendingStr.clear();
     }
     const char* pendingMappingValidation() const {
         return fastMode ? "packet_rpm_anchors_fast_v1" : "packet_observed_pages_ranges_end_pending_v3";
@@ -610,7 +641,7 @@ struct PacketScope {
 // on that event, target exit, or the exact packet deadline. At most two 4096-byte
 // chunks can be queued. No polling sleep and no thread in the target process.
 class ServerInput {
-    struct Chunk { std::string bytes; DWORD error = 0; bool eof = false; };
+    struct Chunk { std::string bytes; uint64_t newlines = 0; DWORD error = 0; bool eof = false; };
     struct ReaderState {
         HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
         Handle ready{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
@@ -618,6 +649,7 @@ class ServerInput {
         Handle room{CreateSemaphoreW(nullptr, 4, 4, nullptr)};
         std::mutex mutex;
         std::deque<Chunk> queue;
+        std::atomic<uint64_t> queuedNewlines{0};
         ReaderState() {
             require(ready.value && stopping.value && room.value, "server_input_events_failed");
         }
@@ -625,6 +657,7 @@ class ServerInput {
     std::shared_ptr<ReaderState> state = std::make_shared<ReaderState>();
     std::thread reader;
     std::string buffered;
+    size_t cursor = 0;
     bool ended = false;
     bool shutdownOk = true;
 
@@ -634,13 +667,14 @@ class ServerInput {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 if (!state->queue.empty()) {
                     auto chunk = std::move(state->queue.front()); state->queue.pop_front();
+                    if (chunk.newlines) state->queuedNewlines.fetch_sub(chunk.newlines, std::memory_order_release);
                     if (state->queue.empty()) ResetEvent(state->ready);
                     require(ReleaseSemaphore(state->room, 1, nullptr) != 0, "server_input_signal_failed");
                     return chunk;
                 }
                 ResetEvent(state->ready);
             }
-            if (packet) packet->checkTime();
+            if (packet && !packet->fastMode) packet->checkTime();
             const HANDLE signals[] = {state->ready, process};
             const DWORD waitMs = !packet ? INFINITE : (packet->fastMode ? 200u : packet->waitMilliseconds());
             const auto result = WaitForMultipleObjects(packet ? 2 : 1, signals, FALSE, waitMs);
@@ -667,12 +701,17 @@ public:
                     if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) chunk.eof = true;
                     else chunk.error = error;
                 } else if (!count) chunk.eof = true;
-                else chunk.bytes.assign(bytes, count);
+                else {
+                    chunk.bytes.assign(bytes, count);
+                    chunk.newlines = static_cast<uint64_t>(std::count(chunk.bytes.begin(), chunk.bytes.end(), '\n'));
+                }
             }
             const bool terminal = chunk.eof || chunk.error;
             {
                 std::lock_guard<std::mutex> lock(shared->mutex);
+                const uint64_t newlines = chunk.newlines;
                 shared->queue.push_back(std::move(chunk));
+                if (newlines) shared->queuedNewlines.fetch_add(newlines, std::memory_order_release);
                 SetEvent(shared->ready);
             }
             if (terminal) break;
@@ -696,18 +735,26 @@ public:
         shutdownOk = false; reader.detach(); return false;
     }
     bool pipe() const { return GetFileType(state->input) == FILE_TYPE_PIPE; }
-    bool hasPendingLine() const { return buffered.find('\n') != std::string::npos; }
+    bool hasPendingLine() const {
+        return buffered.find('\n', cursor) != std::string::npos
+            || state->queuedNewlines.load(std::memory_order_acquire) > 0;
+    }
     Result next(std::string& output, PacketScope* packet, HANDLE process, const std::function<void()>& check) {
         output.clear(); bool oversized = false;
         for (;;) {
-            const auto newline = buffered.find('\n');
-            if (packet && !packet->fastMode && newline == std::string::npos && (!output.empty() || !buffered.empty() || oversized)) packet->checkTime();
-            const auto count = newline == std::string::npos ? buffered.size() : newline;
+            const auto newline = buffered.find('\n', cursor);
+            if (packet && !packet->fastMode && newline == std::string::npos && (!output.empty() || cursor < buffered.size() || oversized)) packet->checkTime();
+            const auto endPos = newline == std::string::npos ? buffered.size() : newline;
+            const auto count = endPos - cursor;
             if (!oversized) {
                 if (output.size() + count > 4096) { oversized = true; output.clear(); }
-                else output.append(buffered, 0, count);
+                else output.append(buffered, cursor, count);
             }
-            buffered.erase(0, count + (newline == std::string::npos ? 0 : 1));
+            cursor = endPos + (newline == std::string::npos ? 0 : 1);
+            if (cursor == buffered.size()) {
+                buffered.clear();
+                cursor = 0;
+            }
             if (newline != std::string::npos) {
                 if (!output.empty() && output.back() == '\r') output.pop_back();
                 return oversized ? Result::tooLong : Result::line;
@@ -716,7 +763,7 @@ public:
             auto chunk = receive(packet, process, check);
             if (chunk.error) throw Error("server_input_read_failed", chunk.error);
             if (chunk.eof) ended = true;
-            else buffered = std::move(chunk.bytes);
+            else { buffered = std::move(chunk.bytes); cursor = 0; }
         }
     }
 };
@@ -901,71 +948,173 @@ int fixture() {
     VirtualFree(wideAllocation, 0, MEM_RELEASE);
     return 0;
 }
-void objectSnapshot(HANDLE process, const Options& o, uint64_t base, uint64_t imageSize, const std::function<void()>& alive, uint64_t commandId = 0, PacketScope* packet = nullptr, bool flush = true) {
-    if (o.expectedVtable >= imageSize || imageSize - o.expectedVtable < 8) throw Error("object_vtable_rva_outside_image");
-    const uint64_t expected = base + o.expectedVtable;
+struct ObjectRequest {
+    DWORD pid = 0;
+    uint64_t creation = 0;
+    const std::string* sha = nullptr;
+    uint64_t objectAddress = 0;
+    uint64_t expectedVtable = 0;
+    unsigned samples = 1;
+    unsigned interval = 0;
+    const std::pair<uint64_t, size_t>* fields = nullptr;
+    size_t fieldCount = 0;
+};
+struct ObjectScratch {
+    std::vector<unsigned char>* firstRead = nullptr;
+    std::vector<unsigned char>* secondRead = nullptr;
+    std::string* payload = nullptr;
+    std::string* emitBuf = nullptr;
+    const std::string* identityFields = nullptr;
+};
+void objectSnapshot(HANDLE process, const ObjectRequest& req, uint64_t base, uint64_t imageSize, const std::function<void()>& alive, uint64_t commandId = 0, PacketScope* packet = nullptr, bool flush = true, const ObjectScratch* scratch = nullptr) {
+    if (req.expectedVtable >= imageSize || imageSize - req.expectedVtable < 8) throw Error("object_vtable_rva_outside_image");
+    const uint64_t expected = base + req.expectedVtable;
     std::vector<Region> originalMapping;
     if (packet) {
         packet->ensure(process, expected, 8, "vtable");
         packet->checkRecordedPages(expected, 8,
             [base](const Region& region) { return region.type == MEM_IMAGE && region.allocation == base; },
             "object_vtable_mapping_not_main_image");
-        packet->ensure(process, o.objectAddress, 8, "object");
-        packet->checkRecordedPages(o.objectAddress, 8,
+        packet->ensure(process, req.objectAddress, 8, "object");
+        packet->checkRecordedPages(req.objectAddress, 8,
             [](const Region& region) { return region.type == MEM_PRIVATE; },
             "object_address_not_private");
-        packet->anchor(process, o.objectAddress, expected);
+        packet->anchor(process, req.objectAddress, expected);
     } else {
         for (const auto& region : regions(process, expected, 8))
             if (region.type != MEM_IMAGE || region.allocation != base) throw Error("object_vtable_mapping_not_main_image");
-        originalMapping = regions(process, o.objectAddress, 8);
+        originalMapping = regions(process, req.objectAddress, 8);
         for (const auto& region : originalMapping) if (region.type != MEM_PRIVATE) throw Error("object_address_not_private");
     }
+    size_t maxFieldSize = 0;
+    size_t totalFieldBytes = 0;
+    for (size_t i = 0; i < req.fieldCount; ++i) {
+        maxFieldSize = std::max(maxFieldSize, req.fields[i].second);
+        totalFieldBytes += req.fields[i].second;
+    }
+    std::vector<unsigned char> localFirst, localSecond;
+    unsigned char* firstPtr = nullptr;
+    unsigned char* secondPtr = nullptr;
+    if (scratch && scratch->firstRead && scratch->secondRead
+        && scratch->firstRead->size() >= maxFieldSize && scratch->secondRead->size() >= maxFieldSize) {
+        firstPtr = scratch->firstRead->data();
+        secondPtr = scratch->secondRead->data();
+    } else {
+        localFirst.resize(maxFieldSize);
+        localSecond.resize(maxFieldSize);
+        firstPtr = localFirst.data();
+        secondPtr = localSecond.data();
+    }
+    std::string localPayload;
+    std::string& payload = (scratch && scratch->payload) ? *scratch->payload : localPayload;
     auto checkObject = [&]() {
         alive();
         if (packet) packet->checkTime();
-        const auto bytes = readValidatedRange(process, o.objectAddress, 8);
-        uint64_t actual = 0; memcpy(&actual, bytes.data(), 8);
+        uint64_t actual = 0;
+        readInto(process, req.objectAddress, &actual, sizeof(actual));
         if (actual != expected) throw Error("object_vtable_mismatch");
     };
-    for (unsigned sample = 0; sample < o.samples; ++sample) {
+    for (unsigned sample = 0; sample < req.samples; ++sample) {
         if (!packet) revalidateRegions(process, originalMapping, "object_before_sample");
         checkObject();
         auto mapping = originalMapping;
-        const auto began = now();
-        std::string fields = "[";
-        for (size_t index = 0; index < o.fields.size(); ++index) {
-            if (index) fields += ',';
-            const auto& field = o.fields[index];
-            checkObject();
-            fields += "{\"offset\":" + quote(hex(field.first)) + ",\"size\":" + std::to_string(field.second);
+        payload.clear();
+        payload.reserve(totalFieldBytes * 4 + req.fieldCount * 128 + 512);
+        payload += '{';
+        if (commandId) {
+            payload += "\"command_id\":";
+            payload += std::to_string(commandId);
+            payload += ',';
+        }
+        if (scratch && scratch->identityFields) {
+            payload += *scratch->identityFields;
+        } else {
+            payload += "\"pid\":";
+            payload += std::to_string(req.pid);
+            payload += ",\"creation_filetime\":";
+            payload += quote(std::to_string(req.creation));
+            payload += ",\"build_id\":";
+            payload += quote(*req.sha);
+        }
+        payload += ",\"sample\":";
+        payload += std::to_string(sample + 1);
+        payload += ",\"started_at\":\"";
+        appendNowIso(payload);
+        payload += "\",\"object_address\":\"";
+        appendHexU64(payload, req.objectAddress);
+        payload += "\",\"vtable_rva\":\"";
+        appendHexU64(payload, req.expectedVtable);
+        payload += "\",\"vtable_checked_per_field\":true,\"mapping_validation\":\"";
+        payload += (packet ? packet->pendingMappingValidation() : "batch_start_and_end");
+        payload += "\",\"fields\":[";
+        for (size_t index = 0; index < req.fieldCount; ++index) {
+            if (index) payload += ',';
+            const auto& field = req.fields[index];
+            payload += "{\"offset\":\"";
+            appendHexU64(payload, field.first);
+            payload += "\",\"size\":";
+            payload += std::to_string(field.second);
             try {
-                const uint64_t address = o.objectAddress + field.first;
-                if (packet) packet->ensure(process, address, field.second, "object_field");
-                else if (!covered(mapping, address, field.second)) {
-                    const auto extra = regions(process, address, field.second);
+                const uint64_t address = req.objectAddress + field.first;
+                const size_t fieldSize = field.second;
+                if (packet) packet->ensure(process, address, fieldSize, "object_field");
+                else if (!covered(mapping, address, fieldSize)) {
+                    const auto extra = regions(process, address, fieldSize);
                     for (const auto& region : extra)
                         if (std::find(mapping.begin(), mapping.end(), region) == mapping.end()) mapping.push_back(region);
                 }
-                const auto first = readValidatedRange(process, address, field.second);
+                readInto(process, address, firstPtr, fieldSize);
                 checkObject();
-                const auto second = readValidatedRange(process, address, field.second);
+                readInto(process, address, secondPtr, fieldSize);
+                const bool equal = std::memcmp(firstPtr, secondPtr, fieldSize) == 0;
                 // The existing rejection occurs before the final vtable check.
-                if (packet && first != second) throw differentReads("object_field", address, first, second, false);
-                fields += ",\"first_hex\":" + quote(bytesHex(first)) + ",\"second_hex\":" + quote(bytesHex(second)) + ",\"stable\":" + (first == second ? "true" : "false") + ",\"error\":null";
+                if (packet && !equal) {
+                    std::vector<unsigned char> firstVec(firstPtr, firstPtr + fieldSize);
+                    std::vector<unsigned char> secondVec(secondPtr, secondPtr + fieldSize);
+                    throw differentReads("object_field", address, firstVec, secondVec, false);
+                }
+                const size_t hexLen = fieldSize * 2;
+                payload.reserve(payload.size() + hexLen * 2 + 64);
+                payload += ",\"first_hex\":\"";
+                const size_t hexStart = payload.size();
+                appendBytesHex(payload, firstPtr, fieldSize);
+                payload += "\",\"second_hex\":\"";
+                if (equal) {
+                    const size_t dstStart = payload.size();
+                    payload.resize(dstStart + hexLen);
+                    std::memcpy(payload.data() + dstStart, payload.data() + hexStart, hexLen);
+                } else {
+                    appendBytesHex(payload, secondPtr, fieldSize);
+                }
+                payload += "\",\"stable\":";
+                payload += (equal ? "true" : "false");
+                payload += ",\"error\":null";
             } catch (const Error& error) {
                 if (packet) throw;
-                fields += ",\"stable\":false,\"error\":" + quote(error.what()) + ",\"win32_error\":" + std::to_string(error.win32);
+                payload += ",\"stable\":false,\"error\":";
+                payload += quote(error.what());
+                payload += ",\"win32_error\":";
+                payload += std::to_string(error.win32);
             }
             checkObject();
-            fields += '}';
+            payload += '}';
         }
-        fields += ']';
-        checkObject();
+        payload += "],\"atomic_snapshot\":false,\"candidate_only\":true,\"owner_proven\":false,\"object_lifetime\":\"unproven\",\"runtime_semantics\":null";
+        if (packet) payload += packet->pending();
+        payload += '}';
         if (!packet) revalidateRegions(process, mapping, "object_after_sample");
-        if (packet) packet->checkTime();
-        emit(packet ? "native_pending_object_snapshot" : "native_object_snapshot", "{" + (commandId ? "\"command_id\":" + std::to_string(commandId) + "," : "") + "\"pid\":" + std::to_string(o.pid) + ",\"creation_filetime\":" + quote(std::to_string(o.creation)) + ",\"build_id\":" + quote(o.sha) + ",\"sample\":" + std::to_string(sample + 1) + ",\"started_at\":" + quote(began) + ",\"object_address\":" + quote(hex(o.objectAddress)) + ",\"vtable_rva\":" + quote(hex(o.expectedVtable)) + ",\"vtable_checked_per_field\":true,\"mapping_validation\":" + quote(packet ? packet->pendingMappingValidation() : "batch_start_and_end") + ",\"fields\":" + fields + ",\"atomic_snapshot\":false,\"candidate_only\":true,\"owner_proven\":false,\"object_lifetime\":\"unproven\",\"runtime_semantics\":null" + (packet ? packet->pending() : "") + "}", packet ? flush : true);
-        if (sample + 1 < o.samples && o.interval && WaitForSingleObject(process, o.interval) != WAIT_TIMEOUT) throw Error("process_exited_during_wait");
+        if (packet) {
+            packet->checkTime();
+            if (scratch && scratch->emitBuf) {
+                emitFastLine(*scratch->emitBuf, "native_pending_object_snapshot", payload, flush);
+            } else {
+                std::string localEmit;
+                emitFastLine(localEmit, "native_pending_object_snapshot", payload, flush);
+            }
+        } else {
+            emit("native_object_snapshot", payload, true);
+        }
+        if (sample + 1 < req.samples && req.interval && WaitForSingleObject(process, req.interval) != WAIT_TIMEOUT) throw Error("process_exited_during_wait");
     }
 }
 void scanCandidates(HANDLE process, const Options& o, uint64_t base, uint64_t imageSize, const std::function<void()>& alive) {
@@ -991,6 +1140,7 @@ void scanCandidates(HANDLE process, const Options& o, uint64_t base, uint64_t im
         if (hits >= o.scanMaxHits) { stop = "hit_budget"; return true; }
         return false;
     };
+    std::vector<unsigned char> buffer(65536);
     while (cursor < end && !limit()) {
         alive();
         MEMORY_BASIC_INFORMATION info{};
@@ -1009,15 +1159,14 @@ void scanCandidates(HANDLE process, const Options& o, uint64_t base, uint64_t im
             const auto length = static_cast<size_t>(std::min({regionEnd - cursor, o.scanBudget - attempted, 65536ULL}) & ~7ULL);
             if (length < 8) { stop = "byte_budget"; break; }
             attempted += length;
-            std::vector<unsigned char> buffer;
-            try { buffer = readValidatedRange(process, cursor, length); readBytes += length; }
+            try { readInto(process, cursor, buffer.data(), length); readBytes += length; }
             catch (const Error& error) {
                 ++errors;
                 emit("native_scan_error", "{\"address\":" + quote(hex(cursor)) + ",\"size\":" + std::to_string(length) + ",\"reason\":" + quote(error.what()) + ",\"win32_error\":" + std::to_string(error.win32) + ",\"runtime_semantics\":null}");
                 cursor += length; continue;
             }
             size_t consumed = length;
-            for (size_t pos = 0; pos + 8 <= buffer.size(); pos += 8) {
+            for (size_t pos = 0; pos + 8 <= length; pos += 8) {
                 uint64_t value = 0; memcpy(&value, buffer.data() + pos, 8);
                 const auto found = std::find(values.begin(), values.end(), value);
                 if (found == values.end()) continue;
@@ -1062,7 +1211,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
     const auto baseHexQuoted = "\"" + fastHex(base) + "\"";
     const auto imageSizeStr = std::to_string(imageSize);
     const auto identityFields = "\"pid\":" + pidStr + ",\"creation_filetime\":" + creationQuoted + ",\"build_id\":" + quotedSha;
-    auto checkedIdentity = [&]() {
+    const std::function<void()> checkedIdentity = [&]() {
         alive();
         if (!sameFile(identity, fileInfo(imageFile))) throw Error("image_file_identity_changed");
     };
@@ -1080,16 +1229,7 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
     std::vector<unsigned char> firstReadBuf(kMaxReadSize);
     std::vector<unsigned char> secondReadBuf(kMaxReadSize);
     auto emitFast = [&](const char* kind, const std::string& payload, bool flush) {
-        emitBuf.clear();
-        emitBuf += "{\"schema\":1,\"source\":\"native\",\"kind\":\"";
-        emitBuf += kind;
-        emitBuf += "\",\"observed_at\":\"";
-        appendNowIso(emitBuf);
-        emitBuf += "\",\"payload\":";
-        emitBuf += payload;
-        emitBuf += "}\n";
-        std::cout.write(emitBuf.data(), static_cast<std::streamsize>(emitBuf.size()));
-        if (flush) std::cout.flush();
+        emitFastLine(emitBuf, kind, payload, flush);
     };
     for (;;) {
         const uint64_t nextCommand = commandId + 1;
@@ -1129,12 +1269,21 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 const uint64_t discardedId = packet.id;
                 const uint64_t discardedCommands = packet.commands;
                 const uint64_t elapsedMs = packet.elapsed();
-                packet = PacketScope{};
-                emit("native_packet_discarded", "{\"command_id\":" + std::to_string(commandId) + "," + identityFields
-                    + ",\"packet_id\":" + std::to_string(discardedId) + ",\"commands\":" + std::to_string(discardedCommands)
-                    + ",\"elapsed_ms\":" + std::to_string(elapsedMs)
-                    + ",\"reason\":\"packet_discarded_by_client\",\"packet_invalidated\":true,\"pending\":false,\"validated\":false"
-                    + ",\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"runtime_semantics\":null}");
+                packet.reset();
+                payloadBuf.clear();
+                payloadBuf += "{\"command_id\":";
+                payloadBuf += std::to_string(commandId);
+                payloadBuf += ',';
+                payloadBuf += identityFields;
+                payloadBuf += ",\"packet_id\":";
+                payloadBuf += std::to_string(discardedId);
+                payloadBuf += ",\"commands\":";
+                payloadBuf += std::to_string(discardedCommands);
+                payloadBuf += ",\"elapsed_ms\":";
+                payloadBuf += std::to_string(elapsedMs);
+                payloadBuf += ",\"reason\":\"packet_discarded_by_client\",\"packet_invalidated\":true,\"pending\":false,\"validated\":false"
+                              ",\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"runtime_semantics\":null}";
+                emitFast("native_packet_discarded", payloadBuf, true);
                 continue;
             }
             if (packet.active) packet.checkTime();
@@ -1145,7 +1294,21 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 if (!nextAsciiToken(rest, commands) || !nextAsciiToken(rest, milliseconds) || nextAsciiToken(rest, extra))
                     throw Error("packet_begin_requires_two_limits");
                 packet.begin(commandId, parseU64Ascii(commands), parseU64Ascii(milliseconds), verb == "begin_fast");
-                emit("native_packet_started", "{\"command_id\":" + std::to_string(commandId) + "," + identityFields + ",\"max_commands\":" + std::to_string(packet.maximumCommands) + ",\"max_elapsed_ms\":" + std::to_string(packet.maximumMilliseconds) + ",\"mapping_validation\":" + quote(packet.pendingMappingValidation()) + ",\"atomic_snapshot\":false,\"runtime_semantics\":null" + packet.pending() + "}");
+                payloadBuf.clear();
+                payloadBuf += "{\"command_id\":";
+                payloadBuf += std::to_string(commandId);
+                payloadBuf += ',';
+                payloadBuf += identityFields;
+                payloadBuf += ",\"max_commands\":";
+                payloadBuf += std::to_string(packet.maximumCommands);
+                payloadBuf += ",\"max_elapsed_ms\":";
+                payloadBuf += std::to_string(packet.maximumMilliseconds);
+                payloadBuf += ",\"mapping_validation\":\"";
+                payloadBuf += packet.pendingMappingValidation();
+                payloadBuf += "\",\"atomic_snapshot\":false,\"runtime_semantics\":null";
+                payloadBuf += packet.pending();
+                payloadBuf += '}';
+                emitFast("native_packet_started", payloadBuf, true);
                 continue;
             }
             if (verb == "end" || verb == "end_retry") {
@@ -1161,15 +1324,54 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     // This packet never validates. A later begin must recreate
                     // every ownership and mapping check from current state.
                     checkedIdentity(); packet.checkTime();
-                    emit("native_packet_discarded", "{\"command_id\":" + std::to_string(commandId) + "," + identityFields
-                        + ",\"packet_id\":" + std::to_string(packet.id) + ",\"commands\":" + std::to_string(packet.commands)
-                        + ",\"reason\":" + quote(error.what()) + ",\"packet_invalidated\":true,\"pending\":false,\"validated\":false"
-                        + ",\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"runtime_semantics\":null"
-                        + anchorMismatchField(error) + "}");
-                    packet = PacketScope{};
+                    payloadBuf.clear();
+                    payloadBuf += "{\"command_id\":";
+                    payloadBuf += std::to_string(commandId);
+                    payloadBuf += ',';
+                    payloadBuf += identityFields;
+                    payloadBuf += ",\"packet_id\":";
+                    payloadBuf += std::to_string(packet.id);
+                    payloadBuf += ",\"commands\":";
+                    payloadBuf += std::to_string(packet.commands);
+                    payloadBuf += ",\"reason\":";
+                    payloadBuf += quote(error.what());
+                    payloadBuf += ",\"packet_invalidated\":true,\"pending\":false,\"validated\":false"
+                                  ",\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"runtime_semantics\":null";
+                    payloadBuf += anchorMismatchField(error);
+                    payloadBuf += '}';
+                    emitFast("native_packet_discarded", payloadBuf, true);
+                    packet.reset();
                     continue;
                 }
-                emit("native_packet_finished", "{\"command_id\":" + std::to_string(commandId) + "," + identityFields + ",\"packet_id\":" + std::to_string(packet.id) + ",\"commands\":" + std::to_string(packet.commands) + ",\"first_command_id\":" + std::to_string(packet.firstCommand) + ",\"last_command_id\":" + std::to_string(packet.lastCommand) + ",\"elapsed_ms\":" + std::to_string(packet.elapsed()) + ",\"mapping_pages\":" + std::to_string(packet.mapping.size()) + ",\"mapping_initial_ranges\":" + std::to_string(packet.initialRanges.size()) + ",\"mapping_page_size\":" + std::to_string(systemPageSize()) + ",\"mapping_end_queries\":" + std::to_string(endQueries) + ",\"anchors\":" + std::to_string(packet.anchors.size()) + ",\"pending\":false,\"validated\":true,\"mapping_validation\":" + quote(packet.endMappingValidation()) + ",\"anchor_validation\":\"per_request_and_end\",\"identity_and_file_verified_at_end\":true,\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"object_lifetime\":\"unproven\",\"runtime_semantics\":null}");
+                payloadBuf.clear();
+                payloadBuf += "{\"command_id\":";
+                payloadBuf += std::to_string(commandId);
+                payloadBuf += ',';
+                payloadBuf += identityFields;
+                payloadBuf += ",\"packet_id\":";
+                payloadBuf += std::to_string(packet.id);
+                payloadBuf += ",\"commands\":";
+                payloadBuf += std::to_string(packet.commands);
+                payloadBuf += ",\"first_command_id\":";
+                payloadBuf += std::to_string(packet.firstCommand);
+                payloadBuf += ",\"last_command_id\":";
+                payloadBuf += std::to_string(packet.lastCommand);
+                payloadBuf += ",\"elapsed_ms\":";
+                payloadBuf += std::to_string(packet.elapsed());
+                payloadBuf += ",\"mapping_pages\":";
+                payloadBuf += std::to_string(packet.mapping.size());
+                payloadBuf += ",\"mapping_initial_ranges\":";
+                payloadBuf += std::to_string(packet.initialRanges.size());
+                payloadBuf += ",\"mapping_page_size\":";
+                payloadBuf += std::to_string(systemPageSize());
+                payloadBuf += ",\"mapping_end_queries\":";
+                payloadBuf += std::to_string(endQueries);
+                payloadBuf += ",\"anchors\":";
+                payloadBuf += std::to_string(packet.anchors.size());
+                payloadBuf += ",\"pending\":false,\"validated\":true,\"mapping_validation\":\"";
+                payloadBuf += packet.endMappingValidation();
+                payloadBuf += "\",\"anchor_validation\":\"per_request_and_end\",\"identity_and_file_verified_at_end\":true,\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"object_lifetime\":\"unproven\",\"runtime_semantics\":null}";
+                emitFast("native_packet_finished", payloadBuf, true);
                 packet.active = false;
                 continue;
             }
@@ -1209,10 +1411,11 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 bool hitLimit = false;
                 bool timeLimit = false;
                 bool queryStopped = false;
+                size_t regionCount = 0;
                 while (cursor < end) {
                     if (hits.size() >= maxHits) { hitLimit = true; break; }
                     if (GetTickCount64() - began >= maxMs) { timeLimit = true; break; }
-                    alive();
+                    if ((regionCount++ & 63U) == 0) alive();
                     MEMORY_BASIC_INFORMATION info{};
                     if (queryMemory(process, cursor, info) != sizeof(info)) { queryStopped = true; break; }
                     const uint64_t regionBase = reinterpret_cast<uint64_t>(info.BaseAddress);
@@ -1360,39 +1563,48 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 continue;
             }
             if (verb == "object") {
-                if (packet.active) checkedIdentity();
                 std::string_view address, vtable, field;
                 if (!nextAsciiToken(rest, address) || !nextAsciiToken(rest, vtable))
                     throw Error("object_requires_address_vtable_and_fields");
-                Options request = o;
+                ObjectRequest request{};
+                request.pid = o.pid;
+                request.creation = o.creation;
+                request.sha = &o.sha;
                 request.objectAddress = parseU64Ascii(address);
                 request.expectedVtable = parseU64Ascii(vtable);
+                request.samples = 1;
+                request.interval = 0;
                 if (!request.objectAddress) throw Error("object_address_must_be_positive");
+                std::array<std::pair<uint64_t, size_t>, 64> fields{};
+                size_t fieldCount = 0;
                 size_t total = 0;
                 while (nextAsciiToken(rest, field)) {
                     const auto separator = field.find(':');
                     if (separator == std::string_view::npos) throw Error("field_requires_offset_colon_size");
                     const auto offset = parseU64Ascii(field.substr(0, separator));
                     const auto size = parseU64Ascii(field.substr(separator + 1));
-                    if (offset > 1048576 || !size || size > 4096 || offset + size > 1048576 || request.fields.size() >= 64) throw Error("field_range_invalid");
+                    if (offset > 1048576 || !size || size > 4096 || offset + size > 1048576 || fieldCount >= 64) throw Error("field_range_invalid");
                     if (request.objectAddress > std::numeric_limits<uint64_t>::max() - offset - size) throw Error("field_address_overflow");
                     total += static_cast<size_t>(size);
                     if (total > 4096) throw Error("object_snapshot_total_exceeds_4096");
-                    request.fields.push_back({offset, static_cast<size_t>(size)});
+                    fields[fieldCount++] = {offset, static_cast<size_t>(size)};
                 }
-                if (request.fields.empty()) throw Error("object_requires_address_vtable_and_fields");
-                objectSnapshot(process, request, base, imageSize, checkedIdentity, commandId, packet.active ? &packet : nullptr, !input.hasPendingLine());
+                if (!fieldCount) throw Error("object_requires_address_vtable_and_fields");
+                request.fields = fields.data();
+                request.fieldCount = fieldCount;
+                const ObjectScratch scratch{&firstReadBuf, &secondReadBuf, &payloadBuf, &emitBuf, &identityFields};
+                objectSnapshot(process, request, base, imageSize, packet.active ? alive : checkedIdentity, commandId, packet.active ? &packet : nullptr, !input.hasPendingLine(), &scratch);
                 continue;
             }
             if (verb == "module_batch") {
                 if (!packet.active) throw Error("module_batch_requires_active_packet");
                 struct ModuleReq { uint64_t rva; size_t size; };
-                std::vector<ModuleReq> reqs;
-                reqs.reserve(64);
+                std::array<ModuleReq, 64> reqs{};
+                size_t reqCount = 0;
                 size_t totalBytes = 0;
                 std::string_view token;
                 while (nextAsciiToken(rest, token)) {
-                    if (reqs.size() >= 64) throw Error("batch_count_exceeds_64");
+                    if (reqCount >= 64) throw Error("batch_count_exceeds_64");
                     const auto sep = token.find(':');
                     if (sep == std::string_view::npos || token.find(':', sep + 1) != std::string_view::npos)
                         throw Error("module_batch_item_invalid");
@@ -1403,10 +1615,11 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                         throw Error("rva_outside_main_image");
                     totalBytes += static_cast<size_t>(sz);
                     if (totalBytes > kMaxBatchBytes) throw Error("batch_bytes_exceeds_262144");
-                    reqs.push_back({rva, static_cast<size_t>(sz)});
+                    reqs[reqCount++] = {rva, static_cast<size_t>(sz)};
                 }
-                if (reqs.empty()) throw Error("module_batch_requires_items");
+                if (!reqCount) throw Error("module_batch_requires_items");
                 payloadBuf.clear();
+                payloadBuf.reserve(totalBytes * 2 + reqCount * 4 + 512);
                 payloadBuf += "{\"command_id\":";
                 payloadBuf += std::to_string(commandId);
                 payloadBuf += ',';
@@ -1416,11 +1629,11 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                 payloadBuf += ",\"module_size\":";
                 payloadBuf += imageSizeStr;
                 payloadBuf += ",\"count\":";
-                payloadBuf += std::to_string(reqs.size());
+                payloadBuf += std::to_string(reqCount);
                 payloadBuf += ",\"items\":[";
                 unsigned char* const firstBuf = firstReadBuf.data();
                 unsigned char* const secondBuf = secondReadBuf.data();
-                for (size_t idx = 0; idx < reqs.size(); ++idx) {
+                for (size_t idx = 0; idx < reqCount; ++idx) {
                     const uint64_t address = base + reqs[idx].rva;
                     const size_t readSize = reqs[idx].size;
                     packet.ensure(process, address, readSize, "module");
@@ -1451,12 +1664,12 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
             if (verb == "read_batch") {
                 if (!packet.active) throw Error("read_batch_requires_active_packet");
                 struct ReadReq { uint64_t address, slot, owner, span; size_t size; };
-                std::vector<ReadReq> reqs;
-                reqs.reserve(64);
+                std::array<ReadReq, 64> reqs{};
+                size_t reqCount = 0;
                 size_t totalBytes = 0;
                 std::string_view token;
                 while (nextAsciiToken(rest, token)) {
-                    if (reqs.size() >= 64) throw Error("batch_count_exceeds_64");
+                    if (reqCount >= 64) throw Error("batch_count_exceeds_64");
                     std::array<uint64_t, 5> vals{};
                     size_t pos = 0;
                     for (size_t part = 0; part < 5; ++part) {
@@ -1474,26 +1687,35 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     if (address > std::numeric_limits<uint64_t>::max() - sz) throw Error("invalid_read_range");
                     totalBytes += static_cast<size_t>(sz);
                     if (totalBytes > kMaxBatchBytes) throw Error("batch_bytes_exceeds_262144");
-                    reqs.push_back({address, slot, owner, span, static_cast<size_t>(sz)});
+                    reqs[reqCount++] = {address, slot, owner, span, static_cast<size_t>(sz)};
                 }
-                if (reqs.empty()) throw Error("read_batch_requires_items");
+                if (!reqCount) throw Error("read_batch_requires_items");
                 payloadBuf.clear();
+                payloadBuf.reserve(totalBytes * 2 + reqCount * 4 + 512);
                 payloadBuf += "{\"command_id\":";
                 payloadBuf += std::to_string(commandId);
                 payloadBuf += ',';
                 payloadBuf += identityFields;
                 payloadBuf += ",\"count\":";
-                payloadBuf += std::to_string(reqs.size());
+                payloadBuf += std::to_string(reqCount);
                 payloadBuf += ",\"items\":[";
                 unsigned char* const firstBuf = firstReadBuf.data();
                 unsigned char* const secondBuf = secondReadBuf.data();
-                for (size_t idx = 0; idx < reqs.size(); ++idx) {
+                bool hasLastOwner = false;
+                uint64_t lastVerifiedSlot = 0;
+                uint64_t lastVerifiedOwner = 0;
+                for (size_t idx = 0; idx < reqCount; ++idx) {
                     const auto& rq = reqs[idx];
                     packet.anchor(process, rq.slot, rq.owner);
                     packet.ensure(process, rq.address, rq.size, "data");
                     uint64_t currentOwner = 0;
-                    readInto(process, rq.slot, &currentOwner, sizeof(currentOwner), alive);
-                    if (currentOwner != rq.owner) throw Error("owner_anchor_mismatch");
+                    const bool skipLeading = packet.fastMode && hasLastOwner
+                        && rq.slot == lastVerifiedSlot && rq.owner == lastVerifiedOwner;
+                    hasLastOwner = false;
+                    if (!skipLeading) {
+                        readInto(process, rq.slot, &currentOwner, sizeof(currentOwner), alive);
+                        if (currentOwner != rq.owner) throw Error("owner_anchor_mismatch");
+                    }
                     readInto(process, rq.address, firstBuf, rq.size, alive);
                     readInto(process, rq.slot, &currentOwner, sizeof(currentOwner), alive);
                     if (currentOwner != rq.owner) throw Error("owner_anchor_mismatch");
@@ -1504,6 +1726,11 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                         std::vector<unsigned char> firstVec(firstBuf, firstBuf + rq.size);
                         std::vector<unsigned char> secondVec(secondBuf, secondBuf + rq.size);
                         throw differentReads("data", rq.address, firstVec, secondVec);
+                    }
+                    if (packet.fastMode) {
+                        lastVerifiedSlot = rq.slot;
+                        lastVerifiedOwner = rq.owner;
+                        hasLastOwner = true;
                     }
                     if (idx) payloadBuf += ',';
                     payloadBuf += '"';
@@ -1602,11 +1829,21 @@ int serveReads(HANDLE process, const Options& o, HANDLE imageFile, const BY_HAND
                     checkedIdentity();
                     const uint64_t discardedId = packet.id;
                     const uint64_t discardedCommands = packet.commands;
-                    packet = PacketScope{};
-                    emit("native_packet_discarded", "{\"command_id\":" + std::to_string(commandId) + "," + identityFields
-                        + ",\"packet_id\":" + std::to_string(discardedId) + ",\"commands\":" + std::to_string(discardedCommands)
-                        + ",\"reason\":" + quote(reason) + ",\"packet_invalidated\":true,\"pending\":false,\"validated\":false"
-                        + ",\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"runtime_semantics\":null}");
+                    packet.reset();
+                    payloadBuf.clear();
+                    payloadBuf += "{\"command_id\":";
+                    payloadBuf += std::to_string(commandId);
+                    payloadBuf += ',';
+                    payloadBuf += identityFields;
+                    payloadBuf += ",\"packet_id\":";
+                    payloadBuf += std::to_string(discardedId);
+                    payloadBuf += ",\"commands\":";
+                    payloadBuf += std::to_string(discardedCommands);
+                    payloadBuf += ",\"reason\":";
+                    payloadBuf += quote(reason);
+                    payloadBuf += ",\"packet_invalidated\":true,\"pending\":false,\"validated\":false"
+                                  ",\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"runtime_semantics\":null}";
+                    emitFast("native_packet_discarded", payloadBuf, true);
                     continue;
                 } catch (const Error& idError) {
                     emit("native_error", "{\"command_id\":" + std::to_string(commandId) + ",\"reason\":" + quote(idError.what()) + ",\"win32_error\":" + std::to_string(idError.win32) + ",\"terminal\":true,\"packet_id\":" + std::to_string(packet.id) + ",\"packet_invalidated\":true,\"pending\":false,\"validated\":false,\"product_eligible\":false,\"atomic_snapshot\":false,\"aba_excluded\":false,\"runtime_semantics\":null}");
@@ -1632,12 +1869,14 @@ int collect(const Options& o) {
     alive();
     std::wstring path(32768, L'\0'); DWORD pathSize = static_cast<DWORD>(path.size());
     require(QueryFullProcessImageNameW(process, 0, path.data(), &pathSize) != 0, "process_image_path_failed"); path.resize(pathSize);
-    Handle expected(CreateFileW(o.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    Handle expected(CreateFileW(o.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     require(expected.value != INVALID_HANDLE_VALUE, "expected_image_open_failed");
     Handle actual(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     require(actual.value != INVALID_HANDLE_VALUE, "process_image_open_failed");
     const auto identity = fileInfo(expected);
-    if (finalPath(expected) != finalPath(actual) || !sameFile(identity, fileInfo(actual))) throw Error("image_path_or_file_identity_mismatch");
+    const auto expectedFinalPath = finalPath(expected);
+    const auto actualFinalPath = finalPath(actual);
+    if (expectedFinalPath != actualFinalPath || !sameFile(identity, fileInfo(actual))) throw Error("image_path_or_file_identity_mismatch");
     const auto hash = sha256(expected);
     if (hash != o.sha) throw Error("image_sha256_mismatch");
     if (!sameFile(identity, fileInfo(expected))) throw Error("image_changed_during_hash");
@@ -1647,7 +1886,7 @@ int collect(const Options& o) {
     require(Module32FirstW(snapshot, &entry) != 0, "main_module_missing");
     Handle moduleFile(CreateFileW(entry.szExePath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     require(moduleFile.value != INVALID_HANDLE_VALUE, "main_module_file_failed");
-    if (finalPath(moduleFile) != finalPath(expected) || !sameFile(identity, fileInfo(moduleFile))) throw Error("main_module_identity_mismatch");
+    if (finalPath(moduleFile) != expectedFinalPath || !sameFile(identity, fileInfo(moduleFile))) throw Error("main_module_identity_mismatch");
     const uint64_t base = reinterpret_cast<uint64_t>(entry.modBaseAddr);
     auto header = read(process, base, 4096, "image_header");
     IMAGE_DOS_HEADER dos{}; memcpy(&dos, header.data(), sizeof(dos));
@@ -1671,10 +1910,14 @@ int collect(const Options& o) {
     alive();
     metrics.identity.calls = 1;
     metrics.identity.nanoseconds = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - identityBegan).count());
-    emit("native_identity", "{\"pid\":" + std::to_string(o.pid) + ",\"creation_filetime\":" + quote(std::to_string(o.creation)) + ",\"image_path\":" + quote(utf8(finalPath(actual))) + ",\"image_sha256\":" + quote(hash) + ",\"module_base\":" + quote(hex(base)) + ",\"module_size\":" + std::to_string(entry.modBaseSize) + ",\"file_id\":" + quote(hex((static_cast<uint64_t>(identity.nFileIndexHigh) << 32) | identity.nFileIndexLow)) + ",\"volume_serial\":" + std::to_string(identity.dwVolumeSerialNumber) + ",\"identity_scope\":\"disk_file_and_remote_pe_headers\",\"runtime_semantics\":null}");
+    emit("native_identity", "{\"pid\":" + std::to_string(o.pid) + ",\"creation_filetime\":" + quote(std::to_string(o.creation)) + ",\"image_path\":" + quote(utf8(actualFinalPath)) + ",\"image_sha256\":" + quote(hash) + ",\"module_base\":" + quote(hex(base)) + ",\"module_size\":" + std::to_string(entry.modBaseSize) + ",\"file_id\":" + quote(hex((static_cast<uint64_t>(identity.nFileIndexHigh) << 32) | identity.nFileIndexLow)) + ",\"volume_serial\":" + std::to_string(identity.dwVolumeSerialNumber) + ",\"identity_scope\":\"disk_file_and_remote_pe_headers\",\"runtime_semantics\":null}");
     if (o.serve) return serveReads(process, o, expected, identity, base, entry.modBaseSize, alive);
     if (!o.scanVtables.empty()) { scanCandidates(process, o, base, entry.modBaseSize, alive); return 0; }
-    if (o.hasObject) { objectSnapshot(process, o, base, entry.modBaseSize, alive); return 0; }
+    if (o.hasObject) {
+        const ObjectRequest request{o.pid, o.creation, &o.sha, o.objectAddress, o.expectedVtable, o.samples, o.interval, o.fields.data(), o.fields.size()};
+        objectSnapshot(process, request, base, entry.modBaseSize, alive);
+        return 0;
+    }
     if (!o.hasRva && !o.hasAddress) return 0;
     if (o.hasRva && (o.rva >= entry.modBaseSize || o.size > entry.modBaseSize - o.rva)) throw Error("rva_outside_main_image");
     const uint64_t address = o.hasRva ? base + o.rva : o.address;
@@ -1708,6 +1951,8 @@ void emitMetrics() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     try { const auto o = parse(argc, argv); const int result = o.fixture ? fixture() : collect(o); emitMetrics(); return result; }
     catch (const Error& e) { emit("native_error", "{\"reason\":" + quote(e.what()) + ",\"win32_error\":" + std::to_string(e.win32) + e.diagnosticField() + ",\"runtime_semantics\":null}"); emitMetrics(); return 2; }

@@ -31,6 +31,7 @@ from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.resources import (
     _read_registered_resources_fast,
     _read_resource_chain_fast,
+    _validate_cached_resource_holders,
 )
 from native.ui_button_ownership import BUTTON_GROUP_VTABLE_RVA
 from native.ui_scheduler_discovery import read_ui_scheduler_components
@@ -297,43 +298,12 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
             cache.invalidate_traits()
         # Validate cached primary_rows holders in ONE batched IPC before trusting
         # cached resource_classes for pre-skip, break, or station early-return.
-        cached_primary = [
-            (res, slot)
-            for res, slot, _mgr in primary_rows
-            if res in cache.resource_classes
-        ]
-        if cached_primary and callable(getattr(io, 'read', None)):
-            holder_keys = tuple(
-                (res + 0x3a8, 8, slot, res, 0x3b0)
-                for res, slot in cached_primary
-            )
-            try:
-                holder_raws = _io_read_many(io, holder_keys)
-            except UIReadAborted:
-                raise
-            except (PacketAnchorChanged, NativeReadError):
-                for res, _slot in cached_primary:
-                    cache.invalidate_resource(res, clear_traits=False)
-                raise
-            except Exception:
-                for res, _slot in cached_primary:
-                    cache.invalidate_resource(res, clear_traits=False)
-            else:
-                any_holder_changed = False
-                for (res, _slot), raw in zip(cached_primary, holder_raws):
-                    observed_holder = struct.unpack('<Q', raw)[0]
-                    cached_holder = cache.resource_holders.get(res)
-                    if not observed_holder or (observed_holder & 7):
-                        cache.invalidate_resource(res, clear_traits=False)
-                        if cached_holder is not None:
-                            any_holder_changed = True
-                    elif cached_holder is None:
-                        cache.invalidate_resource(res, clear_traits=False)
-                    elif observed_holder != cached_holder:
-                        cache.invalidate_resource(res, clear_traits=False)
-                        any_holder_changed = True
-                if any_holder_changed:
-                    cache.invalidate_traits()
+        _validate_cached_resource_holders(
+            io,
+            cache,
+            [(res, slot) for res, slot, _mgr in primary_rows],
+            require_read_batch=False,
+        )
 
     checked_closed_roots: dict[int, dict[str, Any]] = {}
 
@@ -415,7 +385,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                 return True
             return rem_spec[0] > 1 and rem_spec[1] not in (
                 'options', 'insurance_menu', 'dialog_overlay', 'overlay_panel',
-                'commander_creation', 'avatar_editor',
+                'commander_creation', 'avatar_editor', 'menu',
             )
 
         candidates = []
@@ -437,8 +407,10 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                                 break
                             if gui_focus in (1, 2, 3, 4):
                                 continue
+                    elif spec_pre[1] == 'map_ui' and gui_focus is not None and gui_focus not in (6, 7, 8):
+                        continue
                     elif gui_focus in (1, 2, 3, 4):
-                        if spec_pre[1] in ('station_menu', 'station_service', 'map_ui', 'codex'):
+                        if spec_pre[1] in ('station_menu', 'station_service', 'codex'):
                             continue
                         if spec_pre[1] == 'cockpit_panel' and cached_pre != target_cockpit:
                             continue
@@ -446,9 +418,9 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                         if spec_pre[1] in ('cockpit_panel', 'station_menu', 'station_service', 'codex'):
                             continue
                     elif gui_focus == 11:
-                        if spec_pre[1] in ('cockpit_panel', 'station_menu', 'station_service', 'map_ui'):
+                        if spec_pre[1] in ('cockpit_panel', 'station_menu', 'station_service'):
                             continue
-                    elif gui_focus == 5 and spec_pre[1] in ('map_ui', 'codex'):
+                    elif gui_focus == 5 and spec_pre[1] == 'codex':
                         continue
             graph = DiscoveryPacket(io, module_base)
             try:
@@ -482,7 +454,7 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                 continue
             if screen_kind == 'map_ui' and gui_focus is not None and gui_focus not in (6, 7, 8):
                 continue
-            if screen_kind == 'codex' and gui_focus in (1, 2, 3, 4, 6, 7, 8):
+            if screen_kind == 'codex' and gui_focus in (1, 2, 3, 4, 5, 6, 7, 8):
                 continue
             if screen_kind in ('station_menu', 'station_service') and gui_focus in (1, 2, 3, 4, 6, 7, 8, 11):
                 continue
@@ -583,11 +555,15 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
                             continue
                         if p_kind == 'map_ui' and gui_focus is not None and gui_focus not in (6, 7, 8):
                             continue
-                        if p_kind == 'codex' and gui_focus in (1, 2, 3, 4, 6, 7, 8):
+                        if p_kind == 'codex' and gui_focus in (1, 2, 3, 4, 5, 6, 7, 8):
                             continue
                         if p_kind in ('station_menu', 'station_service') and gui_focus in (1, 2, 3, 4, 6, 7, 8, 11):
                             continue
                         if p_prio <= c_prio:
+                            if (p_kind == 'station_service' and c_kind == 'station_service'
+                                    and c_prio == 2 and p_prio == 2
+                                    and gui_focus in (5, 6, 7, 8, 11)):
+                                continue
                             if p_kind == 'chat_overlay':
                                 if gui_focus in (1, 2, 4, 5, 6, 7, 8, 11):
                                     continue

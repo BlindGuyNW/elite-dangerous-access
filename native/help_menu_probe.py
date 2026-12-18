@@ -27,10 +27,10 @@ from native.current_menu_probe import (BUILD_ID, Limits, MenuPacket, VT,
 from native.menu_watch_probe import (BatchWatchSession, NarrowMenu, SavedReads,
     WatchPlan, WatchReads, catalogs_in, parse_time)
 
-TEXT_INSTANCE_VTABLE = 0x04eca5c0
-TEXT_BRIDGE_VTABLE = 0x04ea30a8
-VECTOR_OBJECT_VTABLE = 0x04eb0f20
-VECTOR_STORAGE_VTABLE = 0x04eb0618
+TEXT_INSTANCE_VTABLE = 0x04eca5e0
+TEXT_BRIDGE_VTABLE = 0x04ea30c8
+VECTOR_OBJECT_VTABLE = 0x04eb0f40
+VECTOR_STORAGE_VTABLE = 0x04eb0638
 
 
 @dataclass
@@ -152,7 +152,7 @@ class HelpPacket:
                  _verified_node=None):
         if not s or s & 7:
             raise ValueError('as3_reference_null_or_tagged')
-        permitted = (TEXT_INSTANCE_VTABLE,) if text else (0x04ec3fc0, 0x04ec3e58)
+        permitted = (TEXT_INSTANCE_VTABLE,) if text else (0x04ec3fe0, 0x04ec3e78)
         vt = u64(self.io.read(s, 8, owner_slot, s, 0x90)) - self.base
         if vt not in permitted:
             raise ValueError('as3_instance_type_unverified')

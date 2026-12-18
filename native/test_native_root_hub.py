@@ -2514,6 +2514,357 @@ class NativeRootHubTests(unittest.TestCase):
             self.assertEqual(sm_out, 'Coelho Station')
             self.assertNotIn('$', sm_out)
 
+    def test_localisation_batch_lookup_prefetch_memo_and_error_contracts(self) -> None:
+        from types import SimpleNamespace
+        from native.menu_watch_probe import PacketAnchorChanged
+
+        class _CountingSession(FakeMemorySession):
+            def __init__(self, *args, **kwargs) -> None:
+                super().__init__(*args, **kwargs)
+                self.packet_id: int | None = 1
+                self.read_calls = 0
+                self.batch_calls = 0
+                self.batch_sizes: list[int] = []
+                self.batch_byte_totals: list[int] = []
+                self.batch_line_lens: list[int] = []
+                self.fail_once_batch_exc: Exception | None = None
+                self.fail_once_invalidate = False
+                self.fail_addr: int | None = None
+                self.connection_failed = False
+
+            def read(self, address: int, size: int, owner_slot: int, expected_owner: int, span: int) -> bytes:
+                self.read_calls += 1
+                if self.fail_addr is not None and address == self.fail_addr:
+                    raise ValueError('unmapped_single_item')
+                return super().read(address, size, owner_slot, expected_owner, span)
+
+            def read_batch(self, requests):
+                self.batch_calls += 1
+                self.batch_sizes.append(len(requests))
+                self.batch_byte_totals.append(sum(r[1] for r in requests))
+                line = 'read_batch ' + ' '.join(f'{r[0]:#x}:{r[1]}:{r[2]:#x}:{r[3]:#x}:{r[4]:#x}' for r in requests)
+                self.batch_line_lens.append(len(line))
+                if self.fail_once_batch_exc is not None:
+                    exc = self.fail_once_batch_exc
+                    self.fail_once_batch_exc = None
+                    if self.fail_once_invalidate:
+                        self.packet_id = None
+                    raise exc
+                # Count batch as 1 IPC instead of N individual read() calls.
+                out = []
+                for req in requests:
+                    if self.fail_addr is not None and req[0] == self.fail_addr:
+                        raise ValueError('unmapped_batch_item')
+                    out.append(super().read(*req))
+                return tuple(out)
+
+        def _make_ovl_session(entries: dict[str, str]):
+            s = _CountingSession()
+            loc_prof = KNOWN_LOCALISATION_PROFILES_BY_BUILD[BUILD_ID]
+            col_vt_rva = 0x510C728
+            ovl_vt_rva = 0x510C800
+            s.write(MODULE_BASE + col_vt_rva, struct.pack('<QQ', MODULE_BASE + 0x1000, MODULE_BASE + loc_prof.collection_slot1_rva))
+            s.write(MODULE_BASE + ovl_vt_rva, struct.pack('<QQ', MODULE_BASE + 0x1000, MODULE_BASE + loc_prof.ovl_slot1_rva))
+            lm_ptr = s.alloc(0x100)
+            col_ptr = s.alloc(0x300)
+            ovl_ptr = s.alloc(0x300)
+            col_arr = s.alloc(0x100)
+            s.write(MODULE_BASE + loc_prof.manager_ptr_rva, struct.pack('<Q', lm_ptr))
+            s.write(lm_ptr + loc_prof.root_table_offset, struct.pack('<Q', col_ptr))
+            s.write(col_ptr + 0x00, struct.pack('<Q', MODULE_BASE + col_vt_rva))
+            s.write(col_ptr + 0x88, struct.pack('<I', 1))
+            s.write(col_ptr + 0x90, struct.pack('<Q', col_arr))
+            s.write(col_arr + 0x00, struct.pack('<Q', ovl_ptr))
+            sorted_items = sorted(((djb2_lower(k), k, v) for k, v in entries.items()), key=lambda x: x[0])
+            n_loc = len(sorted_items)
+            idx_ptr = s.alloc((n_loc + 1) * 12)
+            entries_ptr = s.alloc((n_loc + 1) * 40)
+            buckets_ptr = s.alloc(24)
+            th_ptr = s.alloc(4)
+            s.write(th_ptr, struct.pack('<I', djb2_lower('txt')))
+            s.write(buckets_ptr, struct.pack('<QQII', 0, 0, 1, n_loc))
+            sbuf_by_key: dict[str, int] = {}
+            for i, (h, k, val) in enumerate(sorted_items):
+                eidx = 1 + i
+                s.write(idx_ptr + eidx * 12, struct.pack('<3I', 0, h, 0x10001))
+                enc = val.encode('utf-8')
+                sbuf = s.alloc(max(0x200, 16 + len(enc) + 1), align=16)
+                s.write(sbuf, struct.pack('<I', len(enc)) + enc + b'\x00')
+                s.write(entries_ptr + eidx * 40, struct.pack('<5Q', 0, sbuf, 0, 0, 0))
+                sbuf_by_key[k] = sbuf
+            s.write(ovl_ptr + 0x00, struct.pack('<Q', MODULE_BASE + ovl_vt_rva))
+            s.write(ovl_ptr + 0x18, struct.pack('<I', 4))
+            s.write(ovl_ptr + 0xE0, struct.pack('<I', 1))
+            s.write(ovl_ptr + 0xE8, struct.pack('<I', n_loc + 1))
+            s.write(ovl_ptr + 0x138, struct.pack('<Q', entries_ptr))
+            s.write(ovl_ptr + 0x1C0, struct.pack('<Q', idx_ptr))
+            s.write(ovl_ptr + 0x218, struct.pack('<Q', buckets_ptr))
+            s.write(ovl_ptr + 0x2B8, struct.pack('<Q', th_ptr))
+            game = {'pid': 1001, 'creation': '134000000000000001', 'build_id': BUILD_ID}
+            return s, game, sbuf_by_key, ovl_ptr
+
+        long_desc = 'A' * 310 + 'END'
+        long_desc_2 = 'B' * 320 + 'FIN'
+        strings = {
+            'k1': 'Alpha',
+            'k2': 'Beta',
+            'k3': '$k3_inner;',
+            'k3_inner': 'Gamma Nested',
+            'k4': long_desc,
+            'k5': long_desc_2,
+            'k6': 'Delta $#who;',
+            'k6_who': 'Commander',
+            'k_empty': '',
+            'PRICE': '$#value:currency:decimalPlaces=0;',
+            'Unclosed_Should_Skip': 'NEVER_LOAD',
+        }
+        for n in range(10):
+            strings[f'extra_{n}'] = f'Extra {n}'
+
+        # 1. Batch prefetch uses far fewer IPCs than serial and matches resolve_text identically
+        s_batch, game, _, _ = _make_ovl_session(strings)
+        s_serial, _, _, _ = _make_ovl_session(strings)
+        loc_batch = NativeLocalisationBridge()
+        loc_serial = NativeLocalisationBridge()
+        self.assertIsNotNone(loc_batch.ensure_loaded(s_batch, game))
+        self.assertIsNotNone(loc_serial.ensure_loaded(s_serial, game))
+        s_batch.read_calls = s_batch.batch_calls = 0
+        s_serial.read_calls = s_serial.batch_calls = 0
+
+        sample_texts = [
+            '$k1; $K1; $k2; $k3; $k4; $k5; $k_empty; $missing_key;',
+            '$k6:#who=$k6_who;; $$PRICE:#value=4200;:#unused=1;',
+            'plain text with $500 CR and $#bare_placeholder;',
+            '$Unclosed_Should_Skip:#part=truncated',
+            ' '.join(f'$extra_{n};' for n in range(10)),
+        ]
+        loc_batch.prefetch_texts(s_batch, game, sample_texts)
+        prefetch_ipc = s_batch.read_calls + s_batch.batch_calls
+        # 2 batches (sptr + probe) + 1 overflow batch (k4+k5) + 1 nested key (k3_inner) = 5 IPCs total vs ~40+ serial
+        self.assertGreaterEqual(s_batch.batch_calls, 3)
+        self.assertEqual(s_batch.read_calls, 2)  # k3_inner single-item sptr + probe in wave 2
+        self.assertEqual(prefetch_ipc, 5)
+
+        for txt in sample_texts:
+            expected = loc_serial.resolve_text(s_serial, game, txt)
+            actual = loc_batch.resolve_text(s_batch, game, txt)
+            self.assertEqual(actual, expected)
+        # All subsequent resolve_text calls after prefetch perform zero extra reads
+        self.assertEqual(s_batch.read_calls + s_batch.batch_calls, prefetch_ipc)
+        self.assertGreater(s_serial.read_calls, prefetch_ipc * 6)
+
+        # 2. Unclosed truncated token and # placeholder are skipped (never cached)
+        self.assertNotIn('unclosed_should_skip', loc_batch._text_cache)
+        self.assertNotIn('#bare_placeholder', loc_batch._text_cache)
+        self.assertIn('missing_key', loc_batch._text_cache)
+        self.assertIsNone(loc_batch._text_cache['missing_key'])
+        self.assertEqual(loc_batch._text_cache['k_empty'], '')
+
+        # 3. lookup_keys checks ensure_loaded before _text_cache (identity/build change invalidates)
+        cached_res = loc_batch.lookup_keys(s_batch, game, ['  K1  ', 'k2'])
+        self.assertEqual(cached_res, {'k1': 'Alpha', 'k2': 'Beta'})
+        bad_game = dict(game, build_id='0' * 64)
+        bad_sess = SimpleNamespace(build_id='0' * 64, module_base=MODULE_BASE, supports_read_batch=True)
+        self.assertEqual(loc_batch.lookup_keys(bad_sess, bad_game, ['k1']), {})
+        self.assertEqual(loc_batch._text_cache, {})
+
+        # 4. Chunking honors max_read_batch_items, effective_max_batch_bytes, and max_read_batch_line_chars
+        s_chunk, game_c, _, _ = _make_ovl_session(strings)
+        s_chunk.max_read_batch_items = 3
+        s_chunk.effective_max_batch_bytes = 512
+        s_chunk.max_read_batch_line_chars = 160
+        loc_chunk = NativeLocalisationBridge()
+        self.assertIsNotNone(loc_chunk.ensure_loaded(s_chunk, game_c))
+        s_chunk.batch_sizes.clear()
+        s_chunk.batch_byte_totals.clear()
+        s_chunk.batch_line_lens.clear()
+        res_c = loc_chunk.lookup_keys(s_chunk, game_c, [f'extra_{n}' for n in range(10)])
+        self.assertEqual(len(res_c), 10)
+        self.assertTrue(all(sz <= 3 for sz in s_chunk.batch_sizes))
+        self.assertTrue(all(bt <= 512 for bt in s_chunk.batch_byte_totals))
+        self.assertTrue(all(ll <= 160 for ll in s_chunk.batch_line_lens))
+
+        # 5. supports_read_batch=False falls back cleanly to lookup_key
+        s_nobatch, game_nb, _, _ = _make_ovl_session(strings)
+        s_nobatch.supports_read_batch = False
+        loc_nb = NativeLocalisationBridge()
+        res_nb = loc_nb.lookup_keys(s_nobatch, game_nb, ['k1', 'k2', 'k4'])
+        self.assertEqual(res_nb, {'k1': 'Alpha', 'k2': 'Beta', 'k4': long_desc})
+        self.assertEqual(s_nobatch.batch_calls, 0)
+
+        # 6. Fatal PacketAnchorChanged propagates without poisoning _text_cache; non-fatal retries siblings
+        s_err, game_e, sbuf_by_key, _ = _make_ovl_session(strings)
+        loc_err = NativeLocalisationBridge()
+        self.assertIsNotNone(loc_err.ensure_loaded(s_err, game_e))
+        s_err.fail_once_batch_exc = PacketAnchorChanged(1, 'anchor_moved')
+        s_err.fail_once_invalidate = True
+        with self.assertRaises(PacketAnchorChanged):
+            loc_err.lookup_keys(s_err, game_e, ['k1', 'k2', 'missing_key'])
+        self.assertEqual(loc_err._text_cache, {})
+
+        s_err.packet_id = 2
+        s_err.fail_once_invalidate = False
+        s_err.fail_addr = sbuf_by_key['k2']
+        res_partial = loc_err.lookup_keys(s_err, game_e, ['k1', 'k2'])
+        self.assertEqual(res_partial, {'k1': 'Alpha', 'k2': None})
+        self.assertEqual(loc_err._text_cache.get('k1'), 'Alpha')
+        self.assertNotIn('k2', loc_err._text_cache)  # transient read failure is not cached
+
+        # 7. Same-packet empty ensure_loaded memo suppresses repeated OVL walks only when packet_id is not None
+        s_empty, game_em, _, ovl_ptr = _make_ovl_session(strings)
+        s_empty.write(ovl_ptr + 0x18, struct.pack('<I', 0))  # state != 4 -> candidates empty
+        loc_em = NativeLocalisationBridge()
+        s_empty.packet_id = 42
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, game_em))
+        first_reads = s_empty.read_calls
+        self.assertGreater(first_reads, 0)
+        self.assertEqual(loc_em._failed_load_packet, (id(s_empty), 42))
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, game_em))
+        self.assertEqual(s_empty.read_calls, first_reads)  # memoized in same packet
+        # New packet retries
+        s_empty.packet_id = 43
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, game_em))
+        second_reads = s_empty.read_calls
+        self.assertGreater(second_reads, first_reads)
+        # invalidate() retries even on same packet_id
+        loc_em.invalidate()
+        self.assertIsNone(loc_em._failed_load_packet)
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, game_em))
+        third_reads = s_empty.read_calls
+        self.assertGreater(third_reads, second_reads)
+        # packet_id=None never suppresses retries
+        s_empty.packet_id = None
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, game_em))
+        fourth_reads = s_empty.read_calls
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, game_em))
+        self.assertGreater(s_empty.read_calls, fourth_reads)
+        # Identity change on same (id(session), packet_id) retries
+        s_empty.packet_id = 99
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, game_em))
+        fifth_reads = s_empty.read_calls
+        other_pid_game = dict(game_em, pid=game_em['pid'] + 1)
+        self.assertIsNone(loc_em.ensure_loaded(s_empty, other_pid_game))
+        self.assertGreater(s_empty.read_calls, fifth_reads)
+
+    def test_ui_root_hub_prefetch_exclusions_and_builder_tr_guards(self) -> None:
+        from unittest.mock import patch
+
+        class _NoStatus:
+            def read_snapshot(self, _s, _g):
+                return None
+
+        class _RecordingLoc:
+            def __init__(self) -> None:
+                self.prefetch_calls: list[list[str]] = []
+
+            def prefetch_texts(self, _s, _g, texts):
+                self.prefetch_calls.append(list(texts))
+
+            def resolve_text(self, _s, _g, raw, **_kwargs):
+                return raw
+
+        class _FakeDS:
+            def read_subtrees(self, _s, _g, specs, **_kwargs):
+                paths = [p for p, _, _ in specs]
+                if paths == ['/outfitting/items/53/101']:
+                    return ['outfitting'], {'/outfitting/items/53/101': {'longName': '$Installed_Leaf_Token;'}}
+                return ['outfitting', 'PlayerData'], {
+                    '/PlayerData': {'commanderName': '$Cmdr_Token;'},
+                    '/outfitting': {
+                        'loadoutClass': '$Ship_Token;',
+                        'items': {'99': {'999': {'longName': '$Discarded_Shop_Token;'}}},
+                    },
+                    '/outfitting/loadout': {
+                        '0': {'hasInstalled': True, 'itemCategoryId': 53, 'itemId': 101},
+                    },
+                }
+
+        # 1. include_outfitting_items=False excludes popped outfitting.items but includes slot_items_lookup & PlayerData
+        rec_loc = _RecordingLoc()
+        hub = UIRootHub(datastore=_FakeDS(), localisation=rec_loc, status=_NoStatus())
+        hub.read_snapshot(None, {}, include_outfitting=True, include_outfitting_items=False)
+        self.assertEqual(len(rec_loc.prefetch_calls), 1)
+        joined = ' '.join(rec_loc.prefetch_calls[0])
+        self.assertIn('$Cmdr_Token;', joined)
+        self.assertIn('$Ship_Token;', joined)
+        self.assertIn('$Installed_Leaf_Token;', joined)
+        self.assertNotIn('$Discarded_Shop_Token;', joined)
+
+        # 2. Minimal fake _MissLoc without prefetch_texts still works cleanly
+        class _MissLoc:
+            def resolve_text(self, _s, _g, raw):
+                return raw
+
+        hub_miss = UIRootHub(datastore=_FakeDS(), localisation=_MissLoc(), status=_NoStatus())
+        snap_miss = hub_miss.read_snapshot(None, {}, include_outfitting=True, include_outfitting_items=False)
+        self.assertIsNotNone(snap_miss.outfitting)
+
+        # 3. Real batched localisation bridge works end-to-end with UIRootHub.read_snapshot
+        s, game = _build_synthetic_game_memory()
+        hub_real = UIRootHub()
+        snap_real = hub_real.read_snapshot(s, game, include_outfitting=True, include_outfitting_items=False)
+        assert snap_real.outfitting is not None
+        self.assertEqual(snap_real.outfitting.ship_name, 'Sidewinder')
+        self.assertNotIn('int_lifesupport_size4_class2_longname', hub_real.localisation._text_cache)
+
+        # 3b. Empty collected strings skip prefetch_texts; cyclic dicts & localisation=None do not crash
+        class _PlainDS:
+            def read_subtrees(self, _s, _g, _specs, **_kwargs):
+                cyc: dict[str, object] = {'commanderName': 'PlainName'}
+                cyc['self'] = cyc
+                return ['PlayerData'], {'/PlayerData': cyc}
+
+        rec_plain = _RecordingLoc()
+        hub_plain = UIRootHub(datastore=_PlainDS(), localisation=rec_plain, status=_NoStatus())
+        hub_plain.read_snapshot(None, {})
+        self.assertEqual(rec_plain.prefetch_calls, [])
+        hub_none_loc = UIRootHub(datastore=_FakeDS(), status=_NoStatus())
+        hub_none_loc.localisation = None
+        # With no token strings, read_snapshot completes cleanly even when localisation is None
+        hub_none_loc.datastore = _PlainDS()
+        hub_none_loc.read_snapshot(None, {})
+
+        # 4. builders.py skips tr() past playlist cap (6), mission cap (12), and nav dicts lacking status keys
+        tr_inputs: list[object] = []
+
+        def _rec_tr(_s, _g, val):
+            tr_inputs.append(val)
+            return '' if val is None else str(val).strip()
+
+        with patch.object(hub_miss, 'translate', side_effect=_rec_tr):
+            playlist = {f't{i}': {'title': f'Track {i}'} for i in range(10)}
+            playlist_with_empty = {'e0': {'title': ''}, **playlist}
+            ap = hub_miss.build_audio_player_view(None, {}, {'playlist': playlist_with_empty, 'currentlyPlayingTitle': 'Now'})
+            self.assertEqual(ap.playlist_count, 11)
+            self.assertEqual(ap.playlist_titles, tuple(f'Track {i}' for i in range(6)))
+            self.assertNotIn('Track 6', tr_inputs)
+            self.assertNotIn('Track 9', tr_inputs)
+
+            tr_inputs.clear()
+            nav = {
+                'label': 'RootWrapperShouldSkip',
+                'group': {
+                    'title': 'GroupWrapperShouldSkip',
+                    'market': {'label': 'Market', 'enabled': True},
+                    'outfitting': {'name': 'Outfitting', 'selectable': False},
+                    'missions': {'title': 'Missions', 'available': True},
+                },
+            }
+            sm = hub_miss.build_station_menu_view(None, {}, {'Navigation': nav})
+            self.assertEqual(sm.services_available, ('Market', 'Missions'))
+            self.assertEqual(sm.services_unavailable, ('Outfitting',))
+            self.assertNotIn('RootWrapperShouldSkip', tr_inputs)
+            self.assertNotIn('GroupWrapperShouldSkip', tr_inputs)
+
+            tr_inputs.clear()
+            missions = {f'm{i}': {'missionTitle': f'Mission {i}'} for i in range(18)}
+            missions_with_dup = {'dup0': {'missionTitle': 'Mission 0'}, **missions}
+            ep = hub_miss.build_external_panel_view(None, {}, {'Transactions': {'Missions': missions_with_dup}})
+            self.assertEqual(ep.active_mission_count, 12)
+            self.assertEqual(ep.mission_titles, tuple(f'Mission {i}' for i in range(12)))
+            self.assertNotIn('Mission 12', tr_inputs)
+            self.assertNotIn('Mission 17', tr_inputs)
+
 
 if __name__ == '__main__':
     unittest.main()

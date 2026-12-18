@@ -54,7 +54,7 @@ class WatchMemory(MemoryFixture):
             s = self.alloc(0x300)
             self.pack(display + 0x6d, '<B', 0x50)
             self.pack(display + 0x140, '<4Q', self.module_base + VT['movieclip_bridge'], s, 0, display)
-            self.pack(s, '<Q', self.module_base + 0x04ec3fc0)
+            self.pack(s, '<Q', self.module_base + 0x04ec3fe0)
             self.pack(s + 0x28, '<Q', self.scope_traits)
             self.pack(s + 0x88, '<Q', display)
             self.pack(s + 0x240, '<B', 1)

@@ -139,7 +139,7 @@ class AS3CatalogTests(unittest.TestCase):
     def qname_fixture(self):
         memory = MemoryFixture()
         module = 0x140000000
-        memory.pack(memory.traits, '<Q', module + 0x04eaa570)
+        memory.pack(memory.traits, '<Q', module + 0x04eaa590)
         memory.pack(memory.traits + 0xd8, '<2Q', 0x9000, 0x6100)
         memory.pack(0x9038, '<Q', 0x6140)
         memory.slot(0x7000, 0x6100, 0x8100, 'MenuItem', 9, 0)

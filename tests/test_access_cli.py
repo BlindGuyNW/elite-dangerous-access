@@ -361,6 +361,50 @@ class AccessCliTests(unittest.TestCase):
                 res = access_cli.wait_receipt(self.project, queued, timeout=0.05, allow_clean_close=True)
                 self.assertEqual(res['acknowledgement'], 'receipt_timeout')
 
+    def test_check_update_cli_exit_codes_and_text_mode(self):
+        from elite_access.updater import InstalledBuild, RemoteRelease, UpdateCheckResult
+
+        installed = InstalledBuild(
+            version='1.0.0-beta.2', tag='v1.0.0-beta.2', git_commit='aaa',
+            built_at_utc='2026-12-17T00:00:00Z', content_sha256='1' * 64,
+            zip_sha256=None, collector_sha256=None, desktop_helper_sha256=None,
+            managed_entries=(), is_portable=False, is_git_checkout=True,
+        )
+        remote = RemoteRelease(
+            tag='v1.0.0-beta.3', version='1.0.0-beta.3', name='v1.0.0-beta.3',
+            body='', html_url='https://github.com/sheldon-im/elite-dangerous-access/releases/tag/v1.0.0-beta.3',
+            published_at_utc='2026-12-18T00:00:00Z',
+            zip_name='EliteDangerousAccess-v1.0.0-beta.3-win64-portable.zip',
+            zip_url='https://github.com/sheldon-im/elite-dangerous-access/releases/download/v1.0.0-beta.3/EliteDangerousAccess-v1.0.0-beta.3-win64-portable.zip',
+            zip_size=100, zip_updated_at_utc='2026-12-18T00:00:00Z',
+            api_zip_sha256=None, sha256sums_url=None, manifest_url=None,
+        )
+        cases = (
+            (UpdateCheckResult('up_to_date', installed, remote, 'same', None, False, False), 0),
+            (UpdateCheckResult('update_available', installed, remote, 'newer_semver', None, False, False), 10),
+            (UpdateCheckResult('hotfix_available', installed, remote, 'same_tag_newer_hash', None, False, False), 10),
+            (UpdateCheckResult('error', installed, None, '', 'network down', False, False), 1),
+        )
+        for result, expected_rc in cases:
+            with self.subTest(status=result.status), \
+                 patch('elite_access.updater.check_for_update', return_value=result), \
+                 redirect_stdout(io.StringIO()) as out:
+                rc = access_cli.main(['--project', str(self.project), '--check-update'])
+            self.assertEqual(rc, expected_rc)
+            parsed = json.loads(out.getvalue())
+            self.assertEqual(parsed['status'], result.status)
+
+        with patch('elite_access.updater.check_for_update', return_value=cases[1][0]), \
+             redirect_stdout(io.StringIO()) as out_txt, i18n.use_language('en'):
+            rc_txt = access_cli.main(['--project', str(self.project), '--check-update', '--text'])
+        self.assertEqual(rc_txt, 10)
+        self.assertIn('1.0.0-beta.3', out_txt.getvalue())
+
+        # Missing both --check-update and subcommand still exits 2.
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as done:
+            access_cli.main(['--project', str(self.project)])
+        self.assertEqual(done.exception.code, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

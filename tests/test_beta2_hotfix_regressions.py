@@ -25,6 +25,7 @@ from elite_access.runtime.speech_delivery import SpeechDeliveryMixin
 from elite_access.speech_service import SpeechService
 from elite_access.ui.provider import UIProvider
 from elite_access.windows_input_observer import _KEYBOARD_NEUTRAL_VKS
+from native.as3_catalog import BUILD_ID
 from native.data_flow.hub import DataFlowHub
 from native.scaleform.models import UIFocusSnapshot
 from native.scaleform.resources import _read_registered_resources_fast
@@ -38,7 +39,7 @@ CONTEXT = ProductContext(
     pid=4242,
     creation=123456789,
     executable='C:/Game/EliteDangerous64.exe',
-    build_id='ab682e9ac14c595729e260b7ee952b396672b0865a4a841f6782c51ed26d229e',
+    build_id=BUILD_ID,
     session_id='beta2-test-session',
     generation=1,
 )
@@ -93,6 +94,15 @@ def _wait_for_msg(provider: UIProvider, timeout: float = 1.5) -> SpeechMessage:
             return msgs[0]
         time.sleep(0.005)
     raise AssertionError('Timed out waiting for UIProvider message')
+
+
+def _wait_for_reason(provider: UIProvider, expected_reason: str, timeout: float = 2.0) -> dict:
+    deadline = time.monotonic() + timeout
+    last_status = provider.status()
+    while last_status.get('reason') != expected_reason and time.monotonic() < deadline:
+        time.sleep(0.01)
+        last_status = provider.status()
+    return last_status
 
 
 class Beta2HotfixRegressionTests(unittest.TestCase):
@@ -349,9 +359,11 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
                 prov.bind_input_gate(gate)
                 prov.start(CONTEXT, owned_handle=owned, stop=stop)
                 try:
-                    time.sleep(0.10)
-                    st = prov.status()
+                    st = _wait_for_reason(prov, expected_reason, timeout=2.0)
                     self.assertEqual(st['reason'], expected_reason)
+                    # Hold briefly after the failure registers to confirm the 5s backoff
+                    # (a 125 Hz spin would invoke read_focus ~18 times in 0.15s).
+                    time.sleep(0.15)
                     self.assertLessEqual(attempts, 2)
                     recs = prov.drain_records()
                     err_recs = [r for r in recs if r.get('kind') == 'ui_read_error']

@@ -31,6 +31,8 @@ from native.datastore_bridge import _is_plausible_user_ptr, _packet_invalidated,
 from native.frontier_tokens import (
     format_builtin_frontier_token as _format_builtin_token,
     format_frontier_number as _format_number,
+    is_frontier_token_start,
+    parse_frontier_token_at,
     resolve_frontier_text,
     substitute_frontier_params as _substitute_params,
 )
@@ -79,6 +81,13 @@ KNOWN_LOCALISATION_PROFILES_BY_BUILD: dict[str, LocalisationBuildProfile] = {
         wrapper_slot1_rva=0x6F7420,
         ovl_slot1_rva=0x6F7430,
     ),
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': LocalisationBuildProfile(
+        manager_ptr_rva=0x5FF1F50,
+        root_table_offset=0x48,
+        collection_slot1_rva=0x6F74D0,
+        wrapper_slot1_rva=0x6F73E0,
+        ovl_slot1_rva=0x6F73F0,
+    ),
 }
 
 
@@ -97,6 +106,126 @@ class TxtOvlIndex:
     idx_bytes: bytes  # count * 12 bytes, sorted ascending by uint32 djb2_lower hash at +4
 
 
+def _decode_utf8_cstr(raw_txt: bytes) -> str:
+    nul = raw_txt.find(b'\x00')
+    return (raw_txt[:nul] if nul >= 0 else raw_txt).decode('utf-8', errors='replace')
+
+
+def _read_batch_limits(session) -> tuple[int, int, int]:
+    max_items = min(max(1, int(getattr(session, 'max_read_batch_items', 64) or 64)), 64)
+    raw_bytes = getattr(session, 'effective_max_batch_bytes', None)
+    if raw_bytes is None:
+        raw_bytes = getattr(session, 'max_read_batch_bytes', 32768)
+    max_bytes = max(1, int(raw_bytes or 32768))
+    max_chars = max(128, int(getattr(session, 'max_read_batch_line_chars', 3960) or 3960))
+    return max_items, max_bytes, max_chars
+
+
+def _read_one_optional(session, req: tuple[int, int, int, int, int]) -> bytes | None:
+    try:
+        return session.read(*req)
+    except PacketAnchorChanged:
+        if _packet_invalidated(session):
+            raise
+        return None
+    except (NativeReadError, ValueError):
+        if getattr(session, 'connection_failed', False):
+            raise
+        return None
+
+
+def _read_batch_chunked(
+    session,
+    requests: list[tuple[int, int, int, int, int]],
+) -> list[bytes | None]:
+    """Read bounded owned ranges via ``session.read_batch`` within item, byte, and line limits.
+
+    Fatal errors (invalidated packet or failed connection) propagate immediately. Non-fatal
+    errors on a multi-item chunk retry that chunk sequentially so one bad read does not drop
+    siblings; individual non-fatal failures return ``None``.
+    """
+    if not requests:
+        return []
+    max_items, max_bytes, max_chars = _read_batch_limits(session)
+    out: list[bytes | None] = []
+    offset = 0
+    total = len(requests)
+    while offset < total:
+        group: list[tuple[int, int, int, int, int]] = []
+        total_bytes = 0
+        line_chars = 10  # len('read_batch')
+        idx = offset
+        while idx < total and len(group) < max_items:
+            req = requests[idx]
+            item_bytes = req[1]
+            token_len = 1 + len(f'{req[0]:#x}:{item_bytes}:{req[2]:#x}:{req[3]:#x}:{req[4]:#x}')
+            if group and (total_bytes + item_bytes > max_bytes or line_chars + token_len > max_chars):
+                break
+            group.append(req)
+            total_bytes += item_bytes
+            line_chars += token_len
+            idx += 1
+        offset += len(group)
+        if len(group) == 1:
+            out.append(_read_one_optional(session, group[0]))
+            continue
+        try:
+            raws = session.read_batch(tuple(group))
+            if len(raws) != len(group):
+                raise ValueError('batch_read_count_mismatch')
+            out.extend(raws)
+        except PacketAnchorChanged:
+            if _packet_invalidated(session):
+                raise
+            out.extend(_read_one_optional(session, req) for req in group)
+        except (NativeReadError, ValueError):
+            if getattr(session, 'connection_failed', False):
+                raise
+            out.extend(_read_one_optional(session, req) for req in group)
+    return out
+
+
+def _collect_frontier_token_keys(
+    text: str,
+    out: list[str],
+    seen: set[str],
+    *,
+    max_depth: int,
+) -> None:
+    """Extract all closed, non-placeholder Frontier token keys matching ``resolve_frontier_text``."""
+    def _scan_span(src: str, depth: int) -> None:
+        if depth >= max_depth or '$' not in src:
+            return
+        i = 0
+        n = len(src)
+        while i < n:
+            if src[i] == '$' and is_frontier_token_start(src, i):
+                tok = parse_frontier_token_at(src, i)
+                if tok is not None:
+                    _scan_token(tok, depth + 1)
+                    i = tok.end
+                    continue
+            i += 1
+
+    def _scan_token(tok, depth: int) -> None:
+        for _, raw_v in tok.params_raw:
+            if '$' in raw_v:
+                _scan_span(raw_v, depth + 1)
+        if tok.inner_expr is not None:
+            inner_tok = parse_frontier_token_at(tok.inner_expr, 0)
+            if inner_tok is not None and len(inner_tok.raw) < len(tok.raw):
+                _scan_token(inner_tok, depth + 1)
+            return
+        if not tok.closed or not tok.key or tok.key.startswith('#'):
+            return
+        ck = tok.key.strip().lower()
+        if ck and ck not in seen:
+            seen.add(ck)
+            out.append(tok.key)
+
+    _scan_span(text, 0)
+
+
 class NativeLocalisationBridge:
     """Session-cached read-only resolver for Frontier's in-RAM localisation table."""
 
@@ -104,11 +233,15 @@ class NativeLocalisationBridge:
         self._index: TxtOvlIndex | None = None
         self._indices: tuple[TxtOvlIndex, ...] = ()
         self._text_cache: dict[str, str | None] = {}
+        self._failed_load_packet: tuple[int, Any] | None = None
+        self._failed_load_identity: tuple[str, int, str, int] | None = None
 
     def invalidate(self) -> None:
         self._index = None
         self._indices = ()
         self._text_cache.clear()
+        self._failed_load_packet = None
+        self._failed_load_identity = None
 
     def _profile(self, session, game: dict[str, Any]) -> tuple[str, LocalisationBuildProfile] | None:
         build_id = getattr(session, 'build_id', None) or game.get('build_id')
@@ -137,7 +270,19 @@ class NativeLocalisationBridge:
             and self._index.creation == creation
             and self._index.module_base == mb
         ):
+            self._failed_load_packet = None
+            self._failed_load_identity = None
             return self._index
+
+        identity = (build_id, pid, creation, mb)
+        packet_id = getattr(session, 'packet_id', None)
+        pkt_key = (id(session), packet_id) if packet_id is not None else None
+        if (
+            pkt_key is not None
+            and self._failed_load_packet == pkt_key
+            and self._failed_load_identity == identity
+        ):
+            return None
 
         self.invalidate()
         lm_ptr = struct.unpack('<Q', session.module_batch([(profile.manager_ptr_rva, 8)])[0])[0]
@@ -268,6 +413,9 @@ class NativeLocalisationBridge:
 
         walk(root_tbl, lm_ptr + profile.root_table_offset, 0)
         if not candidates:
+            if pkt_key is not None and getattr(session, 'packet_id', None) == packet_id:
+                self._failed_load_packet = pkt_key
+                self._failed_load_identity = identity
             return None
 
         # Index ALL loaded 'txt' OVL archives (sorted largest-first) so mission/DLC
@@ -352,6 +500,8 @@ class NativeLocalisationBridge:
             return None
         self._indices = tuple(loaded_indices)
         self._index = loaded_indices[0]
+        self._failed_load_packet = None
+        self._failed_load_identity = None
         return self._index
 
     def _binary_search_hash(self, index: TxtOvlIndex, target_hash: int) -> int | None:
@@ -370,6 +520,14 @@ class NativeLocalisationBridge:
                 hi = mid - 1
         return None
 
+    def _find_entry(self, index: TxtOvlIndex, norm: str) -> tuple[TxtOvlIndex, int] | None:
+        target_hash = djb2_lower(norm)
+        for idx_tbl in (self._indices or (index,)):
+            eidx = self._binary_search_hash(idx_tbl, target_hash)
+            if eidx is not None and (eidx + 1) * 40 <= idx_tbl.entries_span:
+                return idx_tbl, eidx
+        return None
+
     def lookup_key(self, session, game: dict[str, Any], key: str) -> str | None:
         """Look up a single Frontier localisation key (without ``$`` / ``;``) from RAM."""
         norm = key.strip()
@@ -382,14 +540,7 @@ class NativeLocalisationBridge:
         if cache_key in self._text_cache:
             return self._text_cache[cache_key]
 
-        target_hash = djb2_lower(norm)
-        indices = self._indices or (index,)
-        matched: tuple[TxtOvlIndex, int] | None = None
-        for idx_tbl in indices:
-            eidx = self._binary_search_hash(idx_tbl, target_hash)
-            if eidx is not None and (eidx + 1) * 40 <= idx_tbl.entries_span:
-                matched = (idx_tbl, eidx)
-                break
+        matched = self._find_entry(index, norm)
         if matched is None:
             self._text_cache[cache_key] = None
             return None
@@ -419,13 +570,10 @@ class NativeLocalisationBridge:
             if slen == 0:
                 val = ''
             elif slen <= len(sb) - 4:
-                raw_txt = sb[4:4 + slen]
-                nul = raw_txt.find(b'\x00')
-                val = (raw_txt[:nul] if nul >= 0 else raw_txt).decode('utf-8', errors='replace')
+                val = _decode_utf8_cstr(sb[4:4 + slen])
             elif slen <= 4092:
                 full = session.read(raw_sptr + 4, slen, index.entries_ptr + eidx * 40 + 8, raw_sptr, 4 + slen)
-                nul = full.find(b'\x00')
-                val = (full[:nul] if nul >= 0 else full).decode('utf-8', errors='replace')
+                val = _decode_utf8_cstr(full)
             else:
                 val = None
             self._text_cache[cache_key] = val
@@ -438,6 +586,137 @@ class NativeLocalisationBridge:
             if getattr(session, 'connection_failed', False):
                 raise
             return None
+
+    def lookup_keys(self, session, game: dict[str, Any], keys) -> dict[str, str | None]:
+        """Batch-look up Frontier localisation keys, returning a dict keyed by ``key.strip().lower()``."""
+        index = self.ensure_loaded(session, game)
+        if index is None:
+            return {}
+        res: dict[str, str | None] = {}
+        missing: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for key in keys:
+            if not isinstance(key, str):
+                continue
+            norm = key.strip()
+            if not norm:
+                continue
+            ck = norm.lower()
+            if ck in seen:
+                continue
+            seen.add(ck)
+            if ck in self._text_cache:
+                res[ck] = self._text_cache[ck]
+            else:
+                missing.append((ck, norm))
+                res[ck] = None
+
+        if not missing:
+            return res
+        if (
+            not getattr(session, 'supports_read_batch', False)
+            or not callable(getattr(session, 'read_batch', None))
+            or len(missing) <= 1
+        ):
+            for ck, norm in missing:
+                res[ck] = self.lookup_key(session, game, norm)
+            return res
+
+        pending_cache: dict[str, str | None] = {}
+        sptr_items: list[tuple[str, int]] = []
+        sptr_reqs: list[tuple[int, int, int, int, int]] = []
+        for ck, norm in missing:
+            matched = self._find_entry(index, norm)
+            if matched is None:
+                pending_cache[ck] = None
+                continue
+            idx_tbl, eidx = matched
+            owner_slot = idx_tbl.entries_ptr + eidx * 40 + 8
+            sptr_items.append((ck, owner_slot))
+            sptr_reqs.append((
+                owner_slot,
+                8,
+                idx_tbl.entries_owner_slot,
+                idx_tbl.entries_ptr,
+                idx_tbl.entries_span,
+            ))
+
+        if sptr_reqs:
+            sptr_raws = _read_batch_chunked(session, sptr_reqs)
+            probe_items: list[tuple[str, int, int]] = []
+            probe_reqs: list[tuple[int, int, int, int, int]] = []
+            for (ck, owner_slot), sraw in zip(sptr_items, sptr_raws):
+                if sraw is None or len(sraw) < 8:
+                    continue
+                raw_sptr = struct.unpack_from('<Q', sraw, 0)[0]
+                if (raw_sptr & 3) != 0 or not _is_plausible_user_ptr(raw_sptr):
+                    pending_cache[ck] = None
+                    continue
+                page_rem = 4096 - (raw_sptr & 0xFFF)
+                if page_rem < 4:
+                    pending_cache[ck] = None
+                    continue
+                probe_sz = min(256, page_rem)
+                probe_items.append((ck, owner_slot, raw_sptr))
+                probe_reqs.append((raw_sptr, probe_sz, owner_slot, raw_sptr, max(probe_sz, 4096)))
+
+            if probe_reqs:
+                probe_raws = _read_batch_chunked(session, probe_reqs)
+                overflow_items: list[str] = []
+                overflow_reqs: list[tuple[int, int, int, int, int]] = []
+                for (ck, owner_slot, raw_sptr), sb in zip(probe_items, probe_raws):
+                    if sb is None or len(sb) < 4:
+                        continue
+                    slen = struct.unpack_from('<I', sb, 0)[0]
+                    if slen == 0:
+                        pending_cache[ck] = ''
+                    elif slen <= len(sb) - 4:
+                        pending_cache[ck] = _decode_utf8_cstr(sb[4:4 + slen])
+                    elif slen <= 4092:
+                        overflow_items.append(ck)
+                        overflow_reqs.append((raw_sptr + 4, slen, owner_slot, raw_sptr, 4 + slen))
+                    else:
+                        pending_cache[ck] = None
+
+                if overflow_reqs:
+                    overflow_raws = _read_batch_chunked(session, overflow_reqs)
+                    for ck, req, full in zip(overflow_items, overflow_reqs, overflow_raws):
+                        if full is None or len(full) < req[1]:
+                            continue
+                        pending_cache[ck] = _decode_utf8_cstr(full)
+
+        if pending_cache:
+            self._text_cache.update(pending_cache)
+            res.update(pending_cache)
+        return res
+
+    def prefetch_texts(
+        self,
+        session,
+        game: dict[str, Any],
+        texts,
+        *,
+        max_depth: int = 6,
+    ) -> None:
+        """Batch-prefetch Frontier ``$Token;`` keys in ``texts`` and resolved nested templates."""
+        if texts is None or max_depth <= 0:
+            return
+        frontier = [t for t in texts if isinstance(t, str) and '$' in t]
+        if not frontier:
+            return
+        seen_keys: set[str] = set()
+        for _ in range(max_depth):
+            wave_keys: list[str] = []
+            for src in frontier:
+                _collect_frontier_token_keys(src, wave_keys, seen_keys, max_depth=max_depth)
+            if not wave_keys:
+                break
+            resolved = self.lookup_keys(session, game, wave_keys)
+            if not resolved:
+                break
+            frontier = [val for val in resolved.values() if isinstance(val, str) and '$' in val]
+            if not frontier:
+                break
 
     def resolve_text(
         self,

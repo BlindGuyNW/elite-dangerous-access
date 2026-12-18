@@ -50,7 +50,7 @@ class ControlOptionsChain(MenuPacket):
             raise ValueError('control_options_movie_backlink_mismatch')
         stage = self.pointer(script_root, 0x198, movie + 0x18, 0x1a0)
         stage_vtable = u64(self.io.read(stage, 8, script_root + 0x198, stage, 0x118))
-        if stage_vtable != self.base + 0x04ea1938:
+        if stage_vtable != self.base + 0x04ea1958:
             raise ValueError('control_options_stage_type_unknown')
         root = self.pointer(stage, 0x110, script_root + 0x198, 0x118)
         self.typed(root, stage + 0x110, 0xe8, 'container')

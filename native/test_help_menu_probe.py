@@ -110,7 +110,7 @@ class HelpMemory(MemoryFixture):
     def make_traits(self, qualified, fields):
         t, namespace = self.alloc(0x100), self.alloc(0x40)
         uri, name = qualified.rsplit('::', 1) if '::' in qualified else ('', qualified)
-        self.pack(t, '<Q', self.module_base + 0x04eaa570)
+        self.pack(t, '<Q', self.module_base + 0x04eaa590)
         self.pack(t + 0xd8, '<2Q', namespace, self.string(name))
         self.pack(namespace + 0x38, '<Q', self.string(uri))
         array = self.alloc(max(64 * len(fields), 1))
@@ -125,7 +125,7 @@ class HelpMemory(MemoryFixture):
         self.pack(d + 0x6d, '<B', index)
         interface = d + index * 4
         self.pack(interface, '<4Q', self.module_base + (TEXT_BRIDGE_VTABLE if text else VT['movieclip_bridge']), s, 0, d)
-        self.pack(s, '<Q', self.module_base + (TEXT_INSTANCE_VTABLE if text else 0x04ec3fc0))
+        self.pack(s, '<Q', self.module_base + (TEXT_INSTANCE_VTABLE if text else 0x04ec3fe0))
         self.pack(s + 0x28, '<Q', traits)
         self.pack(s + 0x88, '<Q', d)
         return {'as3': hex(s), 'owner_slot': hex(interface + 8), 'traits': hex(traits), 'display': hex(d),

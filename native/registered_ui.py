@@ -110,7 +110,7 @@ class RegisteredResourceChain(MenuPacket):
         if self.pointer(script_root, 0x10, movie + 0x18, 0x1a0) != movie:
             raise ValueError('registered_ui_script_movie_backlink_mismatch')
         stage = self.pointer(script_root, 0x198, movie + 0x18, 0x1a0)
-        if struct.unpack('<Q', self.io.read(stage, 8, script_root + 0x198, stage, 0x118))[0] != self.base + 0x04ea1938:
+        if struct.unpack('<Q', self.io.read(stage, 8, script_root + 0x198, stage, 0x118))[0] != self.base + 0x04ea1958:
             raise ValueError('registered_ui_stage_type_unknown')
         root = self.pointer(stage, 0x110, script_root + 0x198, 0x118)
         self.typed(root, stage + 0x110, 0xe8, 'container')

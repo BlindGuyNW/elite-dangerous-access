@@ -20,10 +20,10 @@ from native.abc_input_instructions import read_input_instruction_symbols
 from native.as3_catalog import catalog_slots, qualified_class_name
 from native.ui_input_callback_registry import BUILD_ID, CallbackRegistryError, pointer
 
-GENERIC_VTABLE = 0x04ea6dd0
-CUSTOM_TRAITS_VTABLE = 0x04eaa570
-EVENT_DISPATCHER_TRAITS_VTABLE = 0x04eb8960
-EVENT_DISPATCHER_VTABLE = 0x04eb8890
+GENERIC_VTABLE = 0x04ea6df0
+CUSTOM_TRAITS_VTABLE = 0x04eaa590
+EVENT_DISPATCHER_TRAITS_VTABLE = 0x04eb8980
+EVENT_DISPATCHER_VTABLE = 0x04eb88b0
 
 
 def read_bound_callback_types(read, *, build_id, module_base, callback,
@@ -308,13 +308,13 @@ def read_bound_callback_target(read, object_read, *, build_id, module_base, call
         declaration_slot = method_address + 24
         typed(declaring, declaration_slot, CUSTOM_TRAITS_VTABLE, 0xf0)
         cls = pointer(q(declaring + 0xe8, declaration_slot, declaring, 0xf0), 'class')
-        typed(cls, declaring + 0xe8, 0x04eaa2f0, 0x30)
+        typed(cls, declaring + 0xe8, 0x04eaa310, 0x30)
         ct = pointer(q(cls + 0x28, declaring + 0xe8, cls, 0x30), 'class_traits')
-        typed(ct, cls + 0x28, 0x04eaa4f8, 0x108)
+        typed(ct, cls + 0x28, 0x04eaa518, 0x108)
         file = pointer(q(ct + 0x100, cls + 0x28, ct, 0x108), 'abc_file')
         if file != row_file:
             raise CallbackRegistryError('bound_callback_method_file_mismatch')
-        typed(file, ct + 0x100, 0x04ea00f8, 0x148)
+        typed(file, ct + 0x100, 0x04ea0118, 0x148)
         method.update(state='abc_method_metadata', declaring_traits=hex(declaring),
                       method_id=method_id, abc_file=hex(file), abc_file_owner_slot=hex(ct + 0x100),
                       original_body_read=False, original_semantics_verified=False)

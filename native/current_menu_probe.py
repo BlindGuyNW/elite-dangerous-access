@@ -32,11 +32,11 @@ from native.as3_catalog import BUILD_ID, catalog_slots, qualified_class_name, u6
 
 
 VT = {'activity': 0x05615010, 'activity_80': 0x056150d0,
-      'activity_a8': 0x05615118, 'wrapper': 0x05694280,
-      'handle': 0x055e7848, 'resource': 0x05694d58,
-      'holder': 0x051c30d0, 'movie': 0x04e9a810,
-      'script_root': 0x04ea2000, 'container': 0x04e9d4c8,
-      'text': 0x058bbdb0, 'movieclip_bridge': 0x04ea15a0}
+      'activity_a8': 0x05615118, 'wrapper': 0x05694360,
+      'handle': 0x055e7848, 'resource': 0x05694e38,
+      'holder': 0x051c30f0, 'movie': 0x04e9a810,
+      'script_root': 0x04ea2020, 'container': 0x04e9d4c8,
+      'text': 0x058bbe50, 'movieclip_bridge': 0x04ea15c0}
 HEAD_FIELDS = ((0x70, 8), (0x79, 1), (0x80, 8), (0xa8, 8), (0x190, 8))
 FIELD_TYPES = {'_enabled': 'boolean', '_focusable': 'boolean',
                '_isFocused': 'boolean', '_selectable': 'boolean',
@@ -740,7 +740,7 @@ class MenuPacket:
             raise ValueError('tagged_or_unaligned_as3_owner_not_supported')
         owner_slot = interface + (16 if strong else 8)
         instance_vtable = u64(self.io.read(instance, 8, owner_slot, instance, 0x90)) - self.base
-        if instance_vtable not in (0x04ec3fc0, 0x04ec3e58):
+        if instance_vtable not in (0x04ec3fe0, 0x04ec3e78):
             raise ValueError('as3_instance_type_unverified')
         traits = u64(self.io.read(instance + 0x28, 8, owner_slot, instance, 0x90))
         if u64(self.io.read(instance + 0x88, 8, owner_slot, instance, 0x90)) != address:
@@ -752,7 +752,7 @@ class MenuPacket:
             traits_vtable = u64(self.io.read(traits, 8, instance + 0x28, traits, 0xe8)) - self.base
             self.classes[traits] = {'qualified_name': None, 'vtable_rva': hex(traits_vtable),
                                     'reason': 'qualified_name_layout_unverified_for_traits_type'}
-            if traits_vtable == 0x04eaa570:
+            if traits_vtable == 0x04eaa590:
                 self.classes[traits] = qualified_class_name(self.io.read, build_id=BUILD_ID,
                     module_base=self.base, traits=traits, traits_owner_slot=instance + 0x28)
             self.catalogs[traits] = catalog_slots(self.io.read, build_id=BUILD_ID, instance=instance,

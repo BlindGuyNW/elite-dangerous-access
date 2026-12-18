@@ -15,8 +15,8 @@ from typing import Callable
 from native.as3_catalog import BUILD_ID, IMAGE_SIZE, USER_LIMIT
 
 PROPERTY_ID = 0x38e
-VT = {"file": 0x04ea00f8, "abc": 0x04ea1fd8,
-      "namespace_set": 0x04e9fb78, "namespace": 0x04ea78a0}
+VT = {"file": 0x04ea0118, "abc": 0x04ea1ff8,
+      "namespace_set": 0x04e9fb98, "namespace": 0x04ea78c0}
 Reader = Callable[[int, int, int, int, int], bytes]
 
 

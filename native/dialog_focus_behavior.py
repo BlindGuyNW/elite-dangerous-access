@@ -14,10 +14,10 @@ from typing import Callable
 from native.as3_catalog import BUILD_ID, USER_LIMIT, catalog_slots, qualified_class_name
 
 Reader = Callable[[int, int, int, int, int], bytes]
-VT = {"instance": 0x04ec3fc0, "display": 0x04e9d4c8, "traits": 0x04eaa570,
-      "class": 0x04eaa2f0, "class_traits": 0x04eaa4f8,
-      "file": 0x04ea00f8, "abc": 0x04ea1fd8}
-GOTO_AND_PLAY_DESCRIPTOR_RVA = 0x04ebc900
+VT = {"instance": 0x04ec3fe0, "display": 0x04e9d4c8, "traits": 0x04eaa590,
+      "class": 0x04eaa310, "class_traits": 0x04eaa518,
+      "file": 0x04ea0118, "abc": 0x04ea1ff8}
+GOTO_AND_PLAY_DESCRIPTOR_RVA = 0x04ebc920
 
 
 class FocusBehaviorError(ValueError):

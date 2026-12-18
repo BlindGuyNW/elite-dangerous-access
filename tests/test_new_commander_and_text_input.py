@@ -622,7 +622,7 @@ class TextInputAndWizardExtractorTests(unittest.TestCase):
         root_as3_slot = root_disp + 0x50
         put(root_as3_slot, struct.pack('<Q', root_as3))
         ra_buf = bytearray(0x90)
-        struct.pack_into('<Q', ra_buf, 0, base + 0x04ec3fc0)
+        struct.pack_into('<Q', ra_buf, 0, base + 0x04ec3fe0)
         struct.pack_into('<Q', ra_buf, 0x28, root_traits)
         struct.pack_into('<Q', ra_buf, 0x88, root_disp)
         put(root_as3, bytes(ra_buf))
@@ -681,7 +681,7 @@ class TextInputAndWizardExtractorTests(unittest.TestCase):
                 'root_as3': root_as3,
                 'root_as3_slot': root_as3_slot,
                 'root_traits': root_traits,
-                'root_instance_vtable_rva': 0x04ec3fc0,
+                'root_instance_vtable_rva': 0x04ec3fe0,
                 'is_open_off': 0x40,
                 'is_closing_off': 0x41,
                 'chain': {'root': hex(root_disp), 'root_owner_slot': hex(stage + 0x110), 'holder': hex(holder)},
@@ -735,7 +735,7 @@ class TextInputAndWizardExtractorTests(unittest.TestCase):
             struct.pack_into('<Q', br, 24, disp)
             put(disp + bidx * 4, bytes(br))
             ab = bytearray(0x90)
-            struct.pack_into('<Q', ab, 0, base + 0x04ec3fc0)
+            struct.pack_into('<Q', ab, 0, base + 0x04ec3fe0)
             struct.pack_into('<Q', ab, 0x28, traits)
             struct.pack_into('<Q', ab, 0x88, disp)
             put(as3, bytes(ab))
