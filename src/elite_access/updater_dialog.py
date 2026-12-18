@@ -176,6 +176,7 @@ class UpdateDialog(wx.Dialog):
         self._last_progress_bytes = 0
         self._worker_thread: threading.Thread | None = None
         self.staged_update: StagedUpdate | None = None
+        self.download_failed = False
 
         panel = wx.Panel(self)
         self._panel = panel
@@ -298,6 +299,7 @@ class UpdateDialog(wx.Dialog):
         if self._downloading or not self.result.can_apply:
             return
         self._cancel_event.clear()
+        self.download_failed = False
         self._last_progress_pct = -1
         self._last_progress_bytes = 0
         self.gauge.SetValue(0)
@@ -347,7 +349,7 @@ class UpdateDialog(wx.Dialog):
             return False
 
     def _on_progress(self, downloaded: int, total: int | None) -> None:
-        if self._closed:
+        if self._closed or self._cancel_event.is_set():
             return
         if total and total > 0:
             pct = max(0, min(100, int((downloaded * 100) // total)))
@@ -395,6 +397,7 @@ class UpdateDialog(wx.Dialog):
     def _on_failed(self, detail: str) -> None:
         if self._closed:
             return
+        self.download_failed = True
         msg = i18n.t(
             '업데이트 준비에 실패했습니다: {err}',
             'Failed to prepare update: {err}',

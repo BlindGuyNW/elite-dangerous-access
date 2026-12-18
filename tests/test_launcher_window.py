@@ -420,10 +420,14 @@ class LauncherWindowTests(unittest.TestCase):
                     self.assertTrue(dlg2._cancel_event.is_set())
                     self.assertFalse(dlg2.btn_cancel.IsEnabled())
                     self.assertEqual(len(notices), 2)
+                    # Late queued progress callback must not overwrite 'Cancelling...'
+                    dlg2._on_progress(50, 100)
+                    self.assertIn('Cancelling', dlg2.progress_label.GetLabel())
 
                     with patch.object(dlg2.btn_update, 'SetFocus') as update_focus2, \
                          patch('elite_access.updater_dialog.wx.MessageBox') as msg_box2:
                         dlg2._on_failed('disk full')
+                    self.assertTrue(dlg2.download_failed)
                     update_focus2.assert_called_once()
                     msg_box2.assert_called_once()
                     self.assertIn('disk full', msg_box2.call_args.args[0])
@@ -456,10 +460,39 @@ class LauncherWindowTests(unittest.TestCase):
                 fake_dlg = Mock()
                 fake_dlg.ShowModal.return_value = wx.ID_CANCEL
                 fake_dlg.staged_update = drop_staged
+                fake_dlg.download_failed = False
+                frame._latest_update_result = avail
                 with patch('elite_access.launcher_window.UpdateDialog', return_value=fake_dlg) as dlg_cls:
                     frame._open_update_dialog(avail)
                 self.assertEqual(dlg_cls.call_args.kwargs['on_notice'], frame.controller._speak_notice)
                 self.assertFalse(drop_stage.exists())
+                self.assertIs(frame._latest_update_result, avail)
+
+                # Download failure clears stale cached update so next click runs a fresh check.
+                fake_fail_dlg = Mock()
+                fake_fail_dlg.ShowModal.return_value = wx.ID_CANCEL
+                fake_fail_dlg.staged_update = None
+                fake_fail_dlg.download_failed = True
+                frame._latest_update_result = avail
+                frame._update_banner_text = 'Update: stale'
+                with patch('elite_access.launcher_window.UpdateDialog', return_value=fake_fail_dlg):
+                    frame._open_update_dialog(avail)
+                self.assertIsNone(frame._latest_update_result)
+                self.assertEqual(frame._update_banner_text, '')
+                self.assertEqual(frame.btn_check_update.GetLabel(), 'Check for Updates (&G)')
+
+                # Non-cancel applier launch failure also clears stale cached update.
+                err_stage = Path(tempfile.mkdtemp(prefix='eda-update-err-'))
+                err_staged = StagedUpdate(err_stage, err_stage, err_stage / 'a.zip', err_stage / 'p.exe', err_stage / 's.py',
+                                          err_stage / 'd.json', err_stage / 'r.json', remote, '3' * 64, '4' * 64, False, False)
+                frame._latest_update_result = avail
+                frame._launch_applier_fn = Mock(return_value=UpdateApplyLaunchResult(False, False, True, 'error 5'))
+                with patch('elite_access.launcher_window.prompt_uac_confirmation', return_value=True), \
+                     patch('elite_access.launcher_window.wx.MessageBox'):
+                    ok_err = frame._apply_staged_update(err_staged, needs_uac=True)
+                self.assertFalse(ok_err)
+                self.assertIsNone(frame._latest_update_result)
+                self.assertFalse(err_stage.exists())
 
                 # Manual update check moves focus off btn_check_update before disabling and speaks notice.
                 frame._update_check_in_flight = False

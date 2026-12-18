@@ -679,28 +679,30 @@ class LauncherFrame(wx.Frame):
             icon = wx.ICON_ERROR if result.status == 'error' else wx.ICON_INFORMATION
             wx.MessageBox(summary, window_title(), wx.OK | icon, self)
 
+    def _clear_cached_update(self) -> None:
+        self._latest_update_result, self._update_banner_text = None, ''
+        self.btn_check_update.SetLabel(update_button_label(None, checking=False))
+        self._refresh_status_banner()
+
     def _open_update_dialog(self, result: _updater.UpdateCheckResult) -> None:
         if self._closing:
             return
         game_running = bool(self.controller.snapshot().game_detected)
         needs_uac = bool(result.can_apply and not self._writable_fn(self.controller.project))
         dlg = UpdateDialog(
-            self,
-            result,
-            game_running=game_running,
-            needs_uac=needs_uac,
-            download_fn=self._download_update_fn,
-            on_log=self.controller._append_log,
+            self, result, game_running=game_running, needs_uac=needs_uac,
+            download_fn=self._download_update_fn, on_log=self.controller._append_log,
             on_notice=self.controller._speak_notice,
         )
         try:
-            choice = dlg.ShowModal()
-            staged = dlg.staged_update
+            choice, staged, failed = dlg.ShowModal(), dlg.staged_update, getattr(dlg, 'download_failed', False) is True
         finally:
             dlg.Destroy()
         if choice != wx.ID_OK or staged is None or self._closing:
             if staged is not None:
                 shutil.rmtree(staged.staging_root, ignore_errors=True)
+            if failed and not self._closing:
+                self._clear_cached_update()
             return
         self._apply_staged_update(staged, needs_uac=needs_uac)
 
@@ -718,6 +720,8 @@ class LauncherFrame(wx.Frame):
         )
         if not launch_res.launched or launch_res.cancelled:
             shutil.rmtree(staged.staging_root, ignore_errors=True)
+            if not launch_res.cancelled:
+                self._clear_cached_update()
             detail = launch_res.error or i18n.pick('업데이트가 취소되었습니다.', 'Update was cancelled.')
             self.controller._append_log(detail)
             icon = wx.ICON_INFORMATION if launch_res.cancelled else wx.ICON_ERROR
