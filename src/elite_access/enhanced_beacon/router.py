@@ -40,6 +40,7 @@ class EnhancedBeaconRouter:
         self._prev_eval_mono: float | None = None
         self._closing_boost = 1.0
         self._last_compass_key: tuple[str, str] | None = None
+        self._star_latched: bool = False
 
     def _extract_supercruise_colliders(
         self,
@@ -60,15 +61,19 @@ class EnhancedBeaconRouter:
         if radar_snap is None or not getattr(radar_snap, 'visible', False):
             self._prev_primary_dist = None
             self._closing_boost = 1.0
+            self._star_latched = False
             return []
         spheres = tuple(getattr(radar_snap, 'spheres', ()) or ())
         if not spheres:
             self._prev_primary_dist = None
             self._closing_boost = 1.0
+            self._star_latched = False
             return []
 
         # Track closing rate on the closest sphere to dynamically expand lookahead (TTC braking).
         primary = getattr(radar_snap, 'primary_body', None)
+        if primary is None or body_is_planet or suppress_planet_body:
+            self._star_latched = False
         if primary is not None:
             raw_pdist = getattr(primary, 'distance_norm', 0.0)
             pdist = float(raw_pdist) if _is_finite_number(raw_pdist) else 0.0
@@ -115,10 +120,21 @@ class EnhancedBeaconRouter:
             primary_emergency = bool((hot_now or obscured_armed or impact) and sp is primary)
             if not is_hazard and not primary_emergency:
                 if rad < 0.015 or ang_ratio < 0.045:
+                    if sp is primary:
+                        self._star_latched = False
                     continue
 
-            is_arrival_star = bool(sp is primary and not body_is_planet and recent_jump_arrival)
+            if sp is primary and ang_ratio < 0.048 and not is_hazard and not hot_now and not recent_jump_arrival:
+                self._star_latched = False
+            is_arrival_star = bool(
+                sp is primary
+                and not body_is_planet
+                and not suppress_planet_body
+                and (recent_jump_arrival or self._star_latched)
+            )
             kind = 'hazard_star' if (is_hazard or is_arrival_star or (hot_now and sp is primary)) else 'planet_body'
+            if sp is primary and kind == 'hazard_star' and not body_is_planet and not suppress_planet_body:
+                self._star_latched = True
             # Convert radar (Right, Up, Forward) -> Synthizer Z-up (Right, Forward, Up)
             pos_unit = _norm3((rx_f, rz_f, ry_f))
             off_axis_deg = math.degrees(math.acos(max(-1.0, min(1.0, pos_unit[1]))))
@@ -139,7 +155,10 @@ class EnhancedBeaconRouter:
 
             occludes_dest = False
             if dest_vec is not None and (ang_ratio >= 0.065 or is_hazard or primary_emergency):
-                same_or_front = (pos_unit[1] > 0.05) or (dest_vec[1] < 0.0 and pos_unit[1] <= 0.05)
+                same_or_front = (
+                    pos_unit[1] > (-0.45 if kind == 'hazard_star' else 0.05)
+                    or (dest_vec[1] < 0.0 and pos_unit[1] <= 0.05)
+                )
                 if same_or_front:
                     dest_ang = math.degrees(math.acos(max(-1.0, min(1.0, _dot3(dest_vec, pos_unit)))))
                     cone_scale = min(1.45, 0.90 + 0.22 * eff_lookahead)
@@ -147,14 +166,19 @@ class EnhancedBeaconRouter:
                     inflated_deg = excl_rad + (16.0 if kind == 'hazard_star' else 11.0) * cone_scale
                     occludes_dest = dest_ang <= inflated_deg
 
+            near_presence = max(proximity_score, angular_score)
             threat = max(proximity_score * front_weight, angular_score * front_weight)
-            if is_hazard or (
-                kind == 'hazard_star'
-                and (ang_ratio >= 0.065 or (is_arrival_star and ang_ratio >= 0.055))
-            ):
-                threat = max(threat, min(1.0, (0.45 + 0.55 * max(proximity_score, angular_score)) * max(0.25, front_weight)))
+            star_floor_active = bool(
+                is_hazard
+                or (
+                    kind == 'hazard_star'
+                    and (ang_ratio >= 0.065 or (is_arrival_star and ang_ratio >= 0.055))
+                )
+            )
+            if star_floor_active:
+                threat = max(threat, min(1.0, (0.45 + 0.55 * near_presence) * max(0.43, front_weight)))
             if hot_now and sp is primary:
-                threat = max(threat, 0.78 if pos_unit[1] > -0.5 else 0.38)
+                threat = max(threat, 0.78 if pos_unit[1] > -0.65 else 0.42)
             if impact and sp is primary and pos_unit[1] > -0.2:
                 threat = max(threat, 0.90)
             if occludes_dest:
@@ -163,12 +187,17 @@ class EnhancedBeaconRouter:
                 threat = max(threat, 0.72)
 
             if pos_unit[1] <= -0.25 and not occludes_dest and not (hot_now and sp is primary) and not (impact and sp is primary):
-                threat *= 0.25
+                if star_floor_active:
+                    rear_t = max(0.0, min(1.0, (-pos_unit[1] - 0.25) / 0.75))
+                    rear_scale = 1.0 - 0.28 * rear_t
+                    threat = max(threat * rear_scale, 0.19 + 0.10 * near_presence * (1.0 - 0.4 * rear_t))
+                else:
+                    threat *= 0.25
 
             if threat < 0.18:
                 continue
 
-            gain = max(0.24, min(0.78, 0.28 + 0.44 * (threat ** 0.75)))
+            gain = max(0.45, min(1.0, 0.46 + 0.54 * (threat ** 0.70)))
             pitch_bend = max(0.92, min(1.14, 0.96 + 0.14 * threat))
             out.append(ColliderPoint(
                 collider_id=f'sc:{kind}:{idx}',
@@ -377,6 +406,7 @@ class EnhancedBeaconRouter:
                 now_mono=now,
             )
         else:
+            self._star_latched = False
             colliders = self._extract_normal_colliders(
                 collision_snap,
                 radar_snap,
@@ -437,13 +467,16 @@ class EnhancedBeaconRouter:
 
             ang_to_goal = math.degrees(math.acos(max(-1.0, min(1.0, _dot3(base_goal, obs)))))
             ang_to_nose = c.off_axis_deg
-            same_or_front = (obs[1] > 0.05) or (dest_vec is not None and dest_vec[1] < 0.0 and obs[1] <= 0.05)
+            same_or_front = (
+                obs[1] > (-0.45 if c.kind == 'hazard_star' else 0.05)
+                or (dest_vec is not None and dest_vec[1] < 0.0 and obs[1] <= 0.05)
+            )
             blocking_goal = bool(dest_vec is not None and same_or_front and ang_to_goal < eff_cone_deg)
             nose_gate = eff_cone_deg if (dest_vec is None or c.kind == 'hazard_star') else (eff_cone_deg * 0.88)
             front_gate_y = -0.05 if c.kind == 'hazard_star' else 0.15
             blocking_nose = bool(obs[1] > front_gate_y and ang_to_nose < nose_gate and c.threat >= 0.30)
             impact_override = bool(supercruise and impact and c_idx == 0 and obs[1] > -0.20)
-            thermal_override = bool(supercruise and hot_now and c.kind == 'hazard_star' and c_idx == 0 and obs[1] > -0.55)
+            thermal_override = bool(supercruise and hot_now and c.kind == 'hazard_star' and c_idx == 0 and obs[1] > -0.65)
             if not (blocking_goal or blocking_nose or impact_override or thermal_override):
                 continue
 
@@ -583,10 +616,13 @@ class EnhancedBeaconRouter:
                     if (now - self._last_path_clear_mono) >= 3.0:
                         path_just_cleared = True
                         self._last_path_clear_mono = now
+                    raw_guided = base_goal
+                else:
+                    raw_guided = self._smoothed_vec if self._smoothed_vec is not None else base_goal
             else:
                 self._clear_since_mono = None
                 self._side_bias = None
-            raw_guided = base_goal
+                raw_guided = base_goal
 
         if not self._detour_active and has_dest:
             # Preserve exact source snapshot semantics (cargo_scoop capture zone, location_pointer

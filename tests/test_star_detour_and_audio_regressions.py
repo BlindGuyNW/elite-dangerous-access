@@ -11,6 +11,7 @@ import unittest
 
 from elite_access.enhanced_beacon import (
     COLLIDER_MAX_GAIN,
+    ColliderSoundscapeEngine,
     EnhancedBeaconRouter,
     GuidedBeaconSolution,
     MIN_BEACON_DUCK_SCALE,
@@ -609,6 +610,293 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         with use_language('ko'):
             rt._handle_compass_angle_hotkey()
             self.assertIn('항성 우회', delivered[-1])
+
+    def test_star_sweep_has_no_104deg_cliff_and_no_double_attenuation(self):
+        class _CapturingSoundscapeBackend:
+            def __init__(self, *, wav_assets: dict[str, bytes], max_emitters: int) -> None:
+                self.emitters: dict[int, tuple[str | None, tuple[float, float, float], float, float]] = {}
+
+            def set_emitter(
+                self,
+                slot_idx: int,
+                kind: str | None,
+                position: tuple[float, float, float],
+                gain: float,
+                pitch_bend: float,
+            ) -> None:
+                self.emitters[slot_idx] = (kind, position, gain, pitch_bend)
+
+            def play_oneshot(self, kind: str, position: tuple[float, float, float], gain: float) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        router = EnhancedBeaconRouter()
+        dest_ahead = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True,
+        )
+        snd = ColliderSoundscapeEngine(
+            enabled=True,
+            backend_factory=_CapturingSoundscapeBackend,
+            lazy_init=False,
+            start_thread=False,
+        )
+        snd.update_context(docked=False, gui_focus=0, dashboard_open=False, foreground=True)
+        try:
+            dist = 3.2
+            rad = 0.36
+            gains_by_deg: dict[int, float] = {}
+            now_mono = 10.0
+            for deg in list(range(0, 100, 5)) + [100, 104, 105, 106, 110, 120, 130, 140, 155, 170, 175]:
+                now_mono += 0.05
+                theta = math.radians(deg)
+                sp = _sphere(-dist * math.sin(theta), 0.0, dist * math.cos(theta), rad, is_hazard=False)
+                sol = router.evaluate(
+                    dest_ahead,
+                    radar_snap=RadarSnapshot(visible=True, spheres=(sp,)),
+                    supercruise=True,
+                    speed_text='30.0 km/s',
+                    recent_jump_arrival=True,
+                    now_mono=now_mono,
+                )
+                self.assertEqual(len(sol.colliders), 1, msg=f'star dropped at {deg} deg')
+                self.assertEqual(sol.colliders[0].kind, 'hazard_star', msg=f'kind flipped at {deg} deg')
+                gains_by_deg[deg] = sol.colliders[0].gain
+                self.assertLessEqual(sol.colliders[0].gain, 1.0)
+                if deg in (90, 104, 105, 106, 140):
+                    eff = sol.colliders[0].gain * COLLIDER_MAX_GAIN
+                    self.assertGreaterEqual(eff, 0.40, msg=f'effective gain too low at {deg} deg: {eff:.3f}')
+                    self.assertLessEqual(eff, COLLIDER_MAX_GAIN)
+            self.assertLessEqual(abs(gains_by_deg[104] - gains_by_deg[105]), 0.08)
+            self.assertLessEqual(abs(gains_by_deg[105] - gains_by_deg[106]), 0.08)
+
+            # Sweep the exact live distant arrival star geometry (x=-4.834, y=-1.498, r=0.349)
+            # at 20 Hz including 105 -> 106 deg (crossing pos_unit[1] = -0.25).
+            dist_live_xz = 4.834
+            y_live = -1.498
+            rad_live = 0.349
+            live_gains: dict[int, float] = {}
+            live_router = EnhancedBeaconRouter()
+            for deg in list(range(0, 85, 5)) + [84, 85, 86, 90, 95, 100, 104, 105, 106, 110, 120, 135, 150, 165, 175]:
+                now_mono += 0.05
+                theta = math.radians(deg)
+                sp_l = _sphere(-dist_live_xz * math.sin(theta), y_live, dist_live_xz * math.cos(theta), rad_live, is_hazard=False)
+                sol_l = live_router.evaluate(
+                    dest_ahead,
+                    radar_snap=RadarSnapshot(visible=True, spheres=(sp_l,)),
+                    supercruise=True,
+                    speed_text='30.0 km/s',
+                    recent_jump_arrival=True,
+                    now_mono=now_mono,
+                )
+                self.assertEqual(len(sol_l.colliders), 1, msg=f'distant live star dropped at {deg} deg')
+                self.assertEqual(sol_l.colliders[0].kind, 'hazard_star', msg=f'distant live star kind flipped at {deg} deg')
+                live_gains[deg] = sol_l.colliders[0].gain
+                self.assertGreaterEqual(sol_l.colliders[0].gain * COLLIDER_MAX_GAIN, 0.44)
+                self.assertLessEqual(sol_l.colliders[0].gain * COLLIDER_MAX_GAIN, COLLIDER_MAX_GAIN)
+            self.assertLessEqual(abs(live_gains[104] - live_gains[105]), 0.03)
+            self.assertLessEqual(abs(live_gains[105] - live_gains[106]), 0.03)
+            self.assertLessEqual(live_gains[105], live_gains[104] + 1e-3)
+            self.assertLessEqual(live_gains[106], live_gains[105] + 1e-3)
+
+            sp_front = _sphere(0.0, 0.0, 1.6, 0.45, is_hazard=True)
+            sol_peak = router.evaluate(
+                dest_ahead,
+                radar_snap=RadarSnapshot(visible=True, spheres=(sp_front,)),
+                supercruise=True,
+                speed_text='30.0 km/s',
+                overheating=True,
+                heat_pct=92.0,
+                now_mono=now_mono + 0.05,
+            )
+            snd.update_colliders(sol_peak.colliders)
+            for _ in range(40):
+                snd.step_once()
+            kind0, _pos0, g0, _p0 = snd._backend.emitters[0]
+            self.assertEqual(kind0, 'hazard_star')
+            self.assertGreaterEqual(g0, 0.62)
+            self.assertLessEqual(g0, COLLIDER_MAX_GAIN + 1e-6)
+
+            sp_far = _sphere(-5.0, 0.0, -2.2, 0.20, is_hazard=False)
+            sol_far = router.evaluate(
+                dest_ahead,
+                radar_snap=RadarSnapshot(visible=True, spheres=(sp_far,)),
+                supercruise=True,
+                speed_text='30.0 km/s',
+                recent_jump_arrival=False,
+                now_mono=now_mono + 1.0,
+            )
+            self.assertEqual(sol_far.colliders, ())
+            self.assertFalse(router._star_latched)
+            sp_planet = _sphere(0.6, 0.0, 1.1, 0.22, is_hazard=False)
+            sol_pl = router.evaluate(
+                dest_ahead,
+                radar_snap=RadarSnapshot(visible=True, spheres=(sp_planet,)),
+                supercruise=True,
+                speed_text='30.0 km/s',
+                recent_jump_arrival=False,
+                now_mono=now_mono + 1.1,
+            )
+            self.assertTrue(sol_pl.colliders and sol_pl.colliders[0].kind == 'planet_body')
+        finally:
+            snd.close()
+
+    def test_live_star_past_35s_stays_latched_until_symmetric_reset(self):
+        dest_ahead = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True,
+        )
+        live_star = _sphere(-4.834, -1.498, 0.568, 0.349, is_hazard=False)
+        for clear_mode in ('planet', 'landing', 'normal_space', 'reset'):
+            with self.subTest(clear_mode=clear_mode):
+                router = EnhancedBeaconRouter()
+                sol1 = router.evaluate(
+                    dest_ahead,
+                    radar_snap=RadarSnapshot(visible=True, spheres=(live_star,)),
+                    supercruise=True,
+                    speed_text='30.0 km/s',
+                    recent_jump_arrival=True,
+                    now_mono=10.0,
+                )
+                self.assertTrue(sol1.colliders and sol1.colliders[0].kind == 'hazard_star')
+                sol2 = router.evaluate(
+                    dest_ahead,
+                    radar_snap=RadarSnapshot(visible=True, spheres=(live_star,)),
+                    supercruise=True,
+                    speed_text='30.0 km/s',
+                    recent_jump_arrival=False,
+                    now_mono=46.0,
+                )
+                self.assertTrue(sol2.colliders and sol2.colliders[0].kind == 'hazard_star')
+                self.assertGreaterEqual(sol2.colliders[0].gain * COLLIDER_MAX_GAIN, 0.44)
+                if clear_mode == 'planet':
+                    router.evaluate(
+                        dest_ahead,
+                        radar_snap=RadarSnapshot(visible=True, spheres=(live_star,)),
+                        supercruise=True,
+                        body_is_planet=True,
+                        recent_jump_arrival=False,
+                        now_mono=47.0,
+                    )
+                elif clear_mode == 'landing':
+                    router.evaluate(
+                        dest_ahead,
+                        radar_snap=RadarSnapshot(visible=True, spheres=(live_star,)),
+                        supercruise=True,
+                        landing_approach=True,
+                        recent_jump_arrival=False,
+                        now_mono=47.0,
+                    )
+                elif clear_mode == 'normal_space':
+                    router.evaluate(
+                        dest_ahead,
+                        radar_snap=RadarSnapshot(visible=True, spheres=(live_star,)),
+                        supercruise=False,
+                        recent_jump_arrival=False,
+                        now_mono=47.0,
+                    )
+                else:
+                    router.reset()
+                self.assertFalse(router._star_latched)
+
+    def test_no_detour_oscillation_grace_hold_and_thermal_rear_alignment_ko_en(self):
+        router = EnhancedBeaconRouter()
+        star_830 = _sphere(-3.0, 0.0, -0.775, 0.55, is_hazard=False)
+        dest_930 = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(-0.968, 0.25, 0.0), azimuth_deg=-75.5, elevation_deg=0.0,
+            off_axis_deg=75.5, aligned=False, validated=True,
+        )
+        sol_hold = router.evaluate(
+            dest_930,
+            radar_snap=RadarSnapshot(visible=True, spheres=(star_830,)),
+            supercruise=True,
+            speed_text='30.0 km/s',
+            recent_jump_arrival=True,
+            now_mono=10.0,
+        )
+        self.assertTrue(sol_hold.detour_active)
+        self.assertFalse(sol_hold.path_just_cleared)
+        with use_language('ko'):
+            self.assertIn('항성 우회', format_turn_directive(
+                sol_hold.guided_snapshot, detour_active=sol_hold.detour_active, detour_kind=sol_hold.detour_kind,
+            ))
+        with use_language('en'):
+            self.assertIn('Star detour', format_turn_directive(
+                sol_hold.guided_snapshot, detour_active=sol_hold.detour_active, detour_kind=sol_hold.detour_kind,
+            ))
+
+        star_far_behind = _sphere(0.2, 0.0, -4.0, 0.25, is_hazard=False)
+        dest_ahead = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True,
+        )
+        detour_vec = sol_hold.guided_vector
+        sol_g1 = router.evaluate(
+            dest_ahead,
+            radar_snap=RadarSnapshot(visible=True, spheres=(star_far_behind,)),
+            supercruise=True,
+            speed_text='30.0 km/s',
+            recent_jump_arrival=False,
+            now_mono=15.0,
+        )
+        sol_g2 = router.evaluate(
+            dest_ahead,
+            radar_snap=RadarSnapshot(visible=True, spheres=(star_far_behind,)),
+            supercruise=True,
+            speed_text='30.0 km/s',
+            recent_jump_arrival=False,
+            now_mono=15.4,
+        )
+        self.assertTrue(sol_g2.detour_active)
+        self.assertFalse(sol_g2.path_just_cleared)
+        self.assertAlmostEqual(sol_g2.guided_vector[0], detour_vec[0], places=4)
+        self.assertAlmostEqual(sol_g2.guided_vector[1], detour_vec[1], places=4)
+        self.assertAlmostEqual(sol_g2.guided_vector[2], detour_vec[2], places=4)
+        self.assertIsNotNone(sol_g1.guided_vector)
+
+        sol_rel = router.evaluate(
+            dest_ahead,
+            radar_snap=RadarSnapshot(visible=True, spheres=(star_far_behind,)),
+            supercruise=True,
+            speed_text='30.0 km/s',
+            recent_jump_arrival=False,
+            now_mono=15.85,
+        )
+        self.assertFalse(sol_rel.detour_active)
+        self.assertTrue(sol_rel.path_just_cleared)
+        self.assertAlmostEqual(sol_rel.guided_vector[1], 1.0, places=4)
+
+        mr_star = _sphere(2.447, -0.216, -1.859, 0.249, is_hazard=False)
+        self.assertFalse(mr_star.behind_safe)
+        sol_hot = EnhancedBeaconRouter().evaluate(
+            dest_ahead,
+            radar_snap=RadarSnapshot(visible=True, spheres=(mr_star,)),
+            supercruise=True,
+            speed_text='30.0 km/s',
+            overheating=True,
+            heat_pct=85.0,
+            now_mono=20.0,
+        )
+        self.assertTrue(sol_hot.detour_active)
+        self.assertEqual(sol_hot.detour_kind, 'hazard_star')
+        rear_star = _sphere(2.0, -0.2, -2.5, 0.249, is_hazard=False)
+        self.assertTrue(rear_star.behind_safe)
+        sol_safe = EnhancedBeaconRouter().evaluate(
+            dest_ahead,
+            radar_snap=RadarSnapshot(visible=True, spheres=(rear_star,)),
+            supercruise=True,
+            speed_text='30.0 km/s',
+            overheating=True,
+            heat_pct=85.0,
+            now_mono=20.0,
+        )
+        self.assertFalse(sol_safe.detour_active)
 
 
 if __name__ == '__main__':
