@@ -217,14 +217,14 @@ class HotkeysMixin:
 
         self.state['spatial_beacon'] = self.spatial_beacon.status()
         self.state['compass_align'] = self.compass_align.status()
+        msg = self.engine.make_message(text, 55, f'hud:compass_beacon:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'spatial_beacon_toggle', {
             'enabled': enabled,
             'text': text,
             'status': self.state['spatial_beacon'],
             'align': self.state['compass_align'],
         })
-        msg = self.engine.make_message(text, 55, f'hud:compass_beacon:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_route_status_hotkey(self):
         if self._hotkey_out_of_game_blocked():
@@ -254,9 +254,9 @@ class HotkeysMixin:
         fuel_burn = getattr(self, '_fuel_burn', None)
         if fuel_burn is not None and _val('vehicle.docked') is not True:
             text += format_fuel_runtime(fuel_burn.minutes_remaining())
-        self.record('system', 'route_status_read', {'text': text})
         msg = self.engine.make_message(text, 55, f'hud:route_status:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])
+        self.record('system', 'route_status_read', {'text': text})
 
     def _handle_ship_messages_hotkey(self):
         if self._hotkey_out_of_game_blocked():
@@ -278,13 +278,13 @@ class HotkeysMixin:
                 snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
             )
         text = self.ship_computer_monitor.format_recent_summary()
+        msg = self.engine.make_message(text, 55, f'hud:ship_messages:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'ship_computer_messages_read', {
             'text': text,
             'faults': list(self.ship_computer_monitor.runtime_module_faults()),
             'snapshot': None if snap is None else snap.to_record(),
         })
-        msg = self.engine.make_message(text, 55, f'hud:ship_messages:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_objectives_hotkey(self):
         if self._hotkey_out_of_game_blocked():
@@ -304,13 +304,13 @@ class HotkeysMixin:
                 snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
             )
         text = self.ship_computer_monitor.format_objectives_summary(snapshot=snap)
+        msg = self.engine.make_message(text, 55, f'hud:objectives:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'objectives_read', {
             'text': text,
             'objectives': list(self.ship_computer_monitor.active_objectives()),
             'snapshot': None if snap is None else snap.to_record(),
         })
-        msg = self.engine.make_message(text, 55, f'hud:objectives:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_planetary_status_hotkey(self):
         if self._hotkey_out_of_game_blocked():
@@ -341,12 +341,12 @@ class HotkeysMixin:
             glide_mode=glide_mode,
             supercruise=supercruise,
         )
+        msg = self.engine.make_message(text, 55, f'hud:planetary_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'planetary_status_read', {
             'text': text,
             'snapshot': None if snap is None else snap.to_record(),
         })
-        msg = self.engine.make_message(text, 55, f'hud:planetary_status:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_attitude_beacon_toggle(self):
         if self._hotkey_out_of_game_blocked():
@@ -414,13 +414,13 @@ class HotkeysMixin:
 
         if self.horizon_beacon is not None:
             self.state['horizon_beacon'] = self.horizon_beacon.status()
+        msg = self.engine.make_message(text, 55, f'hud:attitude_beacon:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'horizon_beacon_toggle', {
             'enabled': enabled,
             'text': text,
             'status': self.state.get('horizon_beacon'),
         })
-        msg = self.engine.make_message(text, 55, f'hud:attitude_beacon:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_docking_status_hotkey(self) -> None:
         if self._hotkey_out_of_game_blocked():
@@ -496,13 +496,13 @@ class HotkeysMixin:
                 pad_number=self._docking_pad_number,
                 bindings=self.bindings,
             )
+        msg = self.engine.make_message(text, 55, f'hud:docking_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'docking_status_read', {
             'text': text,
             'pad_number': self._docking_pad_number,
             'snapshot': None if pad_snap is None else pad_snap.to_record(),
         })
-        msg = self.engine.make_message(text, 55, f'hud:docking_status:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_radar_status_hotkey(self) -> None:
         if self._hotkey_out_of_game_blocked():
@@ -531,12 +531,12 @@ class HotkeysMixin:
             if star_adv is not None
             else pick('현재 3D 레이더가 비활성 상태입니다', '3D radar is currently inactive')
         )
+        msg = self.engine.make_message(text, 55, f'hud:radar_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'radar_status_read', {
             'text': text,
             'radar': snap.to_record() if snap is not None else None,
         })
-        msg = self.engine.make_message(text, 55, f'hud:radar_status:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_combat_status_hotkey(self) -> None:
         if self._hotkey_out_of_game_blocked():
@@ -576,6 +576,8 @@ class HotkeysMixin:
             supercruise=supercruise_now,
             bindings=self.bindings,
         )
+        msg = self.engine.make_message(text, 55, f'hud:combat_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
         self.record('system', 'combat_status_read', {
             'text': text,
             'docked': docked_now,
@@ -586,8 +588,6 @@ class HotkeysMixin:
             'has_combat_snap': combat_snap is not None,
             'has_hud_snap': hud_snap is not None,
         })
-        msg = self.engine.make_message(text, 55, f'hud:combat_status:{time.monotonic_ns()}', scope='hud_query')
-        self.deliver([msg])
 
     def _handle_hud_hotkey(self, topic: str):
         if self._hotkey_out_of_game_blocked():

@@ -352,6 +352,9 @@ class RadarBridgeCache:
     module_base: int | None = None
     radar_vtable_rva: int | None = None
     radar_sys_addr: int | None = None
+    last_view_idx: int | None = None
+    last_pair_idx: int | None = None
+    last_rinst_addr: int | None = None
     xform_type_id: int | None = None
     gunsight_addr: int | None = None
     gunsight_vt: int | None = None
@@ -369,6 +372,9 @@ class RadarBridgeCache:
 
     def invalidate(self) -> None:
         self.radar_sys_addr = None
+        self.last_view_idx = None
+        self.last_pair_idx = None
+        self.last_rinst_addr = None
         self.gunsight_addr = None
         self.gunsight_vt = None
         self.gunsight_vt_off = 0

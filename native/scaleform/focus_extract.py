@@ -1,7 +1,6 @@
 """Focused Scaleform display-node extraction and per-screen context enrichment."""
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from elite_access.native_client import NativeReadError
@@ -9,9 +8,13 @@ from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _pick, _t
 from native.scaleform.dom import (
-    _MODULE_CLASS_RE, _TABULAR_CONTAINER_CLASSES, _collect_named_texts,
+    _TABULAR_CONTAINER_CLASSES, _collect_named_texts,
     _collect_structured_texts, _find_ancestor, _find_icon_labels,
     _label_from_slot_metadata, _safe_from_display,
+)
+from native.scaleform.focus_extract_helpers import (
+    _build_state_specs, _extract_outfitting_item_slot,
+    _extract_outfitting_shop_item, _should_peek_map_ui_context,
 )
 from native.scaleform.focus_format import (
     _clean_text_token, _order_and_clean_texts, _resolve_section_or_popup,
@@ -21,8 +24,9 @@ from native.scaleform.labels import (
     POPUP_LABELS, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
     _control_fallback_label, _short_class_name,
 )
-from native.scaleform.memory import _read_field_fast, _read_fields_fast, _read_string_field_fast
+from native.scaleform.memory import _read_field_fast, _read_fields_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import _read_string_fields_fast
 from native.scaleform.screens.avatar_commander import (
     _AVATAR_EDITOR_ROOTS, _COMMANDER_CREATION_ROOTS,
     _peek_avatar_editor_context, _peek_commander_creation_context,
@@ -39,11 +43,8 @@ from native.scaleform.screens.missions_and_codex import (
     _peek_codex_context, _peek_livery_context, _peek_mission_board_context,
 )
 from native.scaleform.screens.options_controls import _peek_options_context
-from native.scaleform.screens.outfitting import (
-    _peek_shop_item_details, _peek_slots_screen_state, _resolve_outfitting_section_context,
-)
+from native.scaleform.screens.outfitting import _resolve_outfitting_section_context
 from native.scaleform.screens.outfitting_helpers import (
-    _BARE_AMOUNT_RE, _format_outfitting_compatibility, _is_zero_transfer_time,
     _peek_outfitting_group_label, _peek_outfitting_popup_context,
     _read_outfitting_group_or_category_texts,
 )
@@ -158,15 +159,6 @@ def _extract_focused_node_hit(
         named_texts = _collect_named_texts(graph, node, max_nodes=48)
         texts, description = _order_and_clean_texts(named_texts)
 
-    if short_cls in ('ComboBox', 'ComboBoxItemRenderer') and not texts:
-        prompt_raw = (
-            _read_string_field_fast(graph, obj, '_defaultPrompt', cache)
-            or _read_string_field_fast(graph, obj, 'core.components:ComboBox::_defaultPrompt', cache)
-        )
-        prompt_txt = _clean_text_token(prompt_raw)
-        if prompt_txt:
-            texts = (prompt_txt,)
-
     # Fix 1a-outfitting: Outfitting3App ShopItem / ButtonWithDescription / ShopGroupButton / ShopCategoryItem / ItemSlot / SortOnComboBox / Popups.
     outfitting_slot_enabled: bool | None = None
     outfitting_slot_id: int | None = None
@@ -174,67 +166,9 @@ def _extract_focused_node_hit(
     outfitting_slot_in_equip_mode = False
     outfitting_slot_known_normal_mode = False
     if short_cls == 'ShopItem' and texts:
-        if len(texts) >= 2 and re.fullmatch(r'\d+[A-Za-z]', texts[-1]):
-            texts = (texts[-1],) + texts[:-1]
-        mod_cls_txt = texts[0] if texts and _MODULE_CLASS_RE.match(texts[0]) else None
-        expected_shop_name = next(
-            (tok for tok in texts if not _MODULE_CLASS_RE.match(tok)),
-            None,
+        texts, description = _extract_outfitting_shop_item(
+            graph, obj, texts, description, ancestors, cache,
         )
-        details = _peek_shop_item_details(
-            graph, ancestors, cache=cache, include_slot_info=True,
-            expected_item_name=expected_shop_name,
-        )
-        cost_txt = details.get('cost')
-        is_merc_item = _read_field_fast(graph, obj, '_isMercCoinsActive', 'boolean', cache)
-        if cost_txt and is_merc_item is True and _BARE_AMOUNT_RE.match(cost_txt.strip()):
-            cost_txt = _t('{} 머크 코인', '{} Merc Coins', cost_txt.strip())
-        if cost_txt and cost_txt not in texts:
-            texts = texts + (cost_txt,)
-        compat_tags = _format_outfitting_compatibility(
-            mod_cls_txt,
-            slot_size=details.get('slot_size'),
-            cost_text=(None if is_merc_item is True else details.get('cost')),
-            credits_text=details.get('credits'),
-            cost_desc=details.get('cost_desc'),
-        )
-        for tag in compat_tags:
-            if tag not in texts:
-                texts = texts + (tag,)
-        slot_unavail = details.get('slot_unavailable')
-        if slot_unavail:
-            already_incompat = any(
-                ('장착 불가' in t or 'Too large' in t or slot_unavail.lower() in t.lower())
-                for t in texts
-            )
-            if not already_incompat:
-                texts = texts + (slot_unavail,)
-        elif details.get('slot_availability'):
-            sa_txt = details['slot_availability']
-            if sa_txt not in texts:
-                texts = texts + (sa_txt,)
-        stored_here_tok = any(t.strip().lower() == 'stored here' for t in texts)
-        tr_time_val = details.get('transfer_time')
-        redundant_local_storage = stored_here_tok and _is_zero_transfer_time(tr_time_val)
-        if details.get('storage_system') and not redundant_local_storage:
-            loc_tag = _t('보관 위치 {}', 'Stored at {}', details['storage_system'])
-            if loc_tag not in texts:
-                texts = texts + (loc_tag,)
-        if tr_time_val and not redundant_local_storage:
-            tt_tag = _t('이송 {}', 'Transfer {}', tr_time_val)
-            if tt_tag not in texts:
-                texts = texts + (tt_tag,)
-        desc_chunks: list[str] = []
-        if details.get('stats'):
-            desc_chunks.append(_pick('스펙: ', 'Specs: ') + ', '.join(details['stats']))
-        if details.get('extra'):
-            desc_chunks.append(details['extra'])
-        elif details.get('item_desc'):
-            desc_chunks.append(details['item_desc'])
-        if description and description not in desc_chunks:
-            desc_chunks.append(description)
-        if desc_chunks:
-            description = '. '.join(desc_chunks)
     elif short_cls == 'ButtonWithDescription' and len(texts) == 2:
         sub_txt, title_txt = texts[0], texts[1]
         if len(sub_txt) > 24 and not description:
@@ -254,147 +188,16 @@ def _extract_focused_node_hit(
         if len(texts) >= 2 and texts[0] == 'Class' and texts[1].isdigit():
             texts = (f'Class {texts[1]}',) + texts[2:]
         if root_class == 'Outfitting3App':
-            slot_fields = _read_fields_fast(
-                graph, obj,
-                (
-                    ('_slotID', 'int32'),
-                    ('_slotSize', 'int32'),
-                    ('_slotEnabled', 'boolean'),
-                    ('_itemID', 'int32'),
-                    ('_itemCategoryID', 'int32'),
-                    ('_equipItemID', 'int32'),
-                    ('_equipItemCategoryID', 'int32'),
-                ),
-                cache,
+            slot_res = _extract_outfitting_item_slot(
+                graph, obj, texts, description, ancestors, cache,
             )
-            slot_id_raw = slot_fields.get('_slotID')
-            if type(slot_id_raw) is int and slot_id_raw >= 0:
-                outfitting_slot_id = slot_id_raw
-            slot_name_raw = _clean_text_token(_read_string_field_fast(graph, obj, '_slotName', cache))
-            slot_size_raw = slot_fields.get('_slotSize')
-            slot_enabled_raw = slot_fields.get('_slotEnabled')
-            slot_disabled_raw = _clean_text_token(_read_string_field_fast(graph, obj, '_slotDisabledText', cache))
-            slot_item_id = slot_fields.get('_itemID')
-            slot_equip_item_id = slot_fields.get('_equipItemID')
-            slot_equip_cat_id = slot_fields.get('_equipItemCategoryID')
-            outfitting_slot_in_equip_mode = (
-                (type(slot_equip_item_id) is int and slot_equip_item_id >= 0)
-                or (type(slot_equip_cat_id) is int and slot_equip_cat_id >= 0)
-            )
-            outfitting_slot_known_normal_mode = (
-                type(slot_equip_item_id) is int and slot_equip_item_id < 0
-                and type(slot_equip_cat_id) is int and slot_equip_cat_id < 0
-            )
-
-            if outfitting_slot_in_equip_mode:
-                # In Equip-module ("Select slot") mode, Outfitting3App overwrites the focused
-                # ItemSlot tile's TextFields with a preview of the INCOMING module. Read the
-                # real slot state from _itemID and visible SlotsScreen.itemDetails instead.
-                slot_is_empty = type(slot_item_id) is int and slot_item_id < 0
-                outfitting_slots_state = _peek_slots_screen_state(
-                    graph, ancestors, cache, need_item_title=(not slot_is_empty),
-                )
-                cur_mod_title = (
-                    None if slot_is_empty else outfitting_slots_state.get('current_item_title')
-                )
-                eq_action = outfitting_slots_state.get('equip_action_text')
-                eq_disabled = outfitting_slots_state.get('equip_disabled_text')
-
-                slot_cls_tok = (
-                    f'Class {slot_size_raw}'
-                    if (type(slot_size_raw) is int and slot_size_raw > 0)
-                    else next((t for t in texts if re.fullmatch(r'Class\s+\d+', t, re.IGNORECASE)), None)
-                )
-                rebuilt: list[str] = []
-                if slot_name_raw and (not cur_mod_title or slot_name_raw.lower() not in cur_mod_title.lower()):
-                    rebuilt.append(slot_name_raw)
-                if slot_cls_tok:
-                    rebuilt.append(slot_cls_tok)
-                if slot_is_empty:
-                    rebuilt.append(_pick('비어 있음', 'Empty'))
-                    if slot_enabled_raw is False:
-                        rebuilt.append(slot_disabled_raw or eq_disabled or _pick('장착 불가', 'Incompatible'))
-                    else:
-                        rebuilt.append(_pick('장착 가능', 'Install here'))
-                    if slot_enabled_raw is not False and not description and eq_action:
-                        description = eq_action
-                else:
-                    if cur_mod_title:
-                        rebuilt.append(_t('현재 {}', 'Current {}', cur_mod_title))
-                    else:
-                        rebuilt.append(_pick('점유됨', 'Occupied'))
-                    if slot_enabled_raw is False:
-                        rebuilt.append(slot_disabled_raw or eq_disabled or _pick('장착 불가', 'Incompatible'))
-                    else:
-                        rebuilt.append(_pick('교체', 'Replace'))
-                    if not description:
-                        s_chunks: list[str] = []
-                        if cur_mod_title:
-                            slot_details = _peek_shop_item_details(
-                                graph, ancestors, cache=cache, include_slot_info=False,
-                                expected_item_name=None, only_panel='itemDetails',
-                            )
-                            if slot_details.get('stats'):
-                                s_chunks.append(_pick('스펙: ', 'Specs: ') + ', '.join(slot_details['stats']))
-                            if slot_details.get('extra'):
-                                s_chunks.append(slot_details['extra'])
-                            elif slot_details.get('item_desc'):
-                                s_chunks.append(slot_details['item_desc'])
-                        if slot_enabled_raw is not False and eq_action and eq_action not in s_chunks:
-                            s_chunks.append(eq_action)
-                        if s_chunks:
-                            description = '. '.join(s_chunks)
-                texts = tuple(rebuilt)
-            else:
-                slot_is_empty_normal = type(slot_item_id) is int and slot_item_id < 0
-                if slot_is_empty_normal and len(texts) >= 2:
-                    cleaned_empty = tuple(t for t in texts if t.strip().lower() != 'browse')
-                    if cleaned_empty:
-                        texts = cleaned_empty
-                if type(slot_size_raw) is int and slot_size_raw > 0:
-                    has_cls_tok = any(re.fullmatch(r'Class\s+\d+', t, re.IGNORECASE) for t in texts)
-                    if not has_cls_tok:
-                        texts = (f'Class {slot_size_raw}',) + texts
-                prepended_slot_name = False
-                if slot_name_raw:
-                    sn_low = slot_name_raw.lower()
-                    if not any(sn_low in t.lower() for t in texts):
-                        texts = (slot_name_raw,) + texts
-                        prepended_slot_name = True
-                if slot_is_empty_normal and not any(
-                    ('empty' in t.lower() or '비어' in t) for t in texts
-                ):
-                    texts = texts + (_pick('비어 있음', 'Empty'),)
-                if slot_enabled_raw is False:
-                    if slot_disabled_raw:
-                        if not any(slot_disabled_raw.lower() in t.lower() for t in texts):
-                            texts = texts + (slot_disabled_raw,)
-                    else:
-                        outfitting_slot_enabled = False
-                if not description and not slot_is_empty_normal:
-                    expected_slot_mod = next(
-                        (
-                            tok for tok in texts
-                            if not re.fullmatch(r'Class\s+\d+', tok, re.IGNORECASE)
-                            and not _MODULE_CLASS_RE.match(tok)
-                            and (not prepended_slot_name or tok != slot_name_raw)
-                            and tok != slot_disabled_raw
-                        ),
-                        None,
-                    )
-                    slot_details = _peek_shop_item_details(
-                        graph, ancestors, cache=cache, include_slot_info=False,
-                        expected_item_name=expected_slot_mod,
-                    )
-                    s_chunks = []
-                    if slot_details.get('stats'):
-                        s_chunks.append(_pick('스펙: ', 'Specs: ') + ', '.join(slot_details['stats']))
-                    if slot_details.get('extra'):
-                        s_chunks.append(slot_details['extra'])
-                    elif slot_details.get('item_desc'):
-                        s_chunks.append(slot_details['item_desc'])
-                    if s_chunks:
-                        description = '. '.join(s_chunks)
+            texts = slot_res['texts']
+            description = slot_res['description']
+            outfitting_slot_enabled = slot_res['slot_enabled']
+            outfitting_slot_id = slot_res['slot_id']
+            outfitting_slots_state = slot_res['slots_state']
+            outfitting_slot_in_equip_mode = slot_res['in_equip_mode']
+            outfitting_slot_known_normal_mode = slot_res['known_normal_mode']
 
     if root_class == 'Outfitting3App':
         texts, description = _peek_outfitting_popup_context(
@@ -440,9 +243,10 @@ def _extract_focused_node_hit(
                 texts = rhs_texts
                 if not description and rhs_desc:
                     description = rhs_desc
-        section_label, popup_label, texts, description = _peek_map_ui_context(
-            graph, node, obj, short_cls, ancestors, section_label, popup_label, texts, description, cache,
-        )
+        if _should_peek_map_ui_context(node_name or '', short_cls, ancestors):
+            section_label, popup_label, texts, description = _peek_map_ui_context(
+                graph, node, obj, short_cls, ancestors, section_label, popup_label, texts, description, cache,
+            )
 
     # Stage 2 root-scoped AS3-verified extractors.
     if root_class == 'LiveryApp':
@@ -529,15 +333,23 @@ def _extract_focused_node_hit(
     # ComboBox / ComboBoxItemRenderer: surface _menuVisible as expanded/collapsed state.
     if short_cls in ('ComboBox', 'ComboBoxItemRenderer'):
         if extra_expanded is None:
-            mv = _read_field_fast(graph, obj, '_menuVisible', 'boolean', cache)
+            mv_vals = _read_fields_fast(
+                graph, obj,
+                (('_menuVisible', 'boolean'), ('core.components:ComboBox::_menuVisible', 'boolean')),
+                cache,
+            )
+            mv = mv_vals.get('_menuVisible')
             if mv is None:
-                mv = _read_field_fast(graph, obj, 'core.components:ComboBox::_menuVisible', 'boolean', cache)
+                mv = mv_vals.get('core.components:ComboBox::_menuVisible')
             if isinstance(mv, bool):
                 extra_expanded = mv
         if not texts:
+            prompt_vals = _read_string_fields_fast(
+                graph, obj, ('_defaultPrompt', 'core.components:ComboBox::_defaultPrompt'), cache,
+            )
             prompt_raw = (
-                _read_string_field_fast(graph, obj, '_defaultPrompt', cache)
-                or _read_string_field_fast(graph, obj, 'core.components:ComboBox::_defaultPrompt', cache)
+                prompt_vals.get('_defaultPrompt')
+                or prompt_vals.get('core.components:ComboBox::_defaultPrompt')
             )
             prompt_txt = _clean_text_token(prompt_raw)
             if prompt_txt:
@@ -712,17 +524,12 @@ def _extract_focused_node_hit(
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
     if is_text_input or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
-        state_specs: tuple[tuple[str, str], ...] = (
-            ('_enabled', 'boolean'),
-            ('_selectable', 'boolean'),
-            ('_toggleable', 'boolean'),
-            ('_toggled', 'boolean'),
-            ('_expanded', 'boolean'),
-        ) if (root_class == 'StationMenu2App' and 'Button' in short_cls) else (
-            ('_enabled', 'boolean'),
-            ('_toggleable', 'boolean'),
-            ('_toggled', 'boolean'),
-            ('_expanded', 'boolean'),
+        state_specs = _build_state_specs(
+            short_cls,
+            root_class,
+            is_text_input=is_text_input,
+            extra_toggled=extra_toggled,
+            extra_expanded=extra_expanded,
         )
         states = _read_fields_fast(graph, obj, state_specs, cache)
         enabled = states.get('_enabled')

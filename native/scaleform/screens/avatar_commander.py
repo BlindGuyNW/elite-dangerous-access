@@ -17,6 +17,10 @@ from native.scaleform.focus_format import _clean_text_token
 from native.scaleform.labels import POPUP_LABELS, _short_class_name
 from native.scaleform.memory import _read_field_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import (
+    _read_refs_or_child_nodes_batch,
+    _read_refs_or_child_texts_batch,
+)
 
 
 _AVATAR_EDITOR_ROOTS = frozenset({
@@ -198,12 +202,14 @@ def _peek_commander_creation_context(
     if cp is not None:
         cp_node, _ = cp
         cp_obj = _safe_from_display(graph, cp_node)
-        parts: list[str] = []
-        for fld in (
+        cp_flds = (
             'categoryLbl', 'itemNameLbl', 'itemCost', 'wallet',
             'errorDisplay', 'errorMessage', 'warningMessage', 'notifyLabel', 'itemDesc',
-        ):
-            wt = _read_ref_or_child_text(graph, cp_obj, cp_node, fld, cache, max_depth=3)
+        )
+        cp_txts = _read_refs_or_child_texts_batch(graph, cp_obj, cp_node, cp_flds, cache, max_depth=3)
+        parts: list[str] = []
+        for fld in cp_flds:
+            wt = cp_txts[fld]
             if wt and wt not in texts and wt not in parts:
                 parts.append(wt)
         return popup_label or POPUP_LABELS['ConfirmPurchasePopup'], texts, _merge_desc(description, parts)
@@ -227,8 +233,10 @@ def _peek_commander_creation_context(
         target_anc = ancestors[0][0]
 
     t_obj = _safe_from_display(graph, target_anc)
-    for efld in ('errorMessage', 'errorDisplay', 'warningMessage', 'warning', 'errorLabel', 'errorText'):
-        et = _read_ref_or_child_text(graph, t_obj, target_anc, efld, cache, max_depth=3)
+    err_flds = ('errorMessage', 'errorDisplay', 'warningMessage', 'warning', 'errorLabel', 'errorText')
+    err_txts = _read_refs_or_child_texts_batch(graph, t_obj, target_anc, err_flds, cache, max_depth=3)
+    for efld in err_flds:
+        et = err_txts[efld]
         if et and et not in merged_texts and et not in extra_desc:
             if len(et) <= 120:
                 merged_texts.append(et)
@@ -236,11 +244,13 @@ def _peek_commander_creation_context(
                 extra_desc.append(et)
 
     if is_generic_action and not description:
-        for sfld in (
+        sum_flds = (
             'title', 'heading', 'header', 'packageTitle', 'subTitle',
             'systemName', 'systemDescription', 'description', 'summary',
-        ):
-            st = _read_ref_or_child_text(graph, t_obj, target_anc, sfld, cache, max_depth=3)
+        )
+        sum_txts = _read_refs_or_child_texts_batch(graph, t_obj, target_anc, sum_flds, cache, max_depth=3)
+        for sfld in sum_flds:
+            st = sum_txts[sfld]
             if st and st not in merged_texts and st not in extra_desc:
                 extra_desc.append(st)
             if len(extra_desc) >= 4:
@@ -293,23 +303,31 @@ def _peek_avatar_editor_context(
         p_short = _short_class_name(p_cls) or (p_node.get('name') or '')
         p_obj = _safe_from_display(graph, p_node)
         if p_short == 'BasicPopup' or (p_node.get('name') or '') == 'basicPopup':
-            ptitle = _read_ref_or_child_text(graph, p_obj, p_node, 'title', cache, max_depth=3)
-            pdesc = _read_ref_or_child_text(graph, p_obj, p_node, 'description', cache, max_depth=3)
+            bp_txts = _read_refs_or_child_texts_batch(
+                graph, p_obj, p_node, ('title', 'description'), cache, max_depth=3,
+            )
+            ptitle = bp_txts['title']
+            pdesc = bp_txts['description']
             popup_label = ptitle or popup_label or POPUP_LABELS['BasicPopup']
             if pdesc:
                 description = _merge_desc(description, [pdesc])
         elif p_short in ('SaveExitPopup', 'CancelPopup') or (p_node.get('name') or '') in ('saveExitPopup', 'cancelPopup'):
-            phdr = _read_ref_or_child_text(graph, p_obj, p_node, 'header', cache, max_depth=3)
+            se_flds = ('header', 'warning', 'terminateDescription', 'pilotName', 'combatRank', 'wageCut', 'balance')
+            se_txts = _read_refs_or_child_texts_batch(graph, p_obj, p_node, se_flds, cache, max_depth=3)
+            phdr = se_txts['header']
             popup_label = phdr or popup_label or POPUP_LABELS.get(p_short, POPUP_LABELS['ConfirmationPopup'])
             p_parts: list[str] = []
-            for pfld in ('warning', 'terminateDescription', 'pilotName', 'combatRank', 'wageCut', 'balance'):
-                pt = _read_ref_or_child_text(graph, p_obj, p_node, pfld, cache, max_depth=3)
+            for pfld in se_flds[1:]:
+                pt = se_txts[pfld]
                 if pt and pt not in merged_texts and pt not in p_parts:
                     p_parts.append(pt)
             if not p_parts:
                 excl_addrs: set[int] = {node['address']}
+                btn_nodes = _read_refs_or_child_nodes_batch(
+                    graph, p_obj, p_node, ('confirmButton', 'backButton'), cache, max_depth=2,
+                )
                 for b_fld in ('confirmButton', 'backButton'):
-                    _bo, b_node = _read_ref_or_child_node(graph, p_obj, p_node, b_fld, cache, max_depth=2)
+                    _bo, b_node = btn_nodes[b_fld]
                     if b_node is not None:
                         excl_addrs.add(b_node['address'])
                 fallback_txts = _collect_texts_excluding(
@@ -350,11 +368,14 @@ def _peek_avatar_editor_context(
         ne_obj, ne_node = _read_ref_or_child_node(graph, content_obj, content_node, 'nameEntry', cache, max_depth=3)
 
     if ne_node is not None and ne_node.get('own_visible') is not False and (ne_obj is None or ne_obj.get('own_visible') is not False):
-        inp_obj, inp_node = _read_ref_or_child_node(graph, ne_obj, ne_node, 'inputField', cache, max_depth=3)
+        ne_refs = _read_refs_or_child_nodes_batch(
+            graph, ne_obj, ne_node, ('inputField', 'nameErrorLabel', 'waitSpinner'), cache, max_depth=3,
+        )
+        inp_obj, inp_node = ne_refs['inputField']
         excl_addrs: set[int] = set()
         if inp_node is not None:
             excl_addrs.add(inp_node['address'])
-        err_obj, err_node = _read_ref_or_child_node(graph, ne_obj, ne_node, 'nameErrorLabel', cache, max_depth=3)
+        err_obj, err_node = ne_refs['nameErrorLabel']
         if err_node is not None:
             excl_addrs.add(err_node['address'])
         ne_labels = _collect_texts_excluding(
@@ -373,7 +394,7 @@ def _peek_avatar_editor_context(
             section_name = 'nameEntry'
             section_label = ne_heading
         err_txt = _read_node_first_text(graph, err_node, max_nodes=12) if err_node is not None else None
-        ws_obj, ws_node = _read_ref_or_child_node(graph, ne_obj, ne_node, 'waitSpinner', cache, max_depth=2)
+        ws_obj, ws_node = ne_refs['waitSpinner']
         checking_txt = _pick('확인 중', 'Checking') if (ws_obj is not None or ws_node is not None) else None
 
         if is_text_input:
@@ -410,12 +431,14 @@ def _peek_avatar_editor_context(
     if dp_anc is not None:
         dp_node, _ = dp_anc
         dp_obj = _safe_from_display(graph, dp_node)
-        dp_name = _read_ref_or_child_text(graph, dp_obj, dp_node, 'itemName', cache, max_depth=3)
+        dp_flds = ('itemName', 'purchasedLabel', 'failedWarning', 'description', 'details', 'packIncludedHeading', 'includedItemsTextArea')
+        dp_txts = _read_refs_or_child_texts_batch(graph, dp_obj, dp_node, dp_flds, cache, max_depth=3)
+        dp_name = dp_txts['itemName']
         if dp_name and popup_label is None:
             popup_label = dp_name
         dp_parts: list[str] = []
-        for dfld in ('purchasedLabel', 'failedWarning', 'description', 'details', 'packIncludedHeading', 'includedItemsTextArea'):
-            dt = _read_ref_or_child_text(graph, dp_obj, dp_node, dfld, cache, max_depth=3)
+        for dfld in dp_flds[1:]:
+            dt = dp_txts[dfld]
             if dt and dt not in merged_texts and dt not in dp_parts:
                 dp_parts.append(dt)
         if dp_parts:
@@ -427,12 +450,14 @@ def _peek_avatar_editor_context(
         isp_node, isp_cls = isp_anc
         isp_short = _short_class_name(isp_cls)
         isp_obj = _safe_from_display(graph, isp_node)
-        if isp_short == 'SaveLoadCommanderPanel':
-            p_opt = _read_ref_or_child_text(graph, isp_obj, isp_node, 'title', cache, max_depth=3)
-            p_cat = _read_ref_or_child_text(graph, isp_obj, isp_node, 'subtitle', cache, max_depth=3)
-        else:
-            p_opt = _read_ref_or_child_text(graph, isp_obj, isp_node, 'optionLabel', cache, max_depth=3)
-            p_cat = _read_ref_or_child_text(graph, isp_obj, isp_node, 'categoryLabel', cache, max_depth=3)
+        hdr_keys = ('title', 'subtitle') if isp_short == 'SaveLoadCommanderPanel' else ('optionLabel', 'categoryLabel')
+        want_grid_item = short_cls in _AVATAR_GRID_ITEM_CLASSES or not merged_texts
+        isp_text_flds = list(hdr_keys)
+        if want_grid_item:
+            isp_text_flds.extend(('itemName', 'purchasedLabel', 'description', 'details'))
+        isp_txts = _read_refs_or_child_texts_batch(graph, isp_obj, isp_node, isp_text_flds, cache, max_depth=3)
+        p_opt = isp_txts[hdr_keys[0]]
+        p_cat = isp_txts[hdr_keys[1]]
         if p_opt:
             p_opt = p_opt.rstrip('/ ').strip() or None
         if p_cat:
@@ -449,60 +474,59 @@ def _peek_avatar_editor_context(
         if hdr_parts and popup_label is None:
             popup_label = ' - '.join(hdr_parts)
 
-        if short_cls in _AVATAR_GRID_ITEM_CLASSES or not merged_texts:
+        if want_grid_item:
             # Odyssey ItemSelectorPanel populates purchasing.components::InfoDisplayComponent (itemInfo);
             # ColorSelectorPanel / SaveLoadCommanderPanel / legacy layouts populate itemName directly.
             info_obj, info_node = _read_ref_or_child_node(graph, isp_obj, isp_node, 'itemInfo', cache, max_depth=3)
-            item_name = (
-                _read_ref_or_child_text(graph, info_obj, info_node, 'nameLabel', cache, max_depth=2)
-                if (info_obj is not None or info_node is not None)
-                else None
+            isp_nodes = _read_refs_or_child_nodes_batch(
+                graph, isp_obj, isp_node, ('tickbox', 'padlock'), cache, max_depth=2,
             )
-            if not item_name:
-                item_name = _read_ref_or_child_text(graph, isp_obj, isp_node, 'itemName', cache, max_depth=3)
+            info_txts: dict[str, str | None] = {}
+            if info_obj is not None or info_node is not None:
+                info_txts = _read_refs_or_child_texts_batch(
+                    graph, info_obj, info_node,
+                    ('nameLabel', 'price', 'onSaleTag', 'descriptionText', 'miscInfoLabel', 'notificationLabelContainer'),
+                    cache, max_depth=2,
+                )
+            item_name = info_txts.get('nameLabel') or isp_txts['itemName']
             if item_name and item_name not in merged_texts:
                 merged_texts.insert(0, item_name)
             if short_cls in ('EquipableItem', 'SaveSlotItem'):
-                own_cat = _read_ref_or_child_text(graph, obj, node, 'category', cache, max_depth=2)
+                own_txts = _read_refs_or_child_texts_batch(
+                    graph, obj, node, ('category', 'availableItems', 'numItems'), cache, max_depth=2,
+                )
+                own_cat = own_txts['category']
                 if own_cat and own_cat not in merged_texts:
                     merged_texts.append(own_cat)
                 for cnt_fld in ('availableItems', 'numItems'):
-                    ct = _read_ref_or_child_text(graph, obj, node, cnt_fld, cache, max_depth=2)
+                    ct = own_txts[cnt_fld]
                     if ct and ct not in merged_texts:
                         merged_texts.append(ct)
+            obj_node_flds = ['tickbox', 'padlock']
+            if short_cls == 'EquipableItem':
+                obj_node_flds.append('shopIcon')
+            obj_nodes = _read_refs_or_child_nodes_batch(graph, obj, node, obj_node_flds, cache, max_depth=2)
             # Equipped / selected tickbox check (item itself or panel)
-            tk_obj, tk_node = _read_ref_or_child_node(graph, obj, node, 'tickbox', cache, max_depth=2)
+            tk_obj, tk_node = obj_nodes['tickbox']
             if tk_obj is not None or tk_node is not None:
                 extra_toggled = True
             else:
-                ptk_obj, ptk_node = _read_ref_or_child_node(graph, isp_obj, isp_node, 'tickbox', cache, max_depth=2)
+                ptk_obj, ptk_node = isp_nodes['tickbox']
                 if ptk_obj is not None or ptk_node is not None:
                     extra_toggled = True
             # Price / owned / locked / ARX store status
-            info_price = (
-                _read_ref_or_child_text(graph, info_obj, info_node, 'price', cache, max_depth=2)
-                if (info_obj is not None or info_node is not None)
-                else None
-            )
-            info_sale = (
-                _read_ref_or_child_text(graph, info_obj, info_node, 'onSaleTag', cache, max_depth=2)
-                if (info_obj is not None or info_node is not None)
-                else None
-            )
+            info_price = info_txts.get('price')
+            info_sale = info_txts.get('onSaleTag')
             info_owned = (
                 _read_field_fast(graph, info_obj, '_isOwned', 'boolean', cache)
                 if info_obj is not None
                 else None
             )
-            purchased_lbl = _read_ref_or_child_text(graph, isp_obj, isp_node, 'purchasedLabel', cache, max_depth=3)
-            pad_obj, pad_node = _read_ref_or_child_node(graph, obj, node, 'padlock', cache, max_depth=2)
+            purchased_lbl = isp_txts['purchasedLabel']
+            pad_obj, pad_node = obj_nodes['padlock']
             if pad_obj is None and pad_node is None:
-                pad_obj, pad_node = _read_ref_or_child_node(graph, isp_obj, isp_node, 'padlock', cache, max_depth=2)
-            shop_obj, shop_node = (
-                _read_ref_or_child_node(graph, obj, node, 'shopIcon', cache, max_depth=2)
-                if short_cls == 'EquipableItem'
-                else (None, None)
-            )
+                pad_obj, pad_node = isp_nodes['padlock']
+            shop_obj, shop_node = obj_nodes.get('shopIcon', (None, None))
             if info_price and info_owned is not True and info_price not in merged_texts:
                 merged_texts.append(info_price)
             if info_sale and info_sale not in merged_texts:
@@ -521,11 +545,11 @@ def _peek_avatar_editor_context(
             isp_desc_parts: list[str] = []
             if info_obj is not None or info_node is not None:
                 for dfld in ('descriptionText', 'miscInfoLabel', 'notificationLabelContainer'):
-                    dt = _read_ref_or_child_text(graph, info_obj, info_node, dfld, cache, max_depth=2)
+                    dt = info_txts.get(dfld)
                     if dt and dt not in merged_texts and dt not in isp_desc_parts:
                         isp_desc_parts.append(dt)
             for dfld in ('description', 'details'):
-                dt = _read_ref_or_child_text(graph, isp_obj, isp_node, dfld, cache, max_depth=3)
+                dt = isp_txts[dfld]
                 if dt and dt not in merged_texts and dt not in isp_desc_parts:
                     isp_desc_parts.append(dt)
             if isp_desc_parts:

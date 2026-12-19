@@ -28,12 +28,14 @@ from typing import Any
 
 from elite_access.native_client import NativeReadError
 from native.menu_watch_probe import PacketAnchorChanged
+from native.sensor_transforms import _read_batch_chunked
 
 _USER_ADDR_MIN = 0x10000
 _USER_ADDR_MAX = 1 << 47
 _MAX_POOL_SLOTS = 32
 _MAX_TREE_NODES = 96
 _MAX_WORLD_COORD_ABS = 1e8
+_DYNAMIC_NO_LEAD_REWALK_COOLDOWN_S = 0.4
 
 
 def _is_plausible_user_ptr(addr: int) -> bool:
@@ -280,6 +282,7 @@ def read_gunsight_in_open_packet(
     locked_handle: int = 0,
     target_is_dynamic: bool = False,
     cache: Any | None = None,
+    now_mono: float | None = None,
 ) -> GunsightSnapshot | None:
     """Read live 3D gunsight nodes inside an already-open fast ``ModuleWatchSession`` packet.
 
@@ -316,9 +319,13 @@ def read_gunsight_in_open_packet(
     if cnt == 0 or cnt > 128 or not _is_plausible_user_ptr(root) or root == sentinel:
         return GunsightSnapshot(gunsight_addr=gs_addr)
 
-    # Pruned-path cache: invalidate immediately when locked_handle changes so newly visible
+    # Pruned-path cache: invalidate immediately when locked_handle or cnt changes so newly visible
     # predictive lead reticles appear on the very first frame without waiting 2.0s.
-    now_m = time.monotonic()
+    now_m = (
+        float(now_mono)
+        if (now_mono is not None and not isinstance(now_mono, bool) and isinstance(now_mono, (int, float)) and math.isfinite(float(now_mono)))
+        else time.monotonic()
+    )
     cached_path_set: set[int] | None = None
     if cache is not None and hasattr(cache, 'gunsight_cached_nodes'):
         prev_handle = int(getattr(cache, 'gunsight_last_locked_handle', 0) or 0)
@@ -330,63 +337,76 @@ def read_gunsight_in_open_packet(
         c_cnt = getattr(cache, 'gunsight_tree_count', 0)
         c_nodes = getattr(cache, 'gunsight_cached_nodes', ())
         c_last = getattr(cache, 'gunsight_last_walk_mono', -1e9)
-        if c_cnt == cnt and c_nodes and (now_m - c_last) < 2.0:
+        if c_cnt == cnt and c_nodes and 0.0 <= (now_m - c_last) < 2.0:
             cached_path_set = {int(a) for a, _ in c_nodes}
 
     nodes: list[GunsightNode] = []
     visited: set[int] = set()
     parent_map: dict[int, int] = {}
     vis_node_addrs: list[int] = []
-    stack: list[tuple[int, int, int]] = [(root, gs_addr + root_off, 0)]
-    while stack and len(visited) < _MAX_TREE_NODES:
-        nd, src_slot, par_nd = stack.pop()
-        if not _is_plausible_user_ptr(nd) or nd == sentinel or nd in visited:
-            continue
-        if cached_path_set is not None and nd not in cached_path_set:
-            continue
-        visited.add(nd)
-        parent_map[nd] = par_nd
-        nr = session.read(nd, 0x58, src_slot, nd, 0x58)
-        if len(nr) < 0x54:
-            continue
-        lp, rp = struct.unpack_from('<2Q', nr, 0x00)
-        if _is_plausible_user_ptr(rp) and rp != sentinel:
-            stack.append((rp, nd + 0x08, nd))
-        if _is_plausible_user_ptr(lp) and lp != sentinel:
-            stack.append((lp, nd + 0x00, nd))
+    frontier: list[tuple[int, int, int]] = [(root, gs_addr + root_off, 0)]
+    while frontier and len(visited) < _MAX_TREE_NODES:
+        wave: list[tuple[int, int, int]] = []
+        for nd, src_slot, par_nd in frontier:
+            if not _is_plausible_user_ptr(nd) or nd == sentinel or nd in visited:
+                continue
+            if cached_path_set is not None and nd not in cached_path_set:
+                continue
+            if len(visited) >= _MAX_TREE_NODES:
+                break
+            visited.add(nd)
+            parent_map[nd] = par_nd
+            wave.append((nd, src_slot, par_nd))
+        if not wave:
+            break
 
-        act = bool(nr[0x30])
-        vis = bool(nr[0x31])
-        if not (act and vis):
-            continue
-        vis_node_addrs.append(nd)
-        wid = struct.unpack_from('<I', nr, 0x20)[0]
-        s34, s38 = struct.unpack_from('<2f', nr, 0x34)
-        wpos = struct.unpack_from('<3f', nr, 0x40)
-        b50, b51 = int(nr[0x50]), int(nr[0x51])
-        if not (_finite_vec3(wpos) and math.isfinite(s34) and math.isfinite(s38)):
-            continue
-        dx = wpos[0] - own_pos[0]
-        dy = wpos[1] - own_pos[1]
-        dz = wpos[2] - own_pos[2]
-        lx = dx * our_right[0] + dy * our_right[1] + dz * our_right[2]
-        ly = dx * our_up[0] + dy * our_up[1] + dz * our_up[2]
-        lz = dx * our_fwd[0] + dy * our_fwd[1] + dz * our_fwd[2]
-        d = math.sqrt(lx * lx + ly * ly + lz * lz)
-        if not (math.isfinite(d) and d > 1e-2):
-            continue
-        ux, uy, uz = lx / d, ly / d, lz / d
-        off_deg = math.degrees(math.acos(max(-1.0, min(1.0, uz))))
-        nodes.append(GunsightNode(
-            node_id=wid,
-            active=act,
-            visible=vis,
-            mode=(b50, b51),
-            scale=(float(s34), float(s38)),
-            distance_m=d,
-            unit_xyz=(ux, uy, uz),
-            off_axis_deg=off_deg,
-        ))
+        node_blobs = _read_batch_chunked(
+            session,
+            [(nd, 0x58, src_slot, nd, 0x58) for nd, src_slot, _par_nd in wave],
+        )
+        next_frontier: list[tuple[int, int, int]] = []
+        for (nd, _src_slot, _par_nd), nr in zip(wave, node_blobs):
+            if len(nr) < 0x54:
+                continue
+            lp, rp = struct.unpack_from('<2Q', nr, 0x00)
+            if _is_plausible_user_ptr(lp) and lp != sentinel:
+                next_frontier.append((lp, nd + 0x00, nd))
+            if _is_plausible_user_ptr(rp) and rp != sentinel:
+                next_frontier.append((rp, nd + 0x08, nd))
+
+            act = bool(nr[0x30])
+            vis = bool(nr[0x31])
+            if not (act and vis):
+                continue
+            vis_node_addrs.append(nd)
+            wid = struct.unpack_from('<I', nr, 0x20)[0]
+            s34, s38 = struct.unpack_from('<2f', nr, 0x34)
+            wpos = struct.unpack_from('<3f', nr, 0x40)
+            b50, b51 = int(nr[0x50]), int(nr[0x51])
+            if not (_finite_vec3(wpos) and math.isfinite(s34) and math.isfinite(s38)):
+                continue
+            dx = wpos[0] - own_pos[0]
+            dy = wpos[1] - own_pos[1]
+            dz = wpos[2] - own_pos[2]
+            lx = dx * our_right[0] + dy * our_right[1] + dz * our_right[2]
+            ly = dx * our_up[0] + dy * our_up[1] + dz * our_up[2]
+            lz = dx * our_fwd[0] + dy * our_fwd[1] + dz * our_fwd[2]
+            d = math.sqrt(lx * lx + ly * ly + lz * lz)
+            if not (math.isfinite(d) and d > 1e-2):
+                continue
+            ux, uy, uz = lx / d, ly / d, lz / d
+            off_deg = math.degrees(math.acos(max(-1.0, min(1.0, uz))))
+            nodes.append(GunsightNode(
+                node_id=wid,
+                active=act,
+                visible=vis,
+                mode=(b50, b51),
+                scale=(float(s34), float(s38)),
+                distance_m=d,
+                unit_xyz=(ux, uy, uz),
+                off_axis_deg=off_deg,
+            ))
+        frontier = next_frontier
 
     classified = classify_gunsight_nodes(
         tuple(nodes),
@@ -410,10 +430,15 @@ def read_gunsight_in_open_packet(
             cache.gunsight_last_walk_mono = now_m
             if hasattr(cache, 'gunsight_last_locked_handle'):
                 cache.gunsight_last_locked_handle = locked_handle
-        elif not nodes or (target_is_dynamic and classified.lead_unit_xyz is None):
-            # Force a full RB-tree walk on next frame if cached subset missed a newly visible lead node
+        elif not nodes:
             cache.gunsight_cached_nodes = ()
             cache.gunsight_last_walk_mono = -1e9
+        elif target_is_dynamic and classified.lead_unit_xyz is None:
+            elapsed = now_m - float(getattr(cache, 'gunsight_last_walk_mono', -1e9))
+            if elapsed < 0.0 or elapsed >= _DYNAMIC_NO_LEAD_REWALK_COOLDOWN_S:
+                # Re-walk RB-tree at bounded intervals so newly visible lead nodes appear without thrashing
+                cache.gunsight_cached_nodes = ()
+                cache.gunsight_last_walk_mono = -1e9
 
     return classified
 
@@ -432,6 +457,7 @@ def read_gunsight_snapshot(
     locked_handle: int = 0,
     target_is_dynamic: bool = False,
     cache: Any | None = None,
+    now_mono: float | None = None,
 ) -> GunsightSnapshot | None:
     """Read live 3D gunsight nodes in an isolated bounded fast packet (fail-closed)."""
     if session is None or 'gunsight_pool_rva' not in recipe:
@@ -464,6 +490,7 @@ def read_gunsight_snapshot(
             locked_handle=locked_handle,
             target_is_dynamic=target_is_dynamic,
             cache=cache,
+            now_mono=now_mono,
         )
         validated = _end_packet(session)
         packet_open = False

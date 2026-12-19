@@ -11,6 +11,12 @@ from native.menu_watch_probe import PacketAnchorChanged
 from native.module_watch import ModuleWatchReads
 from native.scaleform.dom import _clean_hud_text, _collect_named_texts, _display_node_for_ref
 from native.scaleform.focus_format import _clean_text_token
+from native.scaleform.hud._fast_root import (
+    _batch_fields,
+    _batch_refs,
+    capture_hud_fast_entry,
+    validate_hud_roots_fast,
+)
 from native.scaleform.hud.compass_math import (
     CARGO_SCOOP_DEFAULT_CENTRAL_HEIGHT,
     CARGO_SCOOP_DEFAULT_CENTRAL_WIDTH,
@@ -210,186 +216,257 @@ def read_compass_state(
     packet_end = None
     failed = False
 
-    try:
-        registry = read_ui_scheduler_components(
-            io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
-            recheck=False,
-        )
-        seen: set[int] = set()
-        comps = registry['components']
-        order = list(range(len(comps)))
-        if (cache is not None and cache.gauge_component_index is not None
-                and 0 <= cache.gauge_component_index < len(comps)):
-            idx0 = cache.gauge_component_index
-            order = [idx0] + [i for i in order if i != idx0]
-        for comp_idx in order:
-            comp = comps[comp_idx]
-            if found_gauge:
-                break
-            group = _read_registered_resources_fast(io, session.module_base, comp)
-            if not group['settled']:
-                continue
-            mgr = number(group['manager'])
-            verified_holders = _validate_group_non_target_holders(
-                io, cache, group['resources'], _COMPASS_APP_CLASSES, seen,
-            )
-            for row in _sort_compass_resources(group['resources'], cache):
-                res = number(row['resource'])
-                if res in seen:
-                    continue
-                seen.add(res)
-                if cache is not None and verified_holders and res in verified_holders:
-                    pre_cls = cache.get_resource_class(res)
-                    if pre_cls is not None and pre_cls not in _COMPASS_APP_CLASSES:
-                        if found_gauge:
-                            break
-                        continue
-                graph = DiscoveryPacket(io, session.module_base)
+    def _read_gauge_panel(graph: DiscoveryPacket, root: dict) -> None:
+        nonlocal found_gauge, cmp_visible, prev_dir, raw_x, raw_y
+        nonlocal scoop_visible, scoop_canister_visible, scoop_icon_has_xy
+        nonlocal scoop_raw_x, scoop_raw_y, scoop_width, scoop_height
+        nonlocal scoop_cwidth, scoop_cheight, scoop_warning
+        nonlocal scoop_target_name, scoop_target_dist, has_locked_target, loc_ptr_result
+
+        found_gauge = True
+        crefs = _batch_refs(graph, root, ('_content', 'content'), cache, single_fn=_read_reference_fast)
+        content = crefs.get('_content') or crefs.get('content')
+        if content is None:
+            return
+
+        cmp_ref = _read_reference_fast(graph, content, 'compass', cache)
+        if cmp_ref is not None:
+            cmp_visible = cmp_ref.get('own_visible') is not False
+            pdir = _read_field_fast(graph, cmp_ref, '_prevDir', 'int32', cache)
+            prev_dir = int(pdir) if isinstance(pdir, int) else 0
+            # _prevDir: 1=front orange, 2=front cyan (FSD/Escape Vector),
+            #           3=behind orange, 4=behind cyan (FSD/Escape Vector).
+            if cmp_visible and prev_dir in (1, 2, 3, 4):
                 try:
-                    chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
-                    root_addr = number(chain['root'])
-                    holder_addr = number(chain['holder']) if 'holder' in chain else None
-                    if cache is not None:
-                        prev_root = cache.resource_roots.get(res)
-                        prev_holder = cache.resource_holders.get(res)
-                        if ((prev_root is not None and prev_root != root_addr)
-                                or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
-                            cache.invalidate_resource(res, clear_traits=True)
-                        cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
-                        if cached_cls is not None and cached_cls not in _COMPASS_APP_CLASSES:
-                            continue
-                    root = graph.from_display(root_addr, number(chain['root_owner_slot']))
-                    cls = _cached_class_name(graph, root, cache)
-                    if cache is not None:
-                        cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
+                    ptr_ref = _read_reference_fast(graph, cmp_ref, 'pointer', cache)
+                    if ptr_ref is None:
+                        cmp_visible = False
+                    else:
+                        pdisp = ptr_ref.get('display')
+                        pas3 = ptr_ref.get('as3')
+                        if pdisp and pas3:
+                            geom_ptr_raw = io.read(
+                                pdisp + _DISPLAY_GEOM_PTR_OFFSET, 8, pas3 + 0x88, pdisp, 0xe8,
+                            )
+                            geom_addr = struct.unpack('<Q', geom_ptr_raw)[0]
+                            if geom_addr and not (geom_addr & 7):
+                                xy_raw = io.read(geom_addr, 8, pdisp + _DISPLAY_GEOM_PTR_OFFSET, geom_addr, 0x18)
+                                raw_x, raw_y = struct.unpack('<2i', xy_raw)
                 except (NativeReadError, UIReadAborted, PacketAnchorChanged):
                     raise
                 except Exception:
-                    continue
+                    cmp_visible = False
 
-                if cls == 'TargetSightsApp':
-                    found_target_sights = True
-                    if not (cmp_visible and prev_dir in (1, 2, 3, 4)) and not scoop_visible and not has_locked_target:
-                        loc_ptr_result = _read_location_pointer(graph, io, root, root_addr, cache)
-                    if found_gauge:
-                        break
-                    continue
+        if not (cmp_visible and prev_dir in (1, 2, 3, 4)):
+            try:
+                cs_ref = _read_reference_fast(graph, content, 'cargoScoop', cache)
+                if cs_ref is not None and cs_ref.get('own_visible') is not False:
+                    scoop_visible = True
+                    cs_vals = _batch_fields(
+                        graph, cs_ref,
+                        (('_width', 'number'), ('_height', 'number'),
+                         ('_centralWidth', 'number'), ('_centralHeight', 'number')),
+                        cache, single_fn=_read_field_fast,
+                    )
+                    w_val = cs_vals.get('_width')
+                    h_val = cs_vals.get('_height')
+                    cw_val = cs_vals.get('_centralWidth')
+                    ch_val = cs_vals.get('_centralHeight')
+                    if isinstance(w_val, (int, float)) and w_val > 1.0:
+                        scoop_width = float(w_val)
+                    if isinstance(h_val, (int, float)) and h_val > 1.0:
+                        scoop_height = float(h_val)
+                    if isinstance(cw_val, (int, float)) and cw_val > 1.0:
+                        scoop_cwidth = float(cw_val)
+                    if isinstance(ch_val, (int, float)) and ch_val > 1.0:
+                        scoop_cheight = float(ch_val)
 
-                if cls != 'CockpitGaugePanelApp':
-                    continue
-
-                found_gauge = True
-                if cache is not None:
-                    cache.gauge_component_index = comp_idx
-                content = None
-                for fld in ('_content', 'content'):
-                    content = _read_reference_fast(graph, root, fld, cache)
-                    if content is not None:
-                        break
-                if content is None:
-                    break
-
-                cmp_ref = _read_reference_fast(graph, content, 'compass', cache)
-                if cmp_ref is not None:
-                    cmp_visible = cmp_ref.get('own_visible') is not False
-                    pdir = _read_field_fast(graph, cmp_ref, '_prevDir', 'int32', cache)
-                    prev_dir = int(pdir) if isinstance(pdir, int) else 0
-                    # _prevDir: 1=front orange, 2=front cyan (FSD/Escape Vector),
-                    #           3=behind orange, 4=behind cyan (FSD/Escape Vector).
-                    if cmp_visible and prev_dir in (1, 2, 3, 4):
-                        try:
-                            ptr_ref = _read_reference_fast(graph, cmp_ref, 'pointer', cache)
-                            if ptr_ref is None:
-                                cmp_visible = False
-                            else:
-                                pdisp = ptr_ref.get('display')
-                                pas3 = ptr_ref.get('as3')
-                                if pdisp and pas3:
-                                    geom_ptr_raw = io.read(
-                                        pdisp + _DISPLAY_GEOM_PTR_OFFSET, 8, pas3 + 0x88, pdisp, 0xe8,
+                    cs_refs = _batch_refs(graph, cs_ref, ('canisterBox', 'info'), cache, single_fn=_read_reference_fast)
+                    cbox_ref = cs_refs.get('canisterBox')
+                    if cbox_ref is not None:
+                        cbox_vis = cbox_ref.get('own_visible') is not False
+                        cb_disp = cbox_ref.get('display')
+                        if cb_disp and cb_disp in graph.nodes:
+                            cb_node = _display_node_with_name(graph, cb_disp, path=[])
+                            for ch in graph.menu.children(cb_node)[:8]:
+                                if ch.get('own_visible') is False:
+                                    continue
+                                if ch.get('name') == 'canisterIcon' or ch.get('kind') == 'container':
+                                    icon_disp = ch['address']
+                                    icon_slot = ch['owner_slot']
+                                    gptr_raw = io.read(
+                                        icon_disp + _DISPLAY_GEOM_PTR_OFFSET, 8, icon_slot, icon_disp, 0xe8,
                                     )
-                                    geom_addr = struct.unpack('<Q', geom_ptr_raw)[0]
-                                    if geom_addr and not (geom_addr & 7):
-                                        xy_raw = io.read(geom_addr, 8, pdisp + _DISPLAY_GEOM_PTR_OFFSET, geom_addr, 0x18)
-                                        raw_x, raw_y = struct.unpack('<2i', xy_raw)
-                        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                            raise
-                        except Exception:
-                            cmp_visible = False
+                                    gptr = struct.unpack('<Q', gptr_raw)[0]
+                                    if gptr and not (gptr & 7):
+                                        xy_raw = io.read(
+                                            gptr, 8, icon_disp + _DISPLAY_GEOM_PTR_OFFSET, gptr, 0x18,
+                                        )
+                                        scoop_raw_x, scoop_raw_y = struct.unpack('<2i', xy_raw)
+                                        scoop_icon_has_xy = True
+                                        if cbox_vis:
+                                            scoop_canister_visible = True
+                                    break
 
-                if not (cmp_visible and prev_dir in (1, 2, 3, 4)):
-                    try:
-                        cs_ref = _read_reference_fast(graph, content, 'cargoScoop', cache)
-                        if cs_ref is not None and cs_ref.get('own_visible') is not False:
-                            scoop_visible = True
-                            w_val = _read_field_fast(graph, cs_ref, '_width', 'number', cache)
-                            h_val = _read_field_fast(graph, cs_ref, '_height', 'number', cache)
-                            cw_val = _read_field_fast(graph, cs_ref, '_centralWidth', 'number', cache)
-                            ch_val = _read_field_fast(graph, cs_ref, '_centralHeight', 'number', cache)
-                            if isinstance(w_val, (int, float)) and w_val > 1.0:
-                                scoop_width = float(w_val)
-                            if isinstance(h_val, (int, float)) and h_val > 1.0:
-                                scoop_height = float(h_val)
-                            if isinstance(cw_val, (int, float)) and cw_val > 1.0:
-                                scoop_cwidth = float(cw_val)
-                            if isinstance(ch_val, (int, float)) and ch_val > 1.0:
-                                scoop_cheight = float(ch_val)
+                    info_ref = cs_refs.get('info')
+                    if (info_ref is not None and info_ref.get('own_visible') is not False
+                            and info_ref.get('display') in graph.nodes):
+                        info_node = _display_node_with_name(graph, info_ref['display'], path=[])
+                        for _fname, raw_txt in _collect_named_texts(graph, info_node, max_nodes=8):
+                            cleaned = _clean_text_token(raw_txt)
+                            if cleaned:
+                                scoop_warning = cleaned
+                                break
 
-                            cbox_ref = _read_reference_fast(graph, cs_ref, 'canisterBox', cache)
-                            if cbox_ref is not None:
-                                cbox_vis = cbox_ref.get('own_visible') is not False
-                                cb_disp = cbox_ref.get('display')
-                                if cb_disp and cb_disp in graph.nodes:
-                                    cb_node = _display_node_with_name(graph, cb_disp, path=[])
-                                    for ch in graph.menu.children(cb_node)[:8]:
-                                        if ch.get('own_visible') is False:
-                                            continue
-                                        if ch.get('name') == 'canisterIcon' or ch.get('kind') == 'container':
-                                            icon_disp = ch['address']
-                                            icon_slot = ch['owner_slot']
-                                            gptr_raw = io.read(
-                                                icon_disp + _DISPLAY_GEOM_PTR_OFFSET, 8, icon_slot, icon_disp, 0xe8,
-                                            )
-                                            gptr = struct.unpack('<Q', gptr_raw)[0]
-                                            if gptr and not (gptr & 7):
-                                                xy_raw = io.read(
-                                                    gptr, 8, icon_disp + _DISPLAY_GEOM_PTR_OFFSET, gptr, 0x18,
-                                                )
-                                                scoop_raw_x, scoop_raw_y = struct.unpack('<2i', xy_raw)
-                                                scoop_icon_has_xy = True
-                                                if cbox_vis:
-                                                    scoop_canister_visible = True
-                                            break
+                    scoop_target_name, _tgt_type, scoop_target_dist = _read_target_panel_summary(
+                        graph, content, cache,
+                    )
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                scoop_visible = False
+        if not (cmp_visible and prev_dir in (1, 2, 3, 4)) and not scoop_visible:
+            try:
+                locked_name, _locked_type, _locked_dist = _read_target_panel_summary(graph, content, cache)
+                if locked_name:
+                    has_locked_target = True
+                    loc_ptr_result = None
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                pass
 
-                            info_ref = _read_reference_fast(graph, cs_ref, 'info', cache)
-                            if (info_ref is not None and info_ref.get('own_visible') is not False
-                                    and info_ref.get('display') in graph.nodes):
-                                info_node = _display_node_with_name(graph, info_ref['display'], path=[])
-                                for _fname, raw_txt in _collect_named_texts(graph, info_node, max_nodes=8):
-                                    cleaned = _clean_text_token(raw_txt)
-                                    if cleaned:
-                                        scoop_warning = cleaned
-                                        break
-
-                            scoop_target_name, _tgt_type, scoop_target_dist = _read_target_panel_summary(
-                                graph, content, cache,
-                            )
-                    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                        raise
-                    except Exception:
-                        scoop_visible = False
-                if not (cmp_visible and prev_dir in (1, 2, 3, 4)) and not scoop_visible:
-                    try:
-                        locked_name, _locked_type, _locked_dist = _read_target_panel_summary(graph, content, cache)
-                        if locked_name:
-                            has_locked_target = True
-                            loc_ptr_result = None
-                    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                        raise
-                    except Exception:
-                        pass
-                if (cmp_visible and prev_dir in (1, 2, 3, 4)) or scoop_visible or has_locked_target or found_target_sights:
+    try:
+        fast_hit = validate_hud_roots_fast(
+            io, session.module_base, cache, 'compass',
+            read_chain_fn=_read_resource_chain_fast,
+            class_name_fn=_cached_class_name,
+            packet_cls=DiscoveryPacket,
+        )
+        if fast_hit is not None:
+            gauge_tgts = [t for t in fast_hit['targets'] if t['cls'] == 'CockpitGaugePanelApp']
+            sights_tgts = [t for t in fast_hit['targets'] if t['cls'] == 'TargetSightsApp']
+            for tgt in gauge_tgts:
+                _read_gauge_panel(tgt['graph'], tgt['root'])
+                break
+            if (sights_tgts and not (cmp_visible and prev_dir in (1, 2, 3, 4))
+                    and not scoop_visible and not has_locked_target):
+                stgt = sights_tgts[0]
+                loc_ptr_result = _read_location_pointer(
+                    stgt['graph'], io, stgt['root'], stgt['root_addr'], cache,
+                )
+        else:
+            registry = read_ui_scheduler_components(
+                io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
+                recheck=False,
+            )
+            seen: set[int] = set()
+            all_settled = True
+            scan_clean = True
+            broke_early = False
+            need_fast_seed = (
+                cache is not None
+                and 'compass' not in cache.hud_roots_fast
+                and callable(getattr(io, 'read_many', None))
+                and callable(getattr(io, 'module_read', None))
+                and getattr(getattr(io, 'session', None), 'supports_read_batch', False) is True
+            )
+            fast_targets: list[dict] = []
+            try:
+                io._button_group_meta = {}
+            except Exception:
+                pass
+            comps = registry['components']
+            order = list(range(len(comps)))
+            if (cache is not None and cache.gauge_component_index is not None
+                    and 0 <= cache.gauge_component_index < len(comps)):
+                idx0 = cache.gauge_component_index
+                order = [idx0] + [i for i in order if i != idx0]
+            for comp_idx in order:
+                comp = comps[comp_idx]
+                if found_gauge and (found_target_sights or not need_fast_seed):
+                    broke_early = True
                     break
+                group = _read_registered_resources_fast(io, session.module_base, comp)
+                if not group['settled']:
+                    all_settled = False
+                    continue
+                mgr = number(group['manager'])
+                verified_holders = _validate_group_non_target_holders(
+                    io, cache, group['resources'], _COMPASS_APP_CLASSES, seen,
+                )
+                for row in _sort_compass_resources(group['resources'], cache):
+                    res = number(row['resource'])
+                    if res in seen:
+                        continue
+                    seen.add(res)
+                    if cache is not None and verified_holders and res in verified_holders:
+                        pre_cls = cache.get_resource_class(res)
+                        if pre_cls is not None and pre_cls not in _COMPASS_APP_CLASSES:
+                            if found_gauge and (found_target_sights or not need_fast_seed):
+                                broke_early = True
+                                break
+                            continue
+                    graph = DiscoveryPacket(io, session.module_base)
+                    try:
+                        chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
+                        root_addr = number(chain['root'])
+                        holder_addr = number(chain['holder']) if 'holder' in chain else None
+                        if cache is not None:
+                            prev_root = cache.resource_roots.get(res)
+                            prev_holder = cache.resource_holders.get(res)
+                            if ((prev_root is not None and prev_root != root_addr)
+                                    or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
+                                cache.invalidate_resource(res, clear_traits=True)
+                            cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
+                            if cached_cls is not None and cached_cls not in _COMPASS_APP_CLASSES:
+                                continue
+                        root = graph.from_display(root_addr, number(chain['root_owner_slot']))
+                        cls = _cached_class_name(graph, root, cache)
+                        if cache is not None:
+                            cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
+                    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                        raise
+                    except Exception:
+                        scan_clean = False
+                        continue
+
+                    if cls == 'TargetSightsApp':
+                        found_target_sights = True
+                        fast_targets.append({
+                            'comp_idx': comp_idx, 'res': res, 'node_addr': number(row['node']),
+                            'mgr': mgr, 'expected_root': root_addr, 'expected_holder': holder_addr,
+                            'expected_cls': cls,
+                        })
+                        if not (cmp_visible and prev_dir in (1, 2, 3, 4)) and not scoop_visible and not has_locked_target:
+                            loc_ptr_result = _read_location_pointer(graph, io, root, root_addr, cache)
+                        if found_gauge:
+                            break
+                        continue
+
+                    if cls != 'CockpitGaugePanelApp':
+                        continue
+
+                    fast_targets.append({
+                        'comp_idx': comp_idx, 'res': res, 'node_addr': number(row['node']),
+                        'mgr': mgr, 'expected_root': root_addr, 'expected_holder': holder_addr,
+                        'expected_cls': cls,
+                    })
+                    if cache is not None:
+                        cache.gauge_component_index = comp_idx
+                    _read_gauge_panel(graph, root)
+                    if (found_target_sights or not need_fast_seed) and (
+                        (cmp_visible and prev_dir in (1, 2, 3, 4)) or scoop_visible or has_locked_target or found_target_sights
+                    ):
+                        broke_early = True
+                        break
+            if cache is not None and all_settled and scan_clean and found_gauge and fast_targets and (found_target_sights or not broke_early):
+                entry = capture_hud_fast_entry(
+                    io, session.module_base, registry, fast_targets,
+                    all_settled=all_settled, missing_optional=(not found_target_sights),
+                )
+                if entry is not None:
+                    cache.hud_roots_fast['compass'] = entry
     except BaseException:
         failed = True
         raise

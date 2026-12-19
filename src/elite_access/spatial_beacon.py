@@ -15,18 +15,23 @@ Implements the user-approved A-option audio design:
 from __future__ import annotations
 
 import atexit
-import io
 import math
-import struct
 import threading
 import time
-import wave
 from typing import Any, Callable
 
+from ._spatial_synth import (
+    DEFAULT_BASE_HZ,
+    DEFAULT_UPPER_AIR,
+    SAMPLE_RATE,
+    _elevation_pitch_bend,
+    _encode_wav_mono,
+    _enhance_near_center_vector,
+    synth_ascending_two_tone,
+    synth_thick_solid_tone,
+)
 
-SAMPLE_RATE = 44100
-DEFAULT_BASE_HZ = 155
-DEFAULT_UPPER_AIR = 0.012
+
 DEFAULT_RADIUS = 2.0
 ALIGN_ENTER_DEG = 6.5
 ALIGN_EXIT_DEG = 9.5
@@ -36,117 +41,6 @@ CHIME_GAIN = 0.68
 REAR_PULSE_PERIOD_S = 0.42
 REAR_PULSE_ON_S = 0.14
 REAR_PITCH_SCALE = 0.84
-
-
-def _enhance_near_center_vector(vec: tuple[float, float, float], in_front: bool) -> tuple[float, float, float]:
-    """Gently magnify small front-hemisphere angles so 8-15 deg off-center is unmistakable."""
-    vx, vy, vz = vec
-    if not in_front:
-        return (vx, vy, vz)
-    lat = math.hypot(vx, vz)
-    if lat < 1e-4:
-        return (0.0, 1.0, 0.0)
-    ang = math.acos(max(-1.0, min(1.0, vy)))  # 0 .. pi/2
-    norm = min(1.0, ang / (math.pi * 0.5))
-    boosted_ang = (norm ** 0.72) * (math.pi * 0.5)
-    scale = math.sin(boosted_ang) / lat
-    return (vx * scale, math.cos(boosted_ang), vz * scale)
-
-
-def _elevation_pitch_bend(el_deg: float) -> float:
-    """Non-linear pitch curve (+-38%) so slight up/down angles are immediately distinguishable."""
-    clamped = max(-90.0, min(90.0, float(el_deg)))
-    if abs(clamped) < 0.5:
-        return 1.0
-    sign = 1.0 if clamped > 0.0 else -1.0
-    mag = (abs(clamped) / 90.0) ** 0.72
-    return max(0.68, min(1.42, 1.0 + sign * mag * 0.38))
-
-
-def _encode_wav_mono(samples: list[float], *, sample_rate: int = SAMPLE_RATE, peak_target: float = 0.78) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, 'wb') as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        peak = max((abs(s) for s in samples), default=1.0) or 1.0
-        scale = peak_target / peak
-        pcm = bytearray(len(samples) * 2)
-        pack_into = struct.pack_into
-        for idx, s in enumerate(samples):
-            v = max(-1.0, min(1.0, s * scale))
-            pack_into('<h', pcm, idx * 2, int(v * 32767))
-        wf.writeframes(bytes(pcm))
-    return bytes(buf.getvalue())
-
-
-def synth_thick_solid_tone(
-    base_hz: int = DEFAULT_BASE_HZ,
-    *,
-    upper_air: float = DEFAULT_UPPER_AIR,
-    sample_rate: int = SAMPLE_RATE,
-) -> bytes:
-    """Synthesize a seamless 1.0s exact-period thick, rounded harmonic solid tone (A-option)."""
-    n = sample_rate  # 1.0s exact -> every integer frequency completes whole cycles (zero loop seam).
-    two_pi = 2.0 * math.pi
-    harmonics = (
-        (1, 0.70),
-        (2, 0.42),
-        (3, 0.22),
-        (4, 0.11),
-        (5, 0.055),
-        (6, 0.032),
-        (8, upper_air * 1.4),
-        (11, upper_air * 1.0),
-        (15, upper_air * 0.65),
-        (20, upper_air * 0.40),
-    )
-    samples = [0.0] * n
-    f_det1 = base_hz + 1
-    f_det2 = base_hz * 2 - 1
-    for i in range(n):
-        t = i / sample_rate
-        v = 0.22 * math.sin(two_pi * f_det1 * t) + 0.14 * math.sin(two_pi * f_det2 * t)
-        for mult, amp in harmonics:
-            v += amp * math.sin(two_pi * (base_hz * mult) * t)
-        samples[i] = v
-    return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.72)
-
-
-def synth_ascending_two_tone(*, sample_rate: int = SAMPLE_RATE) -> bytes:
-    """Synthesize a gentle, low-fatigue warm harmonic alignment chime (G4 -> D5).
-
-    Distinct from the 262 Hz docking triad and 330 Hz horizon beacon, using
-    raised-cosine soft attack/release and rapidly damped upper partials so
-    repeated target locks never cause listening fatigue.
-    """
-    dur = 0.42
-    n = int(sample_rate * dur)
-    samples = [0.0] * n
-    two_pi = 2.0 * math.pi
-    notes = ((0.0, 392.00, 0.19), (0.115, 587.33, 0.29))
-    for start_t, f0, ndur in notes:
-        s0 = int(start_t * sample_rate)
-        sn = int(ndur * sample_rate)
-        att = max(1, int(0.022 * sample_rate))
-        rel = max(1, int(0.095 * sample_rate))
-        for j in range(sn):
-            idx = s0 + j
-            if idx >= n:
-                break
-            t = j / sample_rate
-            env = math.exp(-4.2 * t)
-            if j < att:
-                env *= 0.5 * (1.0 - math.cos(math.pi * j / att))
-            elif j > sn - rel:
-                env *= 0.5 * (1.0 - math.cos(math.pi * (sn - j) / rel))
-            v = (
-                0.86 * math.sin(two_pi * f0 * t)
-                + 0.11 * math.exp(-8.0 * t) * math.sin(two_pi * f0 * 2.0 * t)
-                + 0.025 * math.exp(-14.0 * t) * math.sin(two_pi * f0 * 3.0 * t)
-            )
-            samples[idx] += v * env
-    return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.62)
 
 
 _SYNTHIZER_LOCK = threading.Lock()
@@ -480,10 +374,27 @@ class SpatialCompassBeacon:
         self._thread = threading.Thread(target=self._audio_loop, name='elite-spatial-beacon', daemon=True)
         self._thread.start()
 
+    def _is_stale_locked(self, now_ns: int | None = None) -> bool:
+        if self._last_compass_ns is None:
+            return True
+        ts = time.monotonic_ns() if now_ns is None else now_ns
+        return (ts - self._last_compass_ns) > STALE_TIMEOUT_NS
+
     def _should_tick_locked(self) -> bool:
         if self._closed or self._stop.is_set() or self._backend_error is not None:
             return False
-        return self._enabled or self._cur_gain > 0.0
+        if self._pending_chime or self._cur_gain > 0.0:
+            return True
+        if not self._enabled:
+            return False
+        if self._backend is None:
+            return True
+        return (
+            self._context_allows_audio_locked()
+            and self._target_active
+            and not self._is_stale_locked()
+            and not self._yield_to_crosshair
+        )
 
     @property
     def enabled(self) -> bool:
@@ -500,6 +411,15 @@ class SpatialCompassBeacon:
         want = bool(enabled)
         if not want:
             with self._cond:
+                changed = (
+                    self._enabled
+                    or self._locked_aligned
+                    or self._pending_chime
+                    or self._suppress_lock_chime
+                    or self._target_duck_scale != 1.0
+                    or self._cur_duck_scale != 1.0
+                    or self._cur_gain != 0.0
+                )
                 self._enabled = False
                 self._locked_aligned = False
                 self._pending_chime = False
@@ -507,10 +427,15 @@ class SpatialCompassBeacon:
                 self._target_duck_scale = 1.0
                 self._cur_duck_scale = 1.0
                 self._cur_gain = 0.0
-                self._cond.notify_all()
+                if changed:
+                    self._cond.notify_all()
             with self._backend_lock:
                 with self._lock:
-                    backend = self._backend if (not self._enabled and not self._closed and self._backend_error is None) else None
+                    backend = (
+                        self._backend
+                        if (changed and not self._enabled and not self._closed and self._backend_error is None)
+                        else None
+                    )
                 if backend is not None:
                     try:
                         backend.set_solid((0.0, self._radius, 0.0), 0.0, 1.0)
@@ -535,11 +460,15 @@ class SpatialCompassBeacon:
             if self._closed or self._backend_error is not None:
                 self._enabled = False
                 return False
+            was_ticking = self._should_tick_locked()
+            was_enabled = self._enabled
             self._enabled = True
             self._locked_aligned = False
             self._pending_chime = False
             self._ensure_thread_locked()
-            self._cond.notify_all()
+            now_ticking = self._should_tick_locked()
+            if (not was_ticking and now_ticking) or (not was_enabled and now_ticking):
+                self._cond.notify_all()
             return True
 
     def toggle(self) -> bool:
@@ -555,7 +484,9 @@ class SpatialCompassBeacon:
         dashboard_open: bool | None = None,
         foreground: bool | None = None,
     ) -> None:
-        with self._lock:
+        with self._cond:
+            was_ticking = self._should_tick_locked()
+            prev = (self._docked, self._gui_focus, self._dashboard_open, self._foreground)
             if docked is not None:
                 self._docked = bool(docked)
             if gui_focus is not None or docked is not None:
@@ -567,6 +498,10 @@ class SpatialCompassBeacon:
             if not self._context_allows_audio_locked():
                 self._locked_aligned = False
                 self._pending_chime = False
+            changed = (self._docked, self._gui_focus, self._dashboard_open, self._foreground) != prev
+            now_ticking = self._should_tick_locked()
+            if (was_ticking != now_ticking) or (changed and now_ticking):
+                self._cond.notify_all()
 
     def _context_allows_audio_locked(self) -> bool:
         if not self._enabled or self._docked or self._dashboard_open or not self._foreground:
@@ -581,27 +516,48 @@ class SpatialCompassBeacon:
             clamped = max(0.25, min(1.0, float(scale)))
         else:
             clamped = 1.0
-        with self._lock:
-            self._target_duck_scale = clamped
+        with self._cond:
+            if clamped != self._target_duck_scale:
+                self._target_duck_scale = clamped
+                if self._should_tick_locked():
+                    self._cond.notify_all()
 
     def set_combat_state(self, *, pursuit: bool = False, yield_to_crosshair: bool = False) -> None:
         """Switch between navigation (silence-on-align) and combat pursuit / crosshair yield."""
-        with self._lock:
-            self._combat_pursuit = bool(pursuit)
-            self._yield_to_crosshair = bool(yield_to_crosshair)
+        with self._cond:
+            was_ticking = self._should_tick_locked()
+            p = bool(pursuit)
+            y = bool(yield_to_crosshair)
+            changed = (p != self._combat_pursuit) or (y != self._yield_to_crosshair)
+            self._combat_pursuit = p
+            self._yield_to_crosshair = y
             if self._combat_pursuit or self._yield_to_crosshair:
                 self._locked_aligned = False
                 self._pending_chime = False
+            now_ticking = self._should_tick_locked()
+            if (was_ticking != now_ticking) or (changed and now_ticking):
+                self._cond.notify_all()
 
     def update_compass(self, snapshot, *, suppress_lock_chime: bool = False) -> None:
         """Feed a fresh CompassSnapshot from UIProvider (or None when unavailable)."""
-        with self._lock:
+        with self._cond:
             now_ns = time.monotonic_ns()
+            was_ticking = self._should_tick_locked()
+            was_chime = self._pending_chime
             if snapshot is None or not getattr(snapshot, 'active', False):
+                changed = (
+                    self._target_active
+                    or self._locked_aligned
+                    or self._pending_chime
+                    or self._suppress_lock_chime
+                )
                 self._target_active = False
                 self._locked_aligned = False
                 self._pending_chime = False
                 self._suppress_lock_chime = False
+                now_ticking = self._should_tick_locked()
+                if (was_ticking != now_ticking) or (changed and now_ticking):
+                    self._cond.notify_all()
                 return
             was_active = self._target_active
             self._target_active = True
@@ -619,22 +575,25 @@ class SpatialCompassBeacon:
                 # Combat never silences on alignment or plays the navigation chime.
                 self._locked_aligned = False
                 self._pending_chime = False
-                return
-
-            off_deg = float(getattr(snapshot, 'off_axis_deg', 180.0))
-            if self._suppress_lock_chime:
-                # While curving around a collider detour, keep guiding smoothly without
-                # firing the final-destination lock chime prematurely.
-                self._locked_aligned = False
-                self._pending_chime = False
-            elif self._locked_aligned:
-                if not in_front or off_deg > self._align_exit_deg:
-                    self._locked_aligned = False
             else:
-                if in_front and off_deg <= self._align_enter_deg:
-                    self._locked_aligned = True
-                    if self._context_allows_audio_locked():
-                        self._pending_chime = True
+                off_deg = float(getattr(snapshot, 'off_axis_deg', 180.0))
+                if self._suppress_lock_chime:
+                    # While curving around a collider detour, keep guiding smoothly without
+                    # firing the final-destination lock chime prematurely.
+                    self._locked_aligned = False
+                    self._pending_chime = False
+                elif self._locked_aligned:
+                    if not in_front or off_deg > self._align_exit_deg:
+                        self._locked_aligned = False
+                else:
+                    if in_front and off_deg <= self._align_enter_deg:
+                        self._locked_aligned = True
+                        if self._context_allows_audio_locked():
+                            self._pending_chime = True
+
+            now_ticking = self._should_tick_locked()
+            if (was_ticking != now_ticking) or (not was_chime and self._pending_chime):
+                self._cond.notify_all()
 
     def step_once(self) -> None:
         """Advance smoothing & backend audio by one tick (also callable directly in tests)."""
@@ -654,10 +613,7 @@ class SpatialCompassBeacon:
                 backend = self._backend
                 if backend is None or self._closed or self._backend_error is not None:
                     return
-                stale = (
-                    self._last_compass_ns is None
-                    or (time.monotonic_ns() - self._last_compass_ns) > STALE_TIMEOUT_NS
-                )
+                stale = self._is_stale_locked()
                 can_play = (
                     self._context_allows_audio_locked()
                     and self._target_active

@@ -21,10 +21,11 @@ from native.scaleform.memory import (
     _read_dynamic_object_strings,
     _read_field_fast,
     _read_reference_fast,
-    _read_string_field_fast,
+    _read_references_fast,
     _safe_short_class_name,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import _read_refs_or_child_nodes_batch, _read_string_fields_fast
 from native.scaleform.screens.widgets import _read_label_container_text
 
 
@@ -80,8 +81,9 @@ def _read_lhs_header_texts(
         return ()
 
     out: list[str] = []
+    hdr_refs = _read_references_fast(graph, panel_obj, ('lhsHeader', 'rhsHeader'), cache)
     # 1. components::LHSHeaderDetails (mainHeadingLabel, headingLabel)
-    hdr_ref = _read_reference_fast(graph, panel_obj, 'lhsHeader', cache)
+    hdr_ref = hdr_refs.get('lhsHeader')
     if hdr_ref is not None and hdr_ref.get('own_visible') is not False:
         order = ('mainHeadingLabel', 'headingLabel') if prefer_main else ('headingLabel', 'mainHeadingLabel')
         for hfld in order:
@@ -98,7 +100,7 @@ def _read_lhs_header_texts(
             return tuple(out)
 
     # 2. components::RHSHeaderDetails (containerLabel, systemLabel)
-    rhs_ref = _read_reference_fast(graph, panel_obj, 'rhsHeader', cache)
+    rhs_ref = hdr_refs.get('rhsHeader')
     if rhs_ref is not None and rhs_ref.get('own_visible') is not False:
         for hfld in ('containerLabel', 'systemLabel'):
             val = _read_label_container_text(graph, rhs_ref, hfld, cache)
@@ -171,10 +173,11 @@ def _find_active_lhs_panel(
     if lhp_obj is None:
         return None, None
 
-    # 1. Level-1 submenu container (menuBtnsLevel1 -> MenuButtonsAndPanelListComponent -> panelsViewStack)
-    lvl1_obj, lvl1_node = _read_ref_or_child_node(
-        graph, lhp_obj, lhp_node, 'menuBtnsLevel1', cache, max_depth=2,
+    lhp_panels = _read_refs_or_child_nodes_batch(
+        graph, lhp_obj, lhp_node, ('menuBtnsLevel1', 'defaultLeftPanel'), cache, max_depth=2,
     )
+    # 1. Level-1 submenu container (menuBtnsLevel1 -> MenuButtonsAndPanelListComponent -> panelsViewStack)
+    lvl1_obj, lvl1_node = lhp_panels['menuBtnsLevel1']
     if lvl1_node is not None and lvl1_node.get('own_visible') is not False:
         queue: list[tuple[dict, int]] = [(lvl1_node, 0)]
         seen: set[int] = set()
@@ -204,9 +207,7 @@ def _find_active_lhs_panel(
                     pass
 
     # 2. Direct single-level drawer (defaultLeftPanel -> active left-hand panel child)
-    dlp_obj, dlp_node = _read_ref_or_child_node(
-        graph, lhp_obj, lhp_node, 'defaultLeftPanel', cache, max_depth=2,
-    )
+    dlp_obj, dlp_node = lhp_panels['defaultLeftPanel']
     if dlp_node is not None and dlp_node.get('own_visible') is not False:
         queue = [(dlp_node, 0)]
         seen = set()
@@ -285,18 +286,19 @@ def _peek_map_button_details(
         detail_fields = ('rhsButtonDetailsComponent', 'gmBuyDataButtonDetailsComponent')
 
     if content_obj is not None:
-        for fld in detail_fields:
-            try:
-                dref = _read_reference_fast(graph, content_obj, fld, cache)
+        try:
+            drefs = _read_references_fast(graph, content_obj, detail_fields, cache)
+            for fld in detail_fields:
+                dref = drefs.get(fld)
                 if dref is not None and dref.get('own_visible') is not False and dref.get('display') in graph.nodes:
                     dnode = _display_node_with_name(graph, dref['display'], path=[])
                     dtexts, ddesc = _order_and_clean_texts(_collect_named_texts(graph, dnode, max_nodes=32))
                     if dtexts:
                         return dtexts, ddesc
-            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                raise
-            except Exception:
-                pass
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            pass
 
     # Primary own-object source: MenuButton.onDSLabelChange/onDSSubLabelChange populate _data.label/_data.subLabel
     # directly on the button even when its tooltip popup is hidden by an open drawer (e.g. Pilots' Federation L1).
@@ -375,11 +377,11 @@ def _peek_map_button_details(
 
     # Final fallback: icon string from _data.iconString or _icon / _imageStream slots.
     if btn_obj is not None:
-        for cand in (
-            data_icon,
-            _read_string_field_fast(graph, btn_obj, '_icon', cache),
-            _read_string_field_fast(graph, btn_obj, '_imageStream', cache),
-        ):
+        hum = _humanize_map_icon_token(data_icon)
+        if hum:
+            return (hum,), None
+        icon_vals = _read_string_fields_fast(graph, btn_obj, ('_icon', '_imageStream'), cache)
+        for cand in (icon_vals['_icon'], icon_vals['_imageStream']):
             hum = _humanize_map_icon_token(cand)
             if hum:
                 return (hum,), None

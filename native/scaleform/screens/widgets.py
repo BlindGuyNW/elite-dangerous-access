@@ -8,6 +8,7 @@ from elite_access.native_client import NativeReadError
 from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _ordinal_text
+from native.scaleform.hud._fast_root import _batch_fields
 from native.scaleform.dom import (
     _collect_named_texts,
     _find_ancestor,
@@ -27,7 +28,6 @@ from native.scaleform.labels import (
 from native.scaleform.memory import (
     _display_node_with_name,
     _read_field_fast,
-    _read_fields_fast,
     _read_number_field,
     _read_reference_fast,
     _read_string_field_fast,
@@ -265,10 +265,17 @@ def _peek_active_panel_tab_title(
                 ch_short = _safe_short_class_name(graph, ch_obj, cache)
                 if 'PanelTab' not in ch_short and 'TabButton' not in ch_short:
                     continue
+                tvals = _batch_fields(
+                    graph,
+                    ch_obj,
+                    (('_highlighted', 'boolean'), ('_inFocus', 'boolean'), ('_toggled', 'boolean')),
+                    cache,
+                    single_fn=_read_field_fast,
+                )
                 is_active = (
-                    _read_field_fast(graph, ch_obj, '_highlighted', 'boolean', cache) is True
-                    or _read_field_fast(graph, ch_obj, '_inFocus', 'boolean', cache) is True
-                    or _read_field_fast(graph, ch_obj, '_toggled', 'boolean', cache) is True
+                    tvals.get('_highlighted') is True
+                    or tvals.get('_inFocus') is True
+                    or tvals.get('_toggled') is True
                 )
                 if not is_active:
                     continue
@@ -278,6 +285,12 @@ def _peek_active_panel_tab_title(
                     tab_lbl = _read_node_first_text(graph, lbl_child, max_nodes=6)
                 if tab_lbl:
                     return tab_lbl
+    return None
+
+
+def _finite_number(val: object) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+        return float(val)
     return None
 
 
@@ -331,20 +344,45 @@ def _read_numeric_stepper_texts(
             cur_is_formatted_label = True
 
     max_from_field = max_txt is not None
-    if obj is not None:
+    if obj is not None and (cur_txt is None or max_txt is None):
+        num_specs: list[tuple[str, str]] = []
         if cur_txt is None:
-            cv = _read_number_field(graph, obj, '_currValue', cache)
+            num_specs.extend((('_currValue', 'number'), ('_newValue', 'number')))
+        if max_txt is None:
+            num_specs.append(('_maxValue', 'number'))
+        nvals = _batch_fields(
+            graph, obj, tuple(num_specs), cache,
+            single_fn=_read_field_fast, number_fn=_read_number_field,
+        )
+        for k in list(nvals):
+            nvals[k] = _finite_number(nvals[k])
+        int_specs: list[tuple[str, str]] = []
+        if cur_txt is None and nvals.get('_currValue') is None:
+            int_specs.append(('_currValue', 'int32'))
+            if nvals.get('_newValue') is None:
+                int_specs.append(('_newValue', 'int32'))
+        if max_txt is None and nvals.get('_maxValue') is None:
+            int_specs.append(('_maxValue', 'int32'))
+        ivals = (
+            _batch_fields(
+                graph, obj, tuple(int_specs), cache,
+                single_fn=_read_field_fast, number_fn=_read_number_field,
+            )
+            if int_specs else {}
+        )
+        if cur_txt is None:
+            cv = nvals.get('_currValue')
             if cv is None:
-                cv = _read_field_fast(graph, obj, '_currValue', 'int32', cache)
+                cv = ivals.get('_currValue')
             if cv is None:
-                cv = _read_number_field(graph, obj, '_newValue', cache)
+                cv = nvals.get('_newValue')
             if cv is None:
-                cv = _read_field_fast(graph, obj, '_newValue', 'int32', cache)
+                cv = ivals.get('_newValue')
             cur_txt = _fmt_stepper_num(cv)
         if max_txt is None:
-            mv = _read_number_field(graph, obj, '_maxValue', cache)
+            mv = nvals.get('_maxValue')
             if mv is None:
-                mv = _read_field_fast(graph, obj, '_maxValue', 'int32', cache)
+                mv = ivals.get('_maxValue')
             max_txt = _fmt_stepper_num(mv)
 
     if cur_txt is None and (has_explicit_title or lbl_txt is None):
@@ -399,19 +437,30 @@ def _read_slider_texts(
     """Read live numeric/percentage value (and sibling/slot label) from SliderBase subclasses."""
     if obj is None:
         return ()
-    svals = _read_fields_fast(
+    svals = _batch_fields(
         graph, obj,
         (('_currValue', 'number'), ('_value', 'number'), ('_minValue', 'number'),
          ('_maxValue', 'number'), ('_decimalPlaces', 'int32')),
         cache,
+        single_fn=_read_field_fast,
+        number_fn=_read_number_field,
     )
+    for k in ('_currValue', '_value', '_minValue', '_maxValue'):
+        svals[k] = _finite_number(svals.get(k))
     cur = svals.get('_currValue')
     if cur is None:
         cur = svals.get('_value')
     if cur is None:
-        cur = _read_field_fast(graph, obj, '_currValue', 'int32', cache)
-    if cur is None:
-        cur = _read_field_fast(graph, obj, '_value', 'int32', cache)
+        s_ints = _batch_fields(
+            graph, obj,
+            (('_currValue', 'int32'), ('_value', 'int32')),
+            cache,
+            single_fn=_read_field_fast,
+            number_fn=_read_number_field,
+        )
+        cur = s_ints.get('_currValue')
+        if cur is None:
+            cur = s_ints.get('_value')
     if cur is None:
         return ()
     lo = svals.get('_minValue')

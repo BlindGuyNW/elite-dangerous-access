@@ -108,6 +108,8 @@ def _walk_focus_tree(
 
     try:
         obj = graph.from_display(addr, node['owner_slot'])
+        if obj.get('own_visible') is False:
+            return None
         cls = _cached_class_name(graph, obj, cache)
         fvals = _read_fields_fast(
             graph, obj,
@@ -144,6 +146,20 @@ def _walk_focus_tree(
     _sec_key, new_sec_label, new_popup_key, new_popup_label = _resolve_section_or_popup_with_keys(
         node_name, cls, root_class=root_class,
     )
+
+    # Outer layout wrappers (MainMenuApp components::Content / core.components::VBox)
+    # often report _isChildFocused=False even when a nested FocusScope (e.g. Home)
+    # has _isChildFocused=True. Prune EVERYTHING else (including panels/lists/buttons)
+    # that explicitly reports _isFocused=False and _isChildFocused=False BEFORE peeking tabs.
+    will_prune = (
+        (f_self is False and f_child is False and (in_focus_scope or not _is_outer_layout_wrapper(cls)))
+        or (f_self is False and f_child is None and _is_prunable_leaf(cls))
+    )
+    if will_prune:
+        if new_sec_label is not None and section_seen is not None:
+            section_seen.append((node, node_name or _short_class_name(cls), new_sec_label))
+        return None
+
     if new_sec_label is not None:
         live_tab_title = _peek_active_panel_tab_title(
             graph, node, obj, ancestors, cache, root_class=root_class,
@@ -167,20 +183,19 @@ def _walk_focus_tree(
         order_index = None
         order_ttl = 0
 
-    # Outer layout wrappers (MainMenuApp components::Content / core.components::VBox)
-    # often report _isChildFocused=False even when a nested FocusScope (e.g. Home)
-    # has _isChildFocused=True. Prune EVERYTHING else (including panels/lists/buttons)
-    # that explicitly reports _isFocused=False and _isChildFocused=False.
-    if f_self is False and f_child is False:
-        if in_focus_scope or not _is_outer_layout_wrapper(cls):
-            return None
-    if f_self is False and f_child is None and _is_prunable_leaf(cls):
-        return None
+    # Special case: FireGroupRow uses a visible 'focusIndicator' child inside FireGroupSelector.
+    short_cls_walk = _short_class_name(cls)
+    if short_cls_walk == 'FireGroupRow':
+        fg_hit = _check_fire_group_row_focus(
+            graph, node, cache=cache, ancestors=ancestors,
+            section_name=section_name, section_label=section_label,
+            popup_label=popup_label, focused_index=focused_index,
+        )
+        return fg_hit
 
     # Special case: ListLinearFocusInputHandler containers (HUDPopup, PopUp,
     # ModuleManagementPopup, RefineryBinsPanel, HorizontalScrollingList) track focus
     # via a handler's _focusedItem reference rather than _isFocused.
-    short_cls_walk = _short_class_name(cls)
     if short_cls_walk in _LINEAR_FOCUS_HANDLER_FIELDS and obj is not None:
         hp_hit = _check_hud_popup_focus(
             graph, node, obj, cache=cache,
@@ -202,17 +217,6 @@ def _walk_focus_tree(
             mm_title = _read_module_management_popup_title(graph, node, obj, cache)
             if mm_title:
                 popup_label = mm_title
-
-    # Special case: FireGroupRow uses a visible 'focusIndicator' child inside FireGroupSelector.
-    if _short_class_name(cls) == 'FireGroupRow':
-        fg_hit = _check_fire_group_row_focus(
-            graph, node, cache=cache, ancestors=ancestors,
-            section_name=section_name, section_label=section_label,
-            popup_label=popup_label, focused_index=focused_index,
-        )
-        if fg_hit is not None:
-            return fg_hit
-        return None
 
     next_in_scope = in_focus_scope or (f_child is True)
 

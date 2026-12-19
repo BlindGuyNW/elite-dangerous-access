@@ -15,14 +15,20 @@ from native.scaleform.dom import (
     _read_tooltip_item_texts,
     _safe_from_display,
 )
-from native.scaleform.focus_format import _clean_text_token
+from native.scaleform.focus_format import _clean_text_token, _order_and_clean_texts
 from native.scaleform.labels import _STEPPER_CLASSES, _short_class_name
 from native.scaleform.memory import (
+    _display_node_with_name,
     _read_number_field,
     _read_reference_fast,
+    _read_references_fast,
     _resolve_slot_offset,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import (
+    _read_refs_or_child_nodes_batch,
+    _read_refs_or_child_texts_batch,
+)
 from native.scaleform.screens.widgets import (
     _read_label_container_text,
     _read_numeric_stepper_texts,
@@ -75,17 +81,40 @@ def _peek_ship_services_status(
                 hasattr(graph, 'ensure_catalog')
                 and _resolve_slot_offset(graph, sp_obj, '_currentMaintenanceChildFocused', 'reference_wrapper', cache) is not None
             )
-            maint_child = (
-                _read_reference_fast(graph, sp_obj, '_currentMaintenanceChildFocused', cache)
-                if has_maint_slot
-                else None
+            sp_refs = _read_references_fast(
+                graph, sp_obj,
+                ('_currentMaintenanceChildFocused', 'buttonNameLabel', 'notificationContainer', 'notificationLabel'),
+                cache,
+            ) if has_maint_slot else _read_references_fast(
+                graph, sp_obj,
+                ('buttonNameLabel', 'notificationContainer', 'notificationLabel'),
+                cache,
             )
+            maint_child = sp_refs.get('_currentMaintenanceChildFocused') if has_maint_slot else None
             if has_maint_slot and maint_child is None:
                 return None, None
-            heading = _read_label_container_text(graph, sp_obj, 'buttonNameLabel', cache)
-            notif_cont = _read_reference_fast(graph, sp_obj, 'notificationContainer', cache)
+
+            def _lbl_from_ref(ref: dict | None) -> str | None:
+                if ref is None or ref.get('own_visible') is False:
+                    return None
+                daddr = ref.get('display')
+                if daddr is None or daddr not in graph.nodes:
+                    return None
+                dnode = _display_node_with_name(graph, daddr, path=[])
+                if dnode.get('own_visible') is False:
+                    return None
+                for _fn, raw in _collect_named_texts(graph, dnode, max_nodes=12):
+                    norm = ' '.join(raw.replace('\r\n', '\n').replace('\r', '\n').split())
+                    if norm and not norm.startswith('$'):
+                        return norm
+                return None
+
+            heading = _lbl_from_ref(sp_refs.get('buttonNameLabel')) if sp_refs.get('buttonNameLabel') is not None else _read_label_container_text(graph, sp_obj, 'buttonNameLabel', cache)
+            notif_cont = sp_refs.get('notificationContainer')
             if notif_cont is not None and notif_cont.get('own_visible') is False:
                 notice = None
+            elif sp_refs.get('notificationLabel') is not None:
+                notice = _lbl_from_ref(sp_refs.get('notificationLabel'))
             else:
                 notice = _read_label_container_text(graph, sp_obj, 'notificationLabel', cache)
             if heading:
@@ -210,8 +239,11 @@ def _peek_station_contact_context(
         bp_obj = _safe_from_display(graph, bp_node)
         hdr_obj, hdr_node = _read_ref_or_child_node(graph, bp_obj, bp_node, 'header', cache, max_depth=2)
         if hdr_obj is not None or hdr_node is not None:
-            htitle = _read_ref_or_child_text(graph, hdr_obj, hdr_node, 'titleField', cache, max_depth=2)
-            hsub = _read_ref_or_child_text(graph, hdr_obj, hdr_node, 'subtitleField', cache, max_depth=2)
+            hdr_txts = _read_refs_or_child_texts_batch(
+                graph, hdr_obj, hdr_node, ('titleField', 'subtitleField'), cache, max_depth=2,
+            )
+            htitle = hdr_txts['titleField']
+            hsub = hdr_txts['subtitleField']
             if htitle:
                 section_label = f'{htitle}, {hsub}' if (hsub and hsub.lower() != htitle.lower()) else htitle
 
@@ -237,8 +269,11 @@ def _peek_station_contact_context(
     if srp is not None and (short_cls == 'ProgressBarDSButton' or (node.get('name') or '') in (*_REPAIR_BTN_TO_SCHEMATIC, 'repairAllBtn')):
         srp_node, _ = srp
         srp_obj = _safe_from_display(graph, srp_node)
-        rlbl = _read_ref_or_child_text(graph, srp_obj, srp_node, 'repairLabel', cache)
-        clbl = _read_ref_or_child_text(graph, srp_obj, srp_node, 'costLabel', cache)
+        srp_txts = _read_refs_or_child_texts_batch(
+            graph, srp_obj, srp_node, ('repairLabel', 'costLabel'), cache,
+        )
+        rlbl = srp_txts['repairLabel']
+        clbl = srp_txts['costLabel']
         merged = list(texts)
         if rlbl and rlbl not in merged:
             merged.insert(0, rlbl)
@@ -257,12 +292,19 @@ def _peek_station_contact_context(
                     merged.append(pct_txt)
             elif btn_name == 'repairAllBtn' or not item_key:
                 sch_parts: list[str] = []
+                sch_nodes = _read_refs_or_child_nodes_batch(
+                    graph, sch_obj, sch_node, ('cockpit', 'integrity', 'hull', 'paintwork', 'cargoHatch'),
+                    cache, max_depth=2,
+                )
                 for sfield in ('cockpit', 'integrity', 'hull', 'paintwork', 'cargoHatch'):
-                    si_obj, si_node = _read_ref_or_child_node(graph, sch_obj, sch_node, sfield, cache, max_depth=2)
+                    si_obj, si_node = sch_nodes[sfield]
                     if si_obj is None and si_node is None:
                         continue
-                    snm = _read_ref_or_child_text(graph, si_obj, si_node, 'labelField', cache, max_depth=2)
-                    sval = _read_ref_or_child_text(graph, si_obj, si_node, 'valueLabel', cache, max_depth=2)
+                    si_txts = _read_refs_or_child_texts_batch(
+                        graph, si_obj, si_node, ('labelField', 'valueLabel'), cache, max_depth=2,
+                    )
+                    snm = si_txts['labelField']
+                    sval = si_txts['valueLabel']
                     if snm and sval:
                         sch_parts.append(f'{snm}: {sval}')
                 if sch_parts:
@@ -277,10 +319,25 @@ def _peek_station_contact_context(
         rfp_node, _ = rfp
         rfp_obj = _safe_from_display(graph, rfp_node)
         rf_parts: list[str] = []
-        pb_texts, _ = _read_ref_or_child_all_texts(graph, rfp_obj, rfp_node, 'progressBar', cache, max_depth=2)
-        rf_parts.extend(pb_texts)
-        st_texts, _ = _read_ref_or_child_all_texts(graph, rfp_obj, rfp_node, 'stats', cache, max_depth=2, structured=True)
-        rf_parts.extend(st_texts[:6])
+        rf_nodes = _read_refs_or_child_nodes_batch(
+            graph, rfp_obj, rfp_node, ('progressBar', 'stats'), cache, max_depth=2,
+        )
+        pb_obj, pb_node = rf_nodes['progressBar']
+        if pb_node is not None:
+            pb_texts, _ = _order_and_clean_texts(_collect_named_texts(graph, pb_node, max_nodes=32))
+            rf_parts.extend(pb_texts)
+        elif pb_obj is not None and isinstance(pb_obj.get('text'), str):
+            tok = _clean_text_token(pb_obj['text'])
+            if tok:
+                rf_parts.append(tok)
+        st_obj, st_node = rf_nodes['stats']
+        if st_node is not None:
+            st_texts, _ = _collect_structured_texts(graph, st_node, max_nodes=32)
+            rf_parts.extend(st_texts[:6])
+        elif st_obj is not None and isinstance(st_obj.get('text'), str):
+            tok = _clean_text_token(st_obj['text'])
+            if tok:
+                rf_parts.append(tok)
         if rf_parts:
             description = _merge_desc(description, rf_parts)
         return section_label, texts, description
@@ -288,14 +345,29 @@ def _peek_station_contact_context(
     # 5. ConfirmationStepperButton (RepairAndRestockComponentsPanel / VehicleRestockPanel / LimpetRestockPanel)
     csb = _find_ancestor(ancestors, classes=('ConfirmationStepperButton',))
     if csb is not None:
-        csb_node, _ = csb
-        csb_obj = _safe_from_display(graph, csb_node)
         cname = node.get('name') or ''
-        title_txt = _read_ref_or_child_text(graph, csb_obj, csb_node, 'confirmDisplayTitle', cache, max_depth=3)
-        st_obj, st_node = _read_ref_or_child_node(graph, csb_obj, csb_node, 'confirmDisplayStepper', cache, max_depth=3)
-        step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
         merged = list(texts)
         if cname in ('confirmButton', 'cancelButton') or short_cls in _STEPPER_CLASSES:
+            csb_node, _ = csb
+            csb_obj = _safe_from_display(graph, csb_node)
+            csb_nodes = _read_refs_or_child_nodes_batch(
+                graph, csb_obj, csb_node, ('confirmDisplayTitle', 'confirmDisplayStepper'), cache, max_depth=3,
+            )
+            dt_obj, dt_node = csb_nodes['confirmDisplayTitle']
+            title_txt = (
+                _read_ref_or_child_text(graph, csb_obj, csb_node, 'confirmDisplayTitle', cache, max_depth=3)
+                if (dt_obj is None and dt_node is None)
+                else (
+                    _clean_text_token(dt_obj['text']) if (dt_obj is not None and isinstance(dt_obj.get('text'), str))
+                    else _read_ref_or_child_text(graph, csb_obj, dt_node, 'confirmDisplayTitle', cache, max_depth=1)
+                    if dt_node is None else None
+                )
+            )
+            if title_txt is None and dt_node is not None:
+                title_txts, _ = _order_and_clean_texts(_collect_named_texts(graph, dt_node, max_nodes=12))
+                title_txt = title_txts[0] if title_txts else None
+            st_obj, st_node = csb_nodes['confirmDisplayStepper']
+            step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
             if title_txt and title_txt not in merged:
                 merged.insert(0, title_txt)
             for st in step_txts:
@@ -341,9 +413,11 @@ def _peek_station_contact_context(
     if sur is not None:
         sur_node, _ = sur
         sur_obj = _safe_from_display(graph, sur_node)
+        sur_flds = ('headerLoc', 'factionName', 'bountyHeaderLoc', 'bountyLabel', 'surrenderInfoLoc')
+        sur_txts = _read_refs_or_child_texts_batch(graph, sur_obj, sur_node, sur_flds, cache)
         sparts: list[str] = []
-        for sfld in ('headerLoc', 'factionName', 'bountyHeaderLoc', 'bountyLabel', 'surrenderInfoLoc'):
-            st = _read_ref_or_child_text(graph, sur_obj, sur_node, sfld, cache)
+        for sfld in sur_flds:
+            st = sur_txts[sfld]
             if st and st not in texts and st not in sparts:
                 sparts.append(st)
         return section_label, texts, _merge_desc(description, sparts)
@@ -353,9 +427,11 @@ def _peek_station_contact_context(
     if jp is not None:
         jp_node, _ = jp
         jp_obj = _safe_from_display(graph, jp_node)
+        jp_flds = ('bonus', 'emptyHeader', 'emptyDescription')
+        jp_txts = _read_refs_or_child_texts_batch(graph, jp_obj, jp_node, jp_flds, cache)
         jparts: list[str] = []
-        for jfld in ('bonus', 'emptyHeader', 'emptyDescription'):
-            jt = _read_ref_or_child_text(graph, jp_obj, jp_node, jfld, cache)
+        for jfld in jp_flds:
+            jt = jp_txts[jfld]
             if jt and jt not in texts and jt not in jparts:
                 jparts.append(jt)
         if not texts and jparts:
@@ -367,9 +443,10 @@ def _peek_station_contact_context(
     if sar is not None:
         sar_node, _ = sar
         sar_obj = _safe_from_display(graph, sar_node)
+        sar_txts = _read_refs_or_child_texts_batch(graph, sar_obj, sar_node, ('title', 'description'), cache)
         sar_parts: list[str] = []
         for sfld in ('title', 'description'):
-            st = _read_ref_or_child_text(graph, sar_obj, sar_node, sfld, cache)
+            st = sar_txts[sfld]
             if st and st not in texts and st not in sar_parts:
                 sar_parts.append(st)
         return section_label, texts, _merge_desc(description, sar_parts)
@@ -392,14 +469,22 @@ def _peek_trade_cargo_context(
     if bsp is not None:
         bsp_node, _ = bsp
         bsp_obj = _safe_from_display(graph, bsp_node)
-        item_lbl = _read_ref_or_child_text(graph, bsp_obj, bsp_node, 'itemLabel', cache)
-        cargo_info = _read_ref_or_child_text(graph, bsp_obj, bsp_node, 'cargoInfo', cache)
+        bsp_txts = _read_refs_or_child_texts_batch(
+            graph, bsp_obj, bsp_node, ('itemLabel', 'cargoInfo'), cache,
+        )
+        item_lbl = bsp_txts['itemLabel']
+        cargo_info = bsp_txts['cargoInfo']
         gbs_obj, gbs_node = _read_ref_or_child_node(graph, bsp_obj, bsp_node, 'generalBuySellData', cache, max_depth=3)
-        total_v = _read_ref_or_child_text(graph, gbs_obj, gbs_node, 'totalValue', cache, max_depth=2)
-        per_v = _read_ref_or_child_text(graph, gbs_obj, gbs_node, 'perItemValue', cache, max_depth=2)
-        m_notif = _read_ref_or_child_text(graph, gbs_obj, gbs_node, 'missionNotification', cache, max_depth=2)
-        st_obj, st_node = _read_ref_or_child_node(graph, gbs_obj, gbs_node, 'stockStepper', cache, max_depth=2)
-        step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
+        gbs_txts = _read_refs_or_child_texts_batch(
+            graph, gbs_obj, gbs_node, ('totalValue', 'perItemValue', 'missionNotification'), cache, max_depth=2,
+        )
+        total_v = gbs_txts['totalValue']
+        per_v = gbs_txts['perItemValue']
+        m_notif = gbs_txts['missionNotification']
+        step_txts: tuple[str, ...] = ()
+        if short_cls not in _STEPPER_CLASSES:
+            st_obj, st_node = _read_ref_or_child_node(graph, gbs_obj, gbs_node, 'stockStepper', cache, max_depth=2)
+            step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
 
         merged = list(texts)
         merged_compact = {''.join(t.split()).casefold() for t in merged}
@@ -467,8 +552,22 @@ def _peek_trade_cargo_context(
                 gmi_obj, gmi_node = _read_ref_or_child_node(graph, mi_obj, mi_node, 'generalMarketInfo', cache, max_depth=3)
                 target_o, target_n = (gmi_obj, gmi_node) if (gmi_obj is not None or gmi_node is not None) else (mi_obj, mi_node)
                 mparts: list[str] = []
-                for mfld in ('buySellLabel', 'profitItem', 'itemValue', 'incomeItem', 'demandInfo', 'warningInfo', 'rareInfo', 'missionNotification', 'description'):
-                    mt, _ = _read_ref_or_child_all_texts(graph, target_o, target_n, mfld, cache, max_depth=2, max_nodes=16, structured=True)
+                mflds = (
+                    'buySellLabel', 'profitItem', 'itemValue', 'incomeItem',
+                    'demandInfo', 'warningInfo', 'rareInfo', 'missionNotification', 'description',
+                )
+                m_nodes = _read_refs_or_child_nodes_batch(
+                    graph, target_o, target_n, mflds, cache, max_depth=2,
+                )
+                for mfld in mflds:
+                    m_obj, m_node = m_nodes[mfld]
+                    if m_node is not None:
+                        mt, _ = _collect_structured_texts(graph, m_node, max_nodes=16)
+                    elif m_obj is not None and isinstance(m_obj.get('text'), str):
+                        tok = _clean_text_token(m_obj['text'])
+                        mt = (tok,) if tok else ()
+                    else:
+                        mt = ()
                     for tok in mt[:3]:
                         if tok not in texts and tok not in mparts:
                             mparts.append(tok)
@@ -492,12 +591,28 @@ def _peek_ship_shop_context(
         if tx_obj is None and tx_node is None:
             return []
         tparts: list[str] = []
+        tx_flds = ('shipModelName', 'totalLine', 'balanceRemainingLine', 'transactionLines')
+        tx_nodes = _read_refs_or_child_nodes_batch(graph, tx_obj, tx_node, tx_flds, cache, max_depth=2)
         for fld in ('shipModelName', 'totalLine', 'balanceRemainingLine'):
-            vt, _ = _read_ref_or_child_all_texts(graph, tx_obj, tx_node, fld, cache, max_depth=2, structured=True)
+            vt_obj, vt_node = tx_nodes[fld]
+            if vt_node is not None:
+                vt, _ = _collect_structured_texts(graph, vt_node, max_nodes=32)
+            elif vt_obj is not None and isinstance(vt_obj.get('text'), str):
+                tok = _clean_text_token(vt_obj['text'])
+                vt = (tok,) if tok else ()
+            else:
+                vt = ()
             for tok in vt:
                 if tok not in tparts:
                     tparts.append(tok)
-        lines_t, _ = _read_ref_or_child_all_texts(graph, tx_obj, tx_node, 'transactionLines', cache, max_depth=2, max_nodes=32, structured=True)
+        tl_obj, tl_node = tx_nodes['transactionLines']
+        if tl_node is not None:
+            lines_t, _ = _collect_structured_texts(graph, tl_node, max_nodes=32)
+        elif tl_obj is not None and isinstance(tl_obj.get('text'), str):
+            tok = _clean_text_token(tl_obj['text'])
+            lines_t = (tok,) if tok else ()
+        else:
+            lines_t = ()
         for tok in lines_t[:4]:
             if tok not in tparts:
                 tparts.append(tok)
@@ -524,22 +639,30 @@ def _peek_ship_shop_context(
     if sbs_node is not None:
         dparts: list[str] = []
         merged = list(texts)
+        sbs_txts = _read_refs_or_child_texts_batch(
+            graph, sbs_obj, sbs_node, ('shipText', 'storedShipText', 'shipStatus'), cache, max_depth=2,
+        )
         for sfld in ('shipText', 'storedShipText', 'shipStatus'):
-            st = _read_ref_or_child_text(graph, sbs_obj, sbs_node, sfld, cache, max_depth=2)
+            st = sbs_txts[sfld]
             if st and st not in merged and st not in dparts:
                 if not merged:
                     merged.append(st)
                 else:
                     dparts.append(st)
+        sbs_panels = _read_refs_or_child_nodes_batch(
+            graph, sbs_obj, sbs_node, ('remoteShipPanel', 'sellShipPanel', 'shipStats'), cache, max_depth=2,
+        )
         # RemoteShipPanel
-        rem_obj, rem_node = _read_ref_or_child_node(graph, sbs_obj, sbs_node, 'remoteShipPanel', cache, max_depth=2)
+        rem_obj, rem_node = sbs_panels['remoteShipPanel']
         if rem_obj is not None or rem_node is not None:
-            for rfld in ('titleLabel', 'subtitleLabel', 'systemLabel', 'locationLabel', 'transferCostLabel', 'transferTimeLabel', 'hazardLevyLabel'):
-                rt = _read_ref_or_child_text(graph, rem_obj, rem_node, rfld, cache, max_depth=2)
+            rem_flds = ('titleLabel', 'subtitleLabel', 'systemLabel', 'locationLabel', 'transferCostLabel', 'transferTimeLabel', 'hazardLevyLabel')
+            rem_txts = _read_refs_or_child_texts_batch(graph, rem_obj, rem_node, rem_flds, cache, max_depth=2)
+            for rfld in rem_flds:
+                rt = rem_txts[rfld]
                 if rt and rt not in dparts:
                     dparts.append(rt)
         # SellShipPanel
-        sell_obj, sell_node = _read_ref_or_child_node(graph, sbs_obj, sbs_node, 'sellShipPanel', cache, max_depth=2)
+        sell_obj, sell_node = sbs_panels['sellShipPanel']
         if sell_obj is not None or sell_node is not None:
             sv = _read_ref_or_child_text(graph, sell_obj, sell_node, 'shipValueLabel', cache, max_depth=2)
             if sv and sv not in dparts:
@@ -549,7 +672,14 @@ def _peek_ship_shop_context(
             if tok not in dparts:
                 dparts.append(tok)
         # ShipStats
-        st_texts, _ = _read_ref_or_child_all_texts(graph, sbs_obj, sbs_node, 'shipStats', cache, max_depth=2, max_nodes=80, structured=True)
+        ss_obj, ss_node = sbs_panels['shipStats']
+        if ss_node is not None:
+            st_texts, _ = _collect_structured_texts(graph, ss_node, max_nodes=80)
+        elif ss_obj is not None and isinstance(ss_obj.get('text'), str):
+            tok = _clean_text_token(ss_obj['text'])
+            st_texts = (tok,) if tok else ()
+        else:
+            st_texts = ()
         for tok in st_texts[:6]:
             if tok not in dparts:
                 dparts.append(tok)

@@ -457,6 +457,12 @@ class _DefaultScaleformReader:
             include_role_panel=False,
             include_player_data=False,
             include_audio_player=False,
+            include_station_menu=False,
+            include_external_panel=False,
+            include_map_ui=False,
+            include_codex=False,
+            include_main_menu=False,
+            include_extra_contexts=False,
             include_components=False,
         )
         if res is None or res[0].outfitting is None:
