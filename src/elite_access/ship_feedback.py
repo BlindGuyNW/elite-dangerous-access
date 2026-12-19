@@ -203,6 +203,7 @@ class ShipOperationFeedback:
         self._last_touchdown_ts: str | None = None
         self._last_liftoff_ts: str | None = None
         self.post_jump_avoidance_enabled: bool = False
+        self.seamless_post_jump_beacon: bool = False
 
     @property
     def last_approached_settlement(self) -> str | None:
@@ -1191,11 +1192,21 @@ class ShipOperationFeedback:
             self._clear_settlement_arm()
             if verbosity == 'quiet':
                 return messages
-            arrival_lead = (
-                pick('항성 앞 도착, 안전 구역으로 자동 이동 중', 'Arrived at star, auto-avoiding to safe clearance')
-                if self.post_jump_avoidance_enabled
-                else pick('항성 앞 도착, X 키로 감속하세요', 'Arrived at star, press X to zero throttle')
-            )
+            if self.post_jump_avoidance_enabled and self.seamless_post_jump_beacon:
+                arrival_lead = pick(
+                    '항성 앞 도착, 자동 감속 후 3D 우회 비콘을 켭니다',
+                    'Arrived at star, auto-dethrottling and enabling 3D detour beacon',
+                )
+            elif self.post_jump_avoidance_enabled:
+                arrival_lead = pick(
+                    '항성 앞 도착, 안전 구역으로 자동 이동 중',
+                    'Arrived at star, auto-avoiding to safe clearance',
+                )
+            else:
+                arrival_lead = pick(
+                    '항성 앞 도착, X 키로 감속하세요',
+                    'Arrived at star, press X to zero throttle',
+                )
             parts = [arrival_lead]
             fuel = data.get('FuelLevel')
             if isinstance(fuel, (int, float)):
