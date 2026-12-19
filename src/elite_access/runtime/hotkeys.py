@@ -41,6 +41,15 @@ class HotkeysMixin:
         last_dec_angle = getattr(self, '_last_beacon_mode_decision', None)
         combat_mode_angle = bool(last_dec_angle is not None and getattr(last_dec_angle, 'is_combat', False))
         sol_angle = getattr(self, '_latest_enhanced_solution', None)
+        if (
+            effective is not None
+            and effective is not snap
+            and not interdicted_angle
+            and not combat_mode_angle
+            and eff_source not in ('radar_target', 'radar_contact')
+            and callable(getattr(self, '_evaluate_enhanced_beacon', None))
+        ):
+            sol_angle = self._evaluate_enhanced_beacon(compass_snap=effective, enqueue_speech=False)
         preserve_fn_angle = getattr(self, '_should_preserve_escape_vector', None)
         if callable(preserve_fn_angle):
             star_adv_angle = getattr(self, 'star_avoidance', None)
@@ -65,10 +74,7 @@ class HotkeysMixin:
             sol = None
             display_snap = effective
         else:
-            if effective is not snap and callable(getattr(self, '_evaluate_enhanced_beacon', None)):
-                sol = self._evaluate_enhanced_beacon(compass_snap=effective, enqueue_speech=False)
-            else:
-                sol = sol_angle
+            sol = sol_angle
             display_snap = (
                 sol.guided_snapshot
                 if (sol is not None and sol.guided_snapshot is not None)
@@ -141,6 +147,14 @@ class HotkeysMixin:
                 self._scoop_auto_suppressed = True
             if interdicted_active:
                 self._interdiction_auto_suppressed = True
+            if callable(getattr(self, '_evaluate_enhanced_beacon', None)) and getattr(self, 'enhanced_router', None) is not None:
+                self._evaluate_enhanced_beacon(enqueue_speech=False)
+            elif getattr(self, 'collider_soundscape', None) is not None:
+                prev_sol = getattr(self, '_latest_enhanced_solution', None)
+                prev_cols = getattr(prev_sol, 'colliders', ()) if prev_sol is not None else ()
+                self.collider_soundscape.update_colliders(
+                    tuple(c for c in prev_cols if getattr(c, 'kind', None) != 'hazard_star')
+                )
         self.compass_align.set_enabled((enabled or self._escape_align_active) and not interdicted_active)
         if hasattr(self.compass_align, 'update_context'):
             self.compass_align.update_context(suspended=(interdicted_active or sca_active))

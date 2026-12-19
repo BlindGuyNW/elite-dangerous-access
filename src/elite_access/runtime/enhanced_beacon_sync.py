@@ -579,6 +579,7 @@ class EnhancedBeaconSyncMixin:
                     ca.update_compass(raw_cmp)
                 elif solution.detour_active or (escape_active and not preserve_escape_vec):
                     ca.update_context(suspended=True)
+                    ca.update_compass(None)
                 else:
                     star_blocks = bool(getattr(self, '_star_blocks_forward_path', False)) and supercruise_now
                     ca.update_context(suspended=(post_jump_active or interdicted_now or star_blocks or sca_now))

@@ -356,6 +356,243 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         self.assertIn('사운드 방향 구분', ko_txt)
         self.assertIn('멀어지는 방향', ko_txt)
 
+    def test_hot_jump_charge_clears_compass_align_snapshot_and_blocks_real_escape_steering(self):
+        from elite_access.compass_align_assist import CompassAlignAssist
+
+        star = _sphere(0.0, 0.0, 1.5, 0.48, is_hazard=True)
+        rad = RadarSnapshot(visible=True, spheres=(star,))
+        raw_dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True, source='compass',
+        )
+        rt, _sc, _bc, al = _make_worker(
+            beacon_enabled=True,
+            rad_snap=rad,
+            supercruise=True,
+            heat_pct=88.0,
+            overheating=True,
+            escape_active=True,
+            escape_is_jump=True,
+        )
+        sol = rt._evaluate_enhanced_beacon(compass_snap=raw_dest, enqueue_speech=False, from_callback=True)
+        self.assertIsNotNone(sol)
+        self.assertTrue(sol.detour_active)
+        self.assertTrue(any(kind == 'ctx' and val.get('suspended') is True for kind, val in al))
+        self.assertTrue(any(kind == 'cmp' and val is None for kind, val in al))
+
+        # Verify a real CompassAlignAssist in escape_vector_mode emits zero steering pulses once cleared
+        sent: list[tuple[str, tuple[str, ...], float]] = []
+        now_ns = [1_000_000_000]
+        real_ca = CompassAlignAssist(
+            key_sender=lambda k, m, d: (sent.append((k, m, d)) or True),
+            clock_ns=lambda: now_ns[0],
+        )
+        real_ca._ensure_thread_locked = lambda: None
+        real_ca.update_context(docked=False, gui_focus=0, dashboard_open=False, foreground=True, supercruise=True)
+        real_ca.set_escape_vector_mode(True)
+        real_ca.update_compass(raw_dest)
+        real_ca.update_context(suspended=True)
+        real_ca.update_compass(None)
+        self.assertIsNone(real_ca.step_once())
+        self.assertEqual(sent, [])
+
+    def test_dashboard_tactical_sync_keeps_compass_align_suspended_during_hot_jump_charge(self):
+        from types import SimpleNamespace
+
+        star = _sphere(0.0, 0.0, 1.5, 0.48, is_hazard=True)
+        rad = RadarSnapshot(visible=True, spheres=(star,))
+        raw_dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True, source='compass',
+        )
+        rt, _sc, _bc, al = _make_worker(
+            beacon_enabled=True,
+            rad_snap=rad,
+            supercruise=True,
+            heat_pct=90.0,
+            overheating=True,
+            escape_active=True,
+            escape_is_jump=True,
+        )
+        sol = rt._evaluate_enhanced_beacon(compass_snap=raw_dest, enqueue_speech=False, from_callback=True)
+        self.assertTrue(sol.detour_active)
+        rt.spatial_beacon.update_context = lambda **_kw: None
+        rt.spatial_beacon.status = lambda: {'enabled': True}
+        rt.compass_align = SimpleNamespace(
+            update_context=lambda **kw: al.append(('ctx', kw)),
+            update_compass=lambda s: al.append(('cmp', s)),
+            set_escape_vector_mode=lambda v: al.append(('esc', v)),
+            set_bindings=lambda _b: None,
+            status=lambda: {'enabled': False},
+        )
+        rt.provider = SimpleNamespace(set_compass_streaming=lambda *_a, **_kw: None, _compass_streaming=True)
+        rt._on_compass_sample = lambda *_a, **_kw: None
+        rt.bindings = None
+        rt.dashboard_gate = SimpleNamespace(
+            configure_boost_guard=lambda **_kw: None,
+            configure_flight_repeat_filter=lambda **_kw: None,
+        )
+        rt.engine = SimpleNamespace(
+            make_message=lambda text, prio, key, scope='status': SimpleNamespace(text=text, priority=prio, key=key, scope=scope),
+        )
+        rt.deliver = lambda _msgs: None
+        rt.record = lambda *_a, **_kw: None
+        rt.horizon_beacon = None
+        rt.docking_beacon = None
+        rt.proximity_beacon = None
+        rt.combat_audio = None
+        rt._docking_monitor_active = False
+        rt._orbital_monitor_active = False
+        rt._orbital_hud_live = False
+        rt._last_orbital_pitch_deg = None
+        rt._orbital_hold_level = False
+        rt._hud_monitor_active = False
+        rt._hud_monitor_topic = 'distance'
+        rt._hud_monitor_interval_s = 1.25
+        rt._sc_monitor_active = False
+        rt._sc_monitor_interval_s = 1.0
+        rt._escape_probe_active = False
+        rt._escape_align_is_jump = True
+        rt._star_blocks_forward_path = True
+        rt._scoop_auto_beacon_active = False
+        rt._manual_beacon_enabled = True
+        rt._interdiction_auto_beacon_active = False
+        rt._seamless_beacon_auto_active = False
+        rt._last_beacon_mode_decision = None
+        rt._last_dashboard_sync_key = None
+        rt._build_dashboard_sync_key = lambda **_kw: 'k'
+        rt._bindings_fingerprint = lambda: None
+        rt._resolve_boost_guard_target = lambda: (None, False)
+        rt._sync_proximity_and_tactical_monitors = lambda **_kw: None
+        rt._sync_combat_and_beacon_mode = lambda **_kw: None
+        rt._poll_orbital_monitor = lambda: None
+        rt._poll_docking_monitor = lambda: None
+        rt._poll_collision_monitor = lambda: None
+        rt._poll_radar_monitor = lambda: None
+        rt._poll_hud_monitor = lambda: None
+        rt._poll_ship_computer_monitor = lambda: None
+        rt._poll_post_jump_complete = lambda: None
+        rt._poll_escape_aligned = lambda: None
+        rt._drain_enhanced_speech = lambda: None
+        rt._sync_star_avoidance = lambda **_kw: None
+        rt._ensure_horizon_beacon = lambda: None
+        rt._check_boost_guard = lambda **_kw: None
+
+        kwargs = dict(
+            _is_true=lambda sid: sid == 'flight.supercruise',
+            cargo_scoop_now=False,
+            dash_open=False,
+            docked_now=False,
+            docking_granted=False,
+            docking_mon_active=False,
+            docking_pad_live=False,
+            fsd_charging_now=True,
+            gui_focus=0,
+            horizon_err=None,
+            hyperdrive_now=True,
+            in_game=True,
+            interdicted_now=False,
+            is_fg=True,
+            landed_now=False,
+            landing_gear_now=False,
+            near_planet_now=False,
+            overheating_now=True,
+            post_jump_active=False,
+            prox_hud_active=False,
+            rev=1,
+            scooping_now=False,
+            supercruise_now=True,
+            ui_text_input=False,
+            vehicle_ctx='ship',
+            want_escape_align=True,
+            want_escape_probe=False,
+        )
+
+        # 1. Initial want_escape_align entry transition suspends and clears compass_align
+        al.clear()
+        rt._escape_align_active = False
+        rt._sync_dashboard_assists_and_monitors(**kwargs)
+        self.assertTrue(any(k == 'ctx' and v.get('suspended') is True for k, v in al))
+        self.assertTrue(any(k == 'cmp' and v is None for k, v in al))
+
+        # 2. Steady-state sync tick keeps compass_align suspended and cleared
+        al.clear()
+        rt._escape_align_active = True
+        rt._sync_dashboard_assists_and_monitors(**kwargs)
+        self.assertTrue(any(k == 'ctx' and v.get('suspended') is True for k, v in al))
+        self.assertTrue(any(k == 'cmp' and v is None for k, v in al))
+
+    def test_beacon_toggle_off_mutes_hazard_star_immediately(self):
+        from types import SimpleNamespace
+
+        star = _sphere(0.0, 0.0, 1.5, 0.48, is_hazard=True)
+        rad = RadarSnapshot(visible=True, spheres=(star,))
+        raw_dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True, source='compass',
+        )
+        rt, sc_calls, _bc, _al = _make_worker(beacon_enabled=True, rad_snap=rad, supercruise=True)
+        rt._evaluate_enhanced_beacon(compass_snap=raw_dest, enqueue_speech=False, from_callback=True)
+        self.assertTrue(sc_calls and any(c.kind == 'hazard_star' for c in sc_calls[-1]))
+
+        rt._ensure_beacon_and_align = lambda: None
+        rt.spatial_beacon.toggle = lambda: (setattr(rt.spatial_beacon, 'enabled', False) or False)
+        rt.spatial_beacon.status = lambda: {'enabled': False, 'backend_error': None}
+        rt.compass_align = SimpleNamespace(
+            set_enabled=lambda _v: None,
+            update_context=lambda **_kw: None,
+            update_compass=lambda _s: None,
+            status=lambda: {'enabled': False},
+        )
+        rt.engine = SimpleNamespace(
+            make_message=lambda text, prio, key, scope='hud_query': SimpleNamespace(text=text, priority=prio, key=key, scope=scope),
+        )
+        rt.deliver = lambda _msgs: None
+        rt.record = lambda *_a, **_kw: None
+        rt._hotkey_out_of_game_blocked = lambda: False
+        sc_calls.clear()
+        rt._handle_compass_beacon_toggle()
+        self.assertTrue(sc_calls)
+        self.assertFalse(any(c.kind == 'hazard_star' for c in sc_calls[-1]))
+
+    def test_compass_angle_hotkey_refreshes_fallback_solution_before_escape_preserve(self):
+        star = _sphere(0.0, 0.0, 1.5, 0.48, is_hazard=True)
+        rad = RadarSnapshot(visible=True, spheres=(star,))
+        fallback_cmp = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True, source='compass',
+        )
+        rt, _sc, _bc, _al = _make_worker(
+            beacon_enabled=True,
+            rad_snap=rad,
+            supercruise=True,
+            heat_pct=92.0,
+            overheating=True,
+            escape_active=True,
+            escape_is_jump=True,
+        )
+        rt._latest_enhanced_solution = None
+        rt.provider = None
+        rt._resolve_live_compass_snapshot = lambda _s, allow_radar_fallback=False: fallback_cmp
+        rt._recent_destination_name = lambda: 'LHS 1375'
+        rt._human_input_probe = lambda: (False, 0)
+        rt._note_turn_countdown_manual_read = lambda: None
+        delivered: list[str] = []
+        rt.deliver = lambda msgs: delivered.extend(m.text for m in msgs)
+        rt.record = lambda *_a, **_kw: None
+        rt._hotkey_out_of_game_blocked = lambda: False
+
+        with use_language('en'):
+            rt._handle_compass_angle_hotkey()
+            self.assertIn('Star detour', delivered[-1])
+        with use_language('ko'):
+            rt._handle_compass_angle_hotkey()
+            self.assertIn('항성 우회', delivered[-1])
+
 
 if __name__ == '__main__':
     unittest.main()
