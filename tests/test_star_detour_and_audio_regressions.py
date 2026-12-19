@@ -510,12 +510,17 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
             want_escape_probe=False,
         )
 
-        # 1. Initial want_escape_align entry transition suspends and clears compass_align
+        delivered_align: list[str] = []
+        rt.deliver = lambda msgs: delivered_align.extend(m.text for m in msgs)
+
+        # 1. Initial want_escape_align entry transition suspends, clears compass_align, and suppresses misleading speech
         al.clear()
+        delivered_align.clear()
         rt._escape_align_active = False
         rt._sync_dashboard_assists_and_monitors(**kwargs)
         self.assertTrue(any(k == 'ctx' and v.get('suspended') is True for k, v in al))
         self.assertTrue(any(k == 'cmp' and v is None for k, v in al))
+        self.assertEqual(delivered_align, [])
 
         # 2. Steady-state sync tick keeps compass_align suspended and cleared
         al.clear()
@@ -523,6 +528,15 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt._sync_dashboard_assists_and_monitors(**kwargs)
         self.assertTrue(any(k == 'ctx' and v.get('suspended') is True for k, v in al))
         self.assertTrue(any(k == 'cmp' and v is None for k, v in al))
+
+        # 3. Normal non-hot entry (no star detour / block) still speaks alignment entry
+        al.clear()
+        delivered_align.clear()
+        rt._escape_align_active = False
+        rt._latest_enhanced_solution = None
+        rt._star_blocks_forward_path = False
+        rt._sync_dashboard_assists_and_monitors(**{**kwargs, 'overheating_now': False})
+        self.assertEqual(len(delivered_align), 1)
 
     def test_beacon_toggle_off_mutes_hazard_star_immediately(self):
         from types import SimpleNamespace
@@ -541,9 +555,10 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt._ensure_beacon_and_align = lambda: None
         rt.spatial_beacon.toggle = lambda: (setattr(rt.spatial_beacon, 'enabled', False) or False)
         rt.spatial_beacon.status = lambda: {'enabled': False, 'backend_error': None}
+        ca_ctx_calls: list[dict] = []
         rt.compass_align = SimpleNamespace(
             set_enabled=lambda _v: None,
-            update_context=lambda **_kw: None,
+            update_context=lambda **kw: ca_ctx_calls.append(kw),
             update_compass=lambda _s: None,
             status=lambda: {'enabled': False},
         )
@@ -554,9 +569,11 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt.record = lambda *_a, **_kw: None
         rt._hotkey_out_of_game_blocked = lambda: False
         sc_calls.clear()
+        ca_ctx_calls.clear()
         rt._handle_compass_beacon_toggle()
         self.assertTrue(sc_calls)
         self.assertFalse(any(c.kind == 'hazard_star' for c in sc_calls[-1]))
+        self.assertTrue(ca_ctx_calls and ca_ctx_calls[-1].get('suspended') is True)
 
     def test_compass_angle_hotkey_refreshes_fallback_solution_before_escape_preserve(self):
         star = _sphere(0.0, 0.0, 1.5, 0.48, is_hazard=True)

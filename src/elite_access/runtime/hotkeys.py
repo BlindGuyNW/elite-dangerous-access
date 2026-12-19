@@ -157,7 +157,25 @@ class HotkeysMixin:
                 )
         self.compass_align.set_enabled((enabled or self._escape_align_active) and not interdicted_active)
         if hasattr(self.compass_align, 'update_context'):
-            self.compass_align.update_context(suspended=(interdicted_active or sca_active))
+            sc_now_toggle = self._read_valid_state('flight.supercruise') is True
+            sol_now_toggle = getattr(self, '_latest_enhanced_solution', None)
+            last_dec_t = getattr(self, '_last_beacon_mode_decision', None)
+            preserve_fn_t = getattr(self, '_preserve_escape_vector_for_align', None)
+            if callable(preserve_fn_t):
+                preserve_t = preserve_fn_t(
+                    interdicted_now=interdicted_active,
+                    escape_active=bool(getattr(self, '_escape_align_active', False)),
+                    combat_mode_now=bool(last_dec_t is not None and getattr(last_dec_t, 'is_combat', False)),
+                    supercruise_now=sc_now_toggle,
+                    solution=sol_now_toggle,
+                    overheating_now=(self._read_valid_state('warning.overheating') is True),
+                    scooping_now=(self._read_valid_state('flight.scooping_fuel') is True),
+                )
+            else:
+                preserve_t = bool(interdicted_active or getattr(self, '_escape_align_active', False))
+            detour_susp_t = bool(sol_now_toggle is not None and getattr(sol_now_toggle, 'detour_active', False)) and not preserve_t
+            star_susp_t = bool(getattr(self, '_star_blocks_forward_path', False)) and sc_now_toggle and not preserve_t
+            self.compass_align.update_context(suspended=(interdicted_active or sca_active or detour_susp_t or star_susp_t))
         if isinstance(self.provider, UIProvider):
             want_stream = (
                 enabled

@@ -118,18 +118,20 @@ class DashboardTacticalSyncMixin:
                     supercruise=supercruise_now,
                     orbital_hold_level=self._orbital_hold_level,
                 )
-                if not preserve_esc_entry and (detour_entry or star_entry):
+                entry_held_for_star = bool(not preserve_esc_entry and (detour_entry or star_entry))
+                if entry_held_for_star:
                     self.compass_align.update_compass(None)
                 self.compass_align.set_escape_vector_mode(True)
                 self.provider.set_compass_streaming(True, callback=self._on_compass_sample)
-                align_msg = (
-                    pick('도약 목표 자동 정렬 중', 'Auto-aligning to jump target')
-                    if self._escape_align_is_jump
-                    else pick('탈출 벡터 자동 정렬 중', 'Auto-aligning to escape vector')
-                )
-                self.deliver([self.engine.make_message(
-                    align_msg, 60, 'flight:escape_vector_align', scope='status',
-                )])
+                if not entry_held_for_star:
+                    align_msg = (
+                        pick('도약 목표 자동 정렬 중', 'Auto-aligning to jump target')
+                        if self._escape_align_is_jump
+                        else pick('탈출 벡터 자동 정렬 중', 'Auto-aligning to escape vector')
+                    )
+                    self.deliver([self.engine.make_message(
+                        align_msg, 60, 'flight:escape_vector_align', scope='status',
+                    )])
             else:
                 self._escape_align_is_jump = False
                 if self.compass_align is not None:
