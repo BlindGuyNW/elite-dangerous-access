@@ -63,9 +63,26 @@ class DiscoveryPacket(HelpPacket):
             raise ValueError('discovery_traits_has_no_current_instance_owner')
         item = self.instances[s]
         depth = self.menu.check_slot_chain(traits, s + 0x28)
-        catalog = catalog_slots(self.io.read, build_id=BUILD_ID, instance=s,
+        io = self.io
+        read_many = getattr(io, 'read_many', None)
+        check_abort = getattr(io, '_check_abort', None)
+        if callable(read_many) and callable(check_abort):
+            def _abortable_read_many(keys, _rm=read_many, _chk=check_abort):
+                _chk()
+                return _rm(keys)
+            cap = getattr(read_many, 'max_batch_bytes', None)
+            if type(cap) is not int or cap <= 0:
+                sess = getattr(io, 'session', None)
+                cap = getattr(sess, 'max_read_batch_bytes', None)
+            if type(cap) is int and 0 < cap <= 32768:
+                _abortable_read_many.max_batch_bytes = cap
+            read_many_fn = _abortable_read_many
+        else:
+            read_many_fn = read_many if callable(read_many) else None
+        catalog = catalog_slots(io.read, build_id=BUILD_ID, instance=s,
             instance_owner_slot=item['owner_slot'], traits=traits, max_depth=depth,
-            max_slots=1024, read_values=False, **self._catalog_options(traits))
+            max_slots=1024, read_values=False, read_many=read_many_fn,
+            **self._catalog_options(traits))
         self.current_catalogs[traits] = catalog
         self.plan.all_catalogs.append(catalog)
         return catalog

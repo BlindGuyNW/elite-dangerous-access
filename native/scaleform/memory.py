@@ -26,21 +26,93 @@ def _io_read_many(io, keys):
     return tuple(io.read(*key) for key in keys)
 
 
+def _read_many_chunked(io, keys) -> tuple[bytes, ...]:
+    keys = tuple(keys)
+    if not keys:
+        return ()
+    if len(keys) == 1 or not callable(getattr(io, 'read_many', None)):
+        return tuple(io.read(*key) for key in keys)
+    out: list[bytes] = []
+    offset, total = 0, len(keys)
+    while offset < total:
+        group: list[tuple[int, int, int, int, int]] = []
+        total_bytes, line_chars, idx = 0, 10, offset
+        while idx < total and len(group) < 64:
+            key = keys[idx]
+            item_bytes = key[1]
+            token_len = 1 + len(f'{key[0]:#x}:{item_bytes}:{key[2]:#x}:{key[3]:#x}:{key[4]:#x}')
+            if group and (total_bytes + item_bytes > 262144 or line_chars + token_len > 3960):
+                break
+            group.append(key)
+            total_bytes += item_bytes
+            line_chars += token_len
+            idx += 1
+        out.append(io.read(*group[0])) if len(group) == 1 else out.extend(_io_read_many(io, tuple(group)))
+        offset += len(group)
+    return tuple(out)
+
+
+def _resolve_item_root_and_holder(graph: Any, item: dict | None, cache: UISessionCache) -> tuple[int | None, int | None]:
+    if not isinstance(item, dict):
+        return None, None
+    disp = item.get('display')
+    root_map = getattr(cache, '_root_to_holder', None)
+    if type(disp) is not int or disp <= 0 or not isinstance(root_map, dict):
+        return None, None
+    if disp in root_map:
+        return disp, root_map[disp]
+    g_nodes = getattr(graph, 'nodes', None)
+    m_nodes = getattr(getattr(graph, 'menu', None), 'nodes', None)
+    cur, seen = disp, set()
+    for _ in range(64):
+        if cur in root_map:
+            return cur, root_map[cur]
+        if cur in seen:
+            break
+        seen.add(cur)
+        node = (g_nodes.get(cur) if isinstance(g_nodes, dict) else None) or (
+            m_nodes.get(cur) if isinstance(m_nodes, dict) else None)
+        if not isinstance(node, dict):
+            break
+        parent = node.get('parent')
+        if type(parent) is int and parent > 0 and (
+            parent in root_map
+            or (isinstance(g_nodes, dict) and parent in g_nodes)
+            or (isinstance(m_nodes, dict) and parent in m_nodes)
+        ):
+            cur = parent
+        else:
+            break
+    return cur, root_map.get(cur)
+
+
+def _bind_item_traits(graph: Any, item: dict | None, traits: int, cache: UISessionCache | None) -> None:
+    if cache is None or not hasattr(cache, 'bind_trait_owner'):
+        return
+    root_addr, holder_addr = _resolve_item_root_and_holder(graph, item, cache)
+    if holder_addr is not None or root_addr is not None:
+        cache.bind_trait_owner(traits, holder_addr=holder_addr, root_addr=root_addr)
+
+
 def _cached_class_name(graph: DiscoveryPacket, item: dict, cache: UISessionCache | None) -> str:
     traits = item['traits']
     if cache is not None:
         if traits in cache.class_names:
+            _bind_item_traits(graph, item, traits, cache)
             return cache.class_names[traits]
         if traits in cache.unqualified_traits:
+            _bind_item_traits(graph, item, traits, cache)
             raise ValueError('classname_traits_type_unverified')
     try:
         name = graph.class_name(item)
     except ValueError as exc:
         if cache is not None and type(exc) is ValueError and str(exc) == 'classname_traits_type_unverified':
             cache.unqualified_traits.add(traits)
+            _bind_item_traits(graph, item, traits, cache)
         raise
     if cache is not None:
         cache.class_names[traits] = name
+        _bind_item_traits(graph, item, traits, cache)
     return name
 
 
@@ -66,7 +138,14 @@ _DATA_SLOT_STORAGES = frozenset({
 })
 
 
-def _bulk_cache_catalog(traits: int, cat: dict, cache: UISessionCache) -> None:
+def _bulk_cache_catalog(
+    traits: int,
+    cat: dict,
+    cache: UISessionCache,
+    *,
+    holder_addr: int | None = None,
+    root_addr: int | None = None,
+) -> None:
     """Bulk-populate all data-slot offsets from a traits catalog into UISessionCache."""
     seen_pairs: set[tuple[str, str]] = set()
     for cont in cat.get('containers', ()):
@@ -81,6 +160,8 @@ def _bulk_cache_catalog(traits: int, cat: dict, cache: UISessionCache) -> None:
                 seen_pairs.add(pair)
                 cache.field_offsets[(traits, sname, storage)] = off
     cache.cataloged_traits.add(traits)
+    if (holder_addr is not None or root_addr is not None) and hasattr(cache, 'bind_trait_owner'):
+        cache.bind_trait_owner(traits, holder_addr=holder_addr, root_addr=root_addr)
 
 
 def _resolve_slot_offset(
@@ -95,8 +176,10 @@ def _resolve_slot_offset(
     key = (traits, name, kind)
     if cache is not None:
         if key in cache.field_offsets:
+            _bind_item_traits(graph, item, traits, cache)
             return cache.field_offsets[key]
         if traits in cache.cataloged_traits:
+            _bind_item_traits(graph, item, traits, cache)
             return None
     if not hasattr(graph, 'ensure_catalog'):
         return None
@@ -107,7 +190,8 @@ def _resolve_slot_offset(
     except Exception:
         return None
     if cache is not None:
-        _bulk_cache_catalog(traits, cat, cache)
+        root_addr, holder_addr = _resolve_item_root_and_holder(graph, item, cache)
+        _bulk_cache_catalog(traits, cat, cache, holder_addr=holder_addr, root_addr=root_addr)
         return cache.field_offsets.get(key)
     for cont in cat.get('containers', ()):
         for slot in cont.get('slots', ()):
@@ -259,6 +343,163 @@ def _read_reference_fast(
         return None
 
 
+def _read_references_fast(
+    graph: DiscoveryPacket,
+    item: dict,
+    field_names: tuple[str | tuple[str, bool], ...] | list[str | tuple[str, bool]],
+    cache: UISessionCache | None,
+    *,
+    text: bool = False,
+) -> dict[str, dict | None]:
+    """Read multiple DisplayObject/TextField AS3 reference pointers in one batched IPC."""
+    norm_specs = [(s[0], bool(s[1])) if isinstance(s, tuple) else (s, text) for s in field_names]
+    if not norm_specs:
+        return {}
+    io = getattr(graph, 'io', None)
+    if (io is None or not hasattr(graph, 'instance') or not hasattr(graph, 'ensure_catalog')
+            or len(norm_specs) <= 1 or not callable(getattr(io, 'read_many', None))):
+        return {n: _read_reference_fast(graph, item, n, cache, text=t) for n, t in norm_specs}
+    results: dict[str, dict | None] = {n: None for n, _t in norm_specs}
+    s, owner_slot = item['as3'], item['owner_slot']
+    to_read = [
+        (n, t, off, (s + off, 8, owner_slot, s, off + 8))
+        for n, t in norm_specs
+        if (off := _resolve_slot_offset(graph, item, n, 'reference_wrapper', cache)) is not None
+    ]
+    if not to_read:
+        return results
+    try:
+        raws = _read_many_chunked(io, tuple(e[3] for e in to_read))
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        return {n: _read_reference_fast(graph, item, n, cache, text=t) for n, t in norm_specs}
+    for (name, is_text, off, _key), raw in zip(to_read, raws):
+        try:
+            if len(raw) == 8 and (child := struct.unpack('<Q', raw)[0]) and not (child & 3):
+                results[name] = graph.instance(child, s + off, text=is_text)
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            results[name] = None
+    return results
+
+
+_CONTAINER_VTABLE_RVA = 0x04e9d4c8
+_MOVIECLIP_BRIDGE_VTABLE_RVA = 0x04ea15c0
+_AS3_DISPLAY_INSTANCE_VTABLES = (0x04ec3fe0, 0x04ec3e78)
+
+
+def _from_displays_batch(graph: DiscoveryPacket, items) -> list[dict | None]:
+    """Resolve multiple display containers to AS3 instances in batched read waves."""
+    parsed = [
+        (e.get('address', 0), e.get('owner_slot', 0)) if isinstance(e, dict) else (e[0], e[1])
+        for e in items
+    ]
+    if not parsed:
+        return []
+
+    def _safe_one(addr: int, slot: int) -> dict | None:
+        if not addr or (addr & 7) or not slot:
+            return None
+        try:
+            return graph.from_display(addr, slot)
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            return None
+
+    io, base, nodes = getattr(graph, 'io', None), getattr(graph, 'base', None), getattr(graph, 'nodes', None)
+    if (io is None or not callable(getattr(io, 'read_many', None))
+            or type(base) is not int or not isinstance(nodes, dict) or len(parsed) <= 1):
+        return [_safe_one(addr, slot) for addr, slot in parsed]
+
+    out: list[dict | None] = [None] * len(parsed)
+    active = [
+        (idx, addr, slot) for idx, (addr, slot) in enumerate(parsed)
+        if type(addr) is int and addr > 0 and not (addr & 7) and type(slot) is int and slot > 0
+    ]
+    if not active:
+        return out
+    try:
+        vt_raws = _read_many_chunked(io, tuple((addr, 8, slot, addr, 0xe8) for _i, addr, slot in active))
+        w2_items = [
+            (idx, addr, slot) for (idx, addr, slot), vt_raw in zip(active, vt_raws)
+            if len(vt_raw) == 8 and struct.unpack('<Q', vt_raw)[0] - base == _CONTAINER_VTABLE_RVA
+        ]
+        if not w2_items:
+            return out
+        w2_raws = _read_many_chunked(io, tuple(
+            k for _i, addr, slot in w2_items for k in ((addr + 0x38, 8, slot, addr, 0xe8), (addr + 0x6a, 4, slot, addr, 0xe8))
+        ))
+        w3_items: list[tuple[int, int, int, dict]] = []
+        for pos, (idx, addr, slot) in enumerate(w2_items):
+            par_raw, flags = w2_raws[pos * 2], w2_raws[pos * 2 + 1]
+            if len(par_raw) != 8 or len(flags) != 4 or not flags[3]:
+                continue
+            node = {
+                'address': addr, 'owner_slot': slot, 'vtable_rva': _CONTAINER_VTABLE_RVA,
+                'parent': struct.unpack('<Q', par_raw)[0],
+                'own_visible': bool(int.from_bytes(flags[:2], 'little') & 0x4000),
+                'bridge_index': flags[3], 'kind': 'container',
+            }
+            old = nodes.get(addr)
+            if old is not None and any(old[k] != node[k] for k in ('vtable_rva', 'parent', 'own_visible', 'bridge_index')):
+                continue
+            w3_items.append((idx, addr, slot, node))
+        if not w3_items:
+            return out
+        w3_raws = _read_many_chunked(io, tuple(
+            (addr + node['bridge_index'] * 4, 32, slot, addr, 0x500) for _i, addr, slot, node in w3_items
+        ))
+        expected_bridge = base + _MOVIECLIP_BRIDGE_VTABLE_RVA
+        w4_items: list[tuple[int, int, dict, int, int]] = []
+        for (idx, addr, _slot, node), braw in zip(w3_items, w3_raws):
+            if len(braw) != 32:
+                continue
+            iface = addr + node['bridge_index'] * 4
+            s_strong, s_weak = struct.unpack_from('<Q', braw, 16)[0], struct.unpack_from('<Q', braw, 8)[0]
+            s = s_strong or s_weak
+            if struct.unpack_from('<Q', braw, 0)[0] != expected_bridge or struct.unpack_from('<Q', braw, 24)[0] != addr or not s or (s & 7):
+                continue
+            w4_items.append((idx, addr, node, s, iface + (16 if s_strong else 8)))
+        if not w4_items:
+            return out
+        w4_raws = _read_many_chunked(io, tuple((s, 8, as3_slot, s, 0x90) for _i, _a, _n, s, as3_slot in w4_items))
+        w5_items = [
+            (idx, addr, node, s, as3_slot, inst_vt)
+            for (idx, addr, node, s, as3_slot), ivt_raw in zip(w4_items, w4_raws)
+            if len(ivt_raw) == 8 and (inst_vt := struct.unpack('<Q', ivt_raw)[0] - base) in _AS3_DISPLAY_INSTANCE_VTABLES
+        ]
+        if not w5_items:
+            return out
+        w5_raws = _read_many_chunked(io, tuple(
+            k for _i, _a, _n, s, as3_slot, _ivt in w5_items for k in ((s + 0x28, 8, as3_slot, s, 0x90), (s + 0x88, 8, as3_slot, s, 0x90))
+        ))
+        instances = getattr(graph, 'instances', None)
+        for pos, (idx, addr, node, s, as3_slot, inst_vt) in enumerate(w5_items):
+            tr_raw, d_raw = w5_raws[pos * 2], w5_raws[pos * 2 + 1]
+            if len(tr_raw) != 8 or len(d_raw) != 8:
+                continue
+            traits, disp = struct.unpack('<Q', tr_raw)[0], struct.unpack('<Q', d_raw)[0]
+            if not traits or (traits & 7) or disp != addr:
+                continue
+            if addr not in nodes:
+                nodes[addr] = node
+            res_item = {
+                'as3': s, 'owner_slot': as3_slot, 'traits': traits, 'display': disp,
+                'instance_vtable_rva': inst_vt, 'own_visible': node['own_visible'],
+            }
+            if isinstance(instances, dict):
+                instances[s] = res_item
+            out[idx] = res_item
+        return out
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        return [_safe_one(addr, slot) for addr, slot in parsed]
+
+
 def _display_node_with_name(
     graph: DiscoveryPacket,
     disp_addr: int,
@@ -303,17 +544,42 @@ def _read_as3_string_node(io, node_ptr: int, owner_slot: int, *, max_bytes: int 
     if not node_ptr or node_ptr & 7 or not (0 < node_ptr < _AS3_USER_LIMIT):
         return None
     try:
-        header = io.read(node_ptr, 40, owner_slot, node_ptr, 40)
-        chars_ptr = struct.unpack_from('<Q', header, 0)[0]
-        size = struct.unpack_from('<I', header, 32)[0]
-        if size == 0 or size > max_bytes or not chars_ptr or not (0 < chars_ptr < _AS3_USER_LIMIT):
-            return None
-        raw = io.read(chars_ptr, size, node_ptr, chars_ptr, size)
-        return raw.decode('utf-8', errors='strict')
+        return _read_as3_string_nodes_batch(io, [(node_ptr, owner_slot)], max_bytes=max_bytes)[0]
     except (NativeReadError, UIReadAborted, PacketAnchorChanged):
         raise
     except Exception:
         return None
+
+
+def _read_as3_string_nodes_batch(
+    io,
+    specs: list[tuple[int, int]],
+    *,
+    max_bytes: int,
+) -> list[str | None]:
+    """Batch-read Scaleform ASStringNode headers and UTF-8 payloads for (node_ptr, owner_slot) pairs."""
+    if not specs:
+        return []
+    out: list[str | None] = [None] * len(specs)
+    hdrs = _read_many_chunked(io, tuple((n, 40, slot, n, 40) for n, slot in specs))
+    pay_items: list[tuple[int, int]] = []
+    pay_keys: list[tuple[int, int, int, int, int]] = []
+    for idx, ((n, _slot), hdr) in enumerate(zip(specs, hdrs)):
+        if len(hdr) != 40:
+            continue
+        chars_ptr, size = struct.unpack_from('<Q', hdr, 0)[0], struct.unpack_from('<I', hdr, 32)[0]
+        if 0 < size <= max_bytes and 0 < chars_ptr < _AS3_USER_LIMIT:
+            pay_items.append((idx, size))
+            pay_keys.append((chars_ptr, size, n, chars_ptr, size))
+    if pay_keys:
+        raws = _read_many_chunked(io, tuple(pay_keys))
+        for (idx, size), raw in zip(pay_items, raws):
+            if len(raw) == size:
+                try:
+                    out[idx] = raw.decode('utf-8', errors='strict')
+                except Exception:
+                    pass
+    return out
 
 
 def _read_dynamic_object_strings(
@@ -396,28 +662,48 @@ def _read_dynamic_object_strings(
         bits = int.from_bytes(bitmap_raw, 'little')
         if bits >> capacity:
             return {}
-        key_rows = io.read(keys_ptr, capacity * 16, table + 0x20, keys_ptr, capacity * 16)
-        val_rows = io.read(values_ptr, capacity * 32, table + 0x28, values_ptr, capacity * 32)
-        out = {}
+        if not (0 < keys_ptr < _AS3_USER_LIMIT) or (keys_ptr & 7) or not (0 < values_ptr < _AS3_USER_LIMIT) or (values_ptr & 7):
+            return {}
+        key_rows, val_rows = _io_read_many(io, (
+            (keys_ptr, capacity * 16, table + 0x20, keys_ptr, capacity * 16),
+            (values_ptr, capacity * 32, table + 0x28, values_ptr, capacity * 32),
+        ))
+        # Pre-filter occupied bucket entries on value kind/weak flags BEFORE reading any ASStringNode.
+        candidates: list[tuple[int, int, int, int]] = []
         for entry in range(capacity):
             if not (bits & (1 << entry)):
-                continue
-            k_node = struct.unpack_from('<Q', key_rows, entry * 16 + 8)[0]
-            k_str = _read_as3_string_node(io, k_node, keys_ptr + entry * 16 + 8, max_bytes=64)
-            if k_str not in wanted:
                 continue
             v_off = entry * 32
             v_flags = struct.unpack_from('<I', val_rows, v_off)[0]
             v_kind = v_flags & 0x1f
             if v_kind not in (0x0a, 5) or (v_flags & 0x200):
                 continue
+            k_node = struct.unpack_from('<Q', key_rows, entry * 16 + 8)[0]
             v_node = struct.unpack_from('<Q', val_rows, v_off + 16)[0]
-            v_str = _read_as3_string_node(io, v_node, values_ptr + v_off + 16, max_bytes=256)
+            if (not k_node or (k_node & 7) or not (0 < k_node < _AS3_USER_LIMIT)
+                    or not v_node or (v_node & 7) or not (0 < v_node < _AS3_USER_LIMIT)):
+                continue
+            candidates.append((k_node, keys_ptr + entry * 16 + 8, v_node, values_ptr + v_off + 16))
+        if not candidates:
+            return {}
+
+        k_strs = _read_as3_string_nodes_batch(io, [(kn, ks) for kn, ks, _vn, _vs in candidates], max_bytes=64)
+        matched: list[tuple[str, int, int]] = []
+        seen_matched: set[str] = set()
+        for (_kn, _ks, v_node, v_slot), k_str in zip(candidates, k_strs):
+            if k_str in wanted and k_str not in seen_matched:
+                seen_matched.add(k_str)
+                matched.append((k_str, v_node, v_slot))
+                if len(matched) == len(wanted):
+                    break
+        if not matched:
+            return {}
+        v_strs = _read_as3_string_nodes_batch(io, [(vn, vs) for _k, vn, vs in matched], max_bytes=256)
+        out: dict[str, str] = {}
+        for (k_str, _vn, _vs), v_str in zip(matched, v_strs):
             tok = _clean_text_token(v_str) if v_str else None
             if tok:
                 out[k_str] = tok
-            if len(out) == len(wanted):
-                break
         return out
     except (NativeReadError, UIReadAborted, PacketAnchorChanged):
         raise
