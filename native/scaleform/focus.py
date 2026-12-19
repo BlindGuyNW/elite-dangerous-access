@@ -30,12 +30,14 @@ from native.scaleform.labels import (
 )
 from native.scaleform.memory import (
     _display_node_with_name,
-    _read_field_fast,
+    _read_fields_fast,
     _read_reference_fast,
+    _read_references_fast,
 )
 from native.scaleform.models import UIFocusSnapshot, UIReadAborted, UISessionCache
 from native.scaleform.resources import _finish_packet
 from native.scaleform.root_select import _select_active_root
+from native.scaleform.screens._batch import _batch_from_display, _read_refs_or_child_texts_batch
 from native.scaleform.screens.map_ui import (
     _read_galaxy_map_labels_overlay,
     _read_map_selection_fallback,
@@ -61,9 +63,12 @@ def _read_dialog_box_focus(
     if db_obj is None and db_node is None:
         return None
 
-    title = _read_ref_or_child_text(graph, db_obj, db_node, 'titleField', cache, max_depth=3)
-    body = _read_ref_or_child_text(graph, db_obj, db_node, 'dialogText', cache, max_depth=3)
-    countdown = _read_ref_or_child_text(graph, db_obj, db_node, 'countdownTime', cache, max_depth=2)
+    db_texts = _read_refs_or_child_texts_batch(
+        graph, db_obj, db_node, ('titleField', 'dialogText', 'countdownTime'), cache, max_depth=3,
+    )
+    title = db_texts['titleField']
+    body = db_texts['dialogText']
+    countdown = db_texts['countdownTime']
 
     dbl_obj, dbl_node = _read_ref_or_child_node(graph, db_obj, db_node, 'dialogButtonList', cache, max_depth=3)
     buttons: list[tuple[dict, dict | None, str]] = []
@@ -74,17 +79,14 @@ def _read_dialog_box_focus(
             if dbl_obj is not None
             else None
         )
-        cur_idx = (
-            _read_field_fast(graph, dbl_obj, '_current', 'int32', cache)
-            if dbl_obj is not None
-            else None
-        )
-        if type(cur_idx) is not int or cur_idx < 0:
-            cur_idx = (
-                _read_field_fast(graph, dbl_obj, '_focusedIndex', 'int32', cache)
-                if dbl_obj is not None
-                else None
+        cur_idx: int | None = None
+        if dbl_obj is not None:
+            idx_vals = _read_fields_fast(
+                graph, dbl_obj, (('_current', 'int32'), ('_focusedIndex', 'int32')), cache,
             )
+            cur_idx = idx_vals.get('_current')
+            if type(cur_idx) is not int or cur_idx < 0:
+                cur_idx = idx_vals.get('_focusedIndex')
 
         _cnt_obj, btn_container = _read_ref_or_child_node(graph, dbl_obj, dbl_node, '_content', cache, max_depth=1)
         if btn_container is None:
@@ -97,10 +99,12 @@ def _read_dialog_box_focus(
                 raise
             except Exception:
                 raw_kids = ()
-            for kid in raw_kids[:12]:
-                if kid.get('kind') != 'container' or kid.get('own_visible') is False:
-                    continue
-                k_obj = _safe_from_display(graph, kid)
+            vis_kids = [
+                kid for kid in raw_kids[:12]
+                if kid.get('kind') == 'container' and kid.get('own_visible') is not False
+            ]
+            k_objs = _batch_from_display(graph, vis_kids) if vis_kids else []
+            for kid, k_obj in zip(vis_kids, k_objs):
                 k_lbl = _read_ref_or_child_text(graph, k_obj, kid, 'labelField', cache, max_depth=2)
                 if not k_lbl:
                     k_lbl = _read_node_first_text(graph, kid, max_nodes=12)
@@ -228,27 +232,44 @@ def _read_active_ui_focus_once(
                     map_is_system = True
             section_seen: list[tuple[dict, str, str]] = []
             hud_popup_seen: list[dict[str, Any]] = []
-            # Fast O(1) focus lookup via FocusManager.instance._currentFocus (fail-closed).
-            hit = _read_focus_via_focus_manager(
-                graph, chain=chain, root=root, root_class=cls, cache=cache,
-                section_seen=section_seen, hud_popup_seen=hud_popup_seen,
-            )
-            need_start_node = (
-                hit is None
-                or screen_kind == 'dialog'
-                or (cls == 'MapUIApp' and gui_focus not in (6, 7, 8))
-            )
             start_node = None
+            root_disp = number(chain['root'])
+            root_node = (
+                _display_node_with_name(graph, root_disp, path=[])
+                if root_disp in graph.nodes
+                else None
+            )
+            check_abort = getattr(io, '_check_abort', None)
+            if callable(check_abort):
+                check_abort()
+            if cls == 'DialogBoxApp' and root_node is not None:
+                dlg_hit = _read_dialog_box_focus(graph, root, root_node, cache)
+                if dlg_hit is not None:
+                    hit = dlg_hit
+                    dialog_structured = True
+                    start_node = root_node
+
+            if hit is None:
+                # Fast O(1) focus lookup via FocusManager.instance._currentFocus (fail-closed).
+                hit = _read_focus_via_focus_manager(
+                    graph, chain=chain, root=root, root_class=cls, cache=cache,
+                    section_seen=section_seen, hud_popup_seen=hud_popup_seen,
+                )
+            need_start_node = (
+                not dialog_structured
+                and (
+                    hit is None
+                    or screen_kind == 'dialog'
+                    or (cls == 'MapUIApp' and gui_focus not in (6, 7, 8))
+                )
+            )
             if need_start_node:
-                content = None
-                for field in ('_content', 'content'):
-                    content = _read_reference_fast(graph, root, field, cache)
-                    if content is not None:
-                        break
+                content_refs = _read_references_fast(graph, root, ('_content', 'content'), cache)
+                content = content_refs.get('_content') or content_refs.get('content')
                 if content is not None and content['display'] in graph.nodes:
                     start_node = _display_node_with_name(graph, content['display'], path=[])
                 else:
-                    start_node = _display_node_with_name(graph, number(chain['root']), path=[])
+                    start_node = root_node if root_node is not None else _display_node_with_name(graph, root_disp, path=[])
                     # MapUIApp root has no _content/content slot; its components::Content is root.children[0].
                     if cls == 'MapUIApp':
                         try:
@@ -271,12 +292,14 @@ def _read_active_ui_focus_once(
                     except Exception:
                         map_is_system = False
                     resolved_screen_label = GUI_FOCUS_TO_ROOT[7 if map_is_system else 6][1]
-            if cls == 'DialogBoxApp' and start_node is not None:
-                dlg_hit = _read_dialog_box_focus(graph, root, start_node, cache)
-                if dlg_hit is not None:
-                    hit = dlg_hit
-                    dialog_structured = True
+                if cls == 'DialogBoxApp' and start_node is not None and start_node is not root_node:
+                    dlg_hit = _read_dialog_box_focus(graph, root, start_node, cache)
+                    if dlg_hit is not None:
+                        hit = dlg_hit
+                        dialog_structured = True
             if hit is None and start_node is not None:
+                if callable(check_abort):
+                    check_abort()
                 hit = _walk_focus_tree(
                     graph, start_node, cache=cache, root_class=cls,
                     section_seen=section_seen, hud_popup_seen=hud_popup_seen,

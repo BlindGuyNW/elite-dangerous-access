@@ -23,6 +23,7 @@ from native.scaleform.focus_format import (
 )
 from native.scaleform.memory import _read_string_field_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import _read_refs_or_child_texts_batch
 from native.scaleform.screens.widgets import _read_numeric_stepper_texts
 
 
@@ -100,26 +101,32 @@ def _peek_livery_context(
     if cp is not None:
         cp_node, _ = cp
         cp_obj = _safe_from_display(graph, cp_node)
+        cp_warn_flds = (
+            'errorDisplay', 'noCompatibleItemLabel', 'noShipNotificationContainer',
+            'odysseyLabel', 'odysseyContentContainer', 'notifyLabel', 'itemDesc',
+        )
+        cp_txts = _read_refs_or_child_texts_batch(
+            graph, cp_obj, cp_node,
+            ('categoryLbl', 'itemNameLbl', 'itemCostTitle', 'itemCost', 'walletTitle', 'wallet', *cp_warn_flds),
+            cache,
+        )
         parts: list[str] = []
-        cat = _read_ref_or_child_text(graph, cp_obj, cp_node, 'categoryLbl', cache)
-        item_nm = _read_ref_or_child_text(graph, cp_obj, cp_node, 'itemNameLbl', cache)
+        cat = cp_txts['categoryLbl']
+        item_nm = cp_txts['itemNameLbl']
         if item_nm:
             parts.append(f'{cat}: {item_nm}' if cat and cat != item_nm else item_nm)
         elif cat:
             parts.append(cat)
-        cost_t = _read_ref_or_child_text(graph, cp_obj, cp_node, 'itemCostTitle', cache)
-        cost_v = _read_ref_or_child_text(graph, cp_obj, cp_node, 'itemCost', cache)
+        cost_t = cp_txts['itemCostTitle']
+        cost_v = cp_txts['itemCost']
         if cost_v:
             parts.append(f'{cost_t}: {cost_v}' if cost_t else cost_v)
-        wal_t = _read_ref_or_child_text(graph, cp_obj, cp_node, 'walletTitle', cache)
-        wal_v = _read_ref_or_child_text(graph, cp_obj, cp_node, 'wallet', cache)
+        wal_t = cp_txts['walletTitle']
+        wal_v = cp_txts['wallet']
         if wal_v:
             parts.append(f'{wal_t}: {wal_v}' if wal_t else wal_v)
-        for wfld in (
-            'errorDisplay', 'noCompatibleItemLabel', 'noShipNotificationContainer',
-            'odysseyLabel', 'odysseyContentContainer', 'notifyLabel', 'itemDesc',
-        ):
-            wtxt = _read_ref_or_child_text(graph, cp_obj, cp_node, wfld, cache)
+        for wfld in cp_warn_flds:
+            wtxt = cp_txts[wfld]
             if wtxt and wtxt not in parts:
                 parts.append(wtxt)
         return texts, _merge_desc(description, parts)
@@ -130,19 +137,22 @@ def _peek_livery_context(
         cn_node, _ = cn
         cn_obj = _safe_from_display(graph, cn_node)
         cname = node.get('name') or ''
+        cn_flds: list[str] = ['header', 'description']
+        if cname == 'shipNameInput':
+            cn_flds.append('nameLabel')
+        elif cname == 'shipIDInput':
+            cn_flds.extend(('idLabel', 'carrierIDLabel'))
+        cn_txts = _read_refs_or_child_texts_batch(graph, cn_obj, cn_node, cn_flds, cache)
         field_hint: str | None = None
         if cname == 'shipNameInput':
-            field_hint = _read_ref_or_child_text(graph, cn_obj, cn_node, 'nameLabel', cache)
+            field_hint = cn_txts['nameLabel']
         elif cname == 'shipIDInput':
-            field_hint = (
-                _read_ref_or_child_text(graph, cn_obj, cn_node, 'idLabel', cache)
-                or _read_ref_or_child_text(graph, cn_obj, cn_node, 'carrierIDLabel', cache)
-            )
+            field_hint = cn_txts['idLabel'] or cn_txts['carrierIDLabel']
         if field_hint and field_hint not in texts:
             texts = (field_hint,) + texts
         cparts: list[str] = []
         for cfld in ('header', 'description'):
-            ct = _read_ref_or_child_text(graph, cn_obj, cn_node, cfld, cache)
+            ct = cn_txts[cfld]
             if ct and ct not in texts and ct not in cparts:
                 cparts.append(ct)
         return texts, _merge_desc(description, cparts)
@@ -173,24 +183,35 @@ def _peek_livery_context(
             )
             if info_obj is not None or info_node is not None:
                 merged = list(texts)
-                nm = _read_ref_or_child_text(graph, info_obj, info_node, 'nameLabel', cache)
+                tag_flds = ('onSaleTag', 'itemsPackLabelContainer', 'notificationLabelContainer', 'odysseyContentContainer')
+                desc_flds = ('descriptionText', 'infoDescriptionLabel')
+                info_txts = _read_refs_or_child_texts_batch(
+                    graph, info_obj, info_node,
+                    ('nameLabel', 'priceLabelField', 'priceLabel', *tag_flds, *desc_flds),
+                    cache, max_depth=2,
+                )
+                nm = info_txts['nameLabel']
+                if nm is None:
+                    nm = _read_ref_or_child_text(graph, info_obj, info_node, 'nameLabel', cache, max_depth=3)
                 if nm and nm not in merged:
                     merged.insert(0, nm)
                 price_obj, price_node = _read_ref_or_child_node(graph, info_obj, info_node, 'price', cache, max_depth=2)
                 price_txt = (
                     _read_ref_or_child_text(graph, price_obj, price_node, 'priceLabelField', cache, max_depth=2)
-                    or _read_ref_or_child_text(graph, info_obj, info_node, 'priceLabelField', cache, max_depth=3)
-                    or _read_ref_or_child_text(graph, info_obj, info_node, 'priceLabel', cache, max_depth=2)
+                    or info_txts['priceLabelField']
+                    or info_txts['priceLabel']
                 )
+                if price_txt is None:
+                    price_txt = _read_ref_or_child_text(graph, info_obj, info_node, 'priceLabelField', cache, max_depth=3)
                 if price_txt and price_txt not in merged:
                     merged.append(price_txt)
-                for tag_fld in ('onSaleTag', 'itemsPackLabelContainer', 'notificationLabelContainer', 'odysseyContentContainer'):
-                    tag_txt = _read_ref_or_child_text(graph, info_obj, info_node, tag_fld, cache, max_depth=2)
+                for tag_fld in tag_flds:
+                    tag_txt = info_txts[tag_fld]
                     if tag_txt and tag_txt not in merged:
                         merged.append(tag_txt)
                 desc_parts: list[str] = []
-                for dfld in ('descriptionText', 'infoDescriptionLabel'):
-                    dt = _read_ref_or_child_text(graph, info_obj, info_node, dfld, cache, max_depth=2)
+                for dfld in desc_flds:
+                    dt = info_txts[dfld]
                     if dt and dt not in merged and dt not in desc_parts:
                         desc_parts.append(dt)
                 return tuple(merged), _merge_desc(description, desc_parts)
@@ -224,9 +245,12 @@ def _peek_codex_context(
     if coll is not None:
         coll_node, _ = coll
         coll_obj = _safe_from_display(graph, coll_node)
+        coll_txts = _read_refs_or_child_texts_batch(
+            graph, coll_obj, coll_node, ('title', 'labelField', 'varietiesValue'), cache,
+        )
         cparts: list[str] = []
         for cfld in ('title', 'labelField', 'varietiesValue'):
-            ct = _read_ref_or_child_text(graph, coll_obj, coll_node, cfld, cache)
+            ct = coll_txts[cfld]
             if ct and ct not in texts and ct not in cparts:
                 cparts.append(ct)
         if not texts and cparts:
@@ -244,9 +268,12 @@ def _peek_codex_context(
     ):
         gr_node, _ = gr
         gr_obj = _safe_from_display(graph, gr_node)
-        rlbl = _read_ref_or_child_text(graph, gr_obj, gr_node, 'regionLabel', cache)
-        rstat = _read_ref_or_child_text(graph, gr_obj, gr_node, 'regionStat', cache)
-        rdesc = _read_ref_or_child_text(graph, gr_obj, gr_node, 'regionDesc', cache)
+        gr_txts = _read_refs_or_child_texts_batch(
+            graph, gr_obj, gr_node, ('regionLabel', 'regionStat', 'regionDesc'), cache,
+        )
+        rlbl = gr_txts['regionLabel']
+        rstat = gr_txts['regionStat']
+        rdesc = gr_txts['regionDesc']
         merged = list(texts)
         if rlbl and rlbl not in merged:
             merged.insert(0, rlbl)
@@ -308,9 +335,16 @@ def _peek_mission_board_context(
             m_obj = _safe_from_display(graph, m_node)
             ft_obj, ft_node = _read_ref_or_child_node(graph, m_obj, m_node, 'filterTooltip', cache, max_depth=3)
             if ft_obj is not None or ft_node is not None:
+                ft_flds = (
+                    'factionContainer', 'nameContainer', 'contactNameContainer',
+                    'missionsContainer', 'missionsNumberContainer', 'policyContainer',
+                )
+                ft_vals = _read_refs_or_child_texts_batch(
+                    graph, ft_obj, ft_node, (*ft_flds, 'quoteContainer'), cache, max_depth=2,
+                )
                 fparts: list[str] = []
-                for fld in ('factionContainer', 'nameContainer', 'contactNameContainer', 'missionsContainer', 'missionsNumberContainer', 'policyContainer'):
-                    val = _read_ref_or_child_text(graph, ft_obj, ft_node, fld, cache, max_depth=2)
+                for fld in ft_flds:
+                    val = ft_vals[fld]
                     if val and val not in fparts:
                         fparts.append(val)
                 if not fparts and ft_node is not None:
@@ -318,7 +352,7 @@ def _peek_mission_board_context(
                     fparts.extend(ft_txts)
                     if ft_desc:
                         description = _merge_desc(description, [ft_desc])
-                qtxt = _read_ref_or_child_text(graph, ft_obj, ft_node, 'quoteContainer', cache, max_depth=2)
+                qtxt = ft_vals['quoteContainer']
                 if qtxt:
                     description = _merge_desc(description, [qtxt])
                 if fparts:
@@ -342,9 +376,11 @@ def _peek_mission_board_context(
             tip_texts = _read_tooltip_item_texts(graph, tip_obj, tip_node, cache)
             if tip_texts:
                 texts = tip_texts
+        side_flds = ('errorTitle', 'errorDescription', 'allocationLabel', 'VIPNotification', 'autoFillNotification')
+        side_txts = _read_refs_or_child_texts_batch(graph, s_obj, s_node, side_flds, cache, max_depth=2)
         sparts: list[str] = []
-        for sfld in ('errorTitle', 'errorDescription', 'allocationLabel', 'VIPNotification', 'autoFillNotification'):
-            st = _read_ref_or_child_text(graph, s_obj, s_node, sfld, cache, max_depth=2)
+        for sfld in side_flds:
+            st = side_txts[sfld]
             if st and st not in texts and st not in sparts:
                 sparts.append(st)
         return texts, _merge_desc(description, sparts)
@@ -352,15 +388,18 @@ def _peek_mission_board_context(
     # 3. CabinItem confirmBtn / cancelBtn inside PassengerCabinSelectPanel
     ci = _find_ancestor(ancestors, classes=('CabinItem',))
     if ci is not None:
-        ci_node, _ = ci
-        ci_obj = _safe_from_display(graph, ci_node)
         cname = node.get('name') or ''
-        clbl = _read_ref_or_child_text(graph, ci_obj, ci_node, 'labelField', cache, max_depth=2)
-        cval = _read_ref_or_child_text(graph, ci_obj, ci_node, 'currValue', cache, max_depth=2)
-        mval = _read_ref_or_child_text(graph, ci_obj, ci_node, 'maxValue', cache, max_depth=2)
-        cfield = _read_ref_or_child_text(graph, ci_obj, ci_node, 'confirmField', cache, max_depth=2)
         merged = list(texts)
         if cname in ('confirmBtn', 'cancelBtn') or not merged:
+            ci_node, _ = ci
+            ci_obj = _safe_from_display(graph, ci_node)
+            ci_txts = _read_refs_or_child_texts_batch(
+                graph, ci_obj, ci_node, ('labelField', 'currValue', 'maxValue', 'confirmField'), cache, max_depth=2,
+            )
+            clbl = ci_txts['labelField']
+            cval = ci_txts['currValue']
+            mval = ci_txts['maxValue']
+            cfield = ci_txts['confirmField']
             if clbl and clbl not in merged:
                 merged.append(clbl)
             if cval and mval:
@@ -380,9 +419,11 @@ def _peek_mission_board_context(
             m_obj = _safe_from_display(graph, m_node)
             psi_obj, psi_node = _read_ref_or_child_node(graph, m_obj, m_node, 'passengerShipInfo', cache, max_depth=3)
             if psi_obj is not None or psi_node is not None:
+                psi_flds = ('shipName', 'seatsText', 'boardingText', 'economySeats', 'businessSeats', 'firstSeats', 'luxurySeats')
+                psi_txts = _read_refs_or_child_texts_batch(graph, psi_obj, psi_node, psi_flds, cache, max_depth=2)
                 seat_parts: list[str] = []
-                for fld in ('shipName', 'seatsText', 'boardingText', 'economySeats', 'businessSeats', 'firstSeats', 'luxurySeats'):
-                    val = _read_ref_or_child_text(graph, psi_obj, psi_node, fld, cache, max_depth=2)
+                for fld in psi_flds:
+                    val = psi_txts[fld]
                     if val and val not in seat_parts:
                         seat_parts.append(val)
                 if seat_parts:
@@ -394,9 +435,12 @@ def _peek_mission_board_context(
     if pp is not None:
         pp_node, _ = pp
         pp_obj = _safe_from_display(graph, pp_node)
+        pp_txts = _read_refs_or_child_texts_batch(
+            graph, pp_obj, pp_node, ('popupTitle', 'title', 'quote'), cache, max_depth=2,
+        )
         pparts: list[str] = []
         for fld in ('popupTitle', 'title', 'quote'):
-            val = _read_ref_or_child_text(graph, pp_obj, pp_node, fld, cache, max_depth=2)
+            val = pp_txts[fld]
             if val and val not in texts and val not in pparts:
                 pparts.append(val)
         traits_txts, _ = _read_ref_or_child_all_texts(graph, pp_obj, pp_node, 'traitsList', cache, max_depth=2, max_nodes=32)
