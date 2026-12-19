@@ -17,11 +17,15 @@ from .constants import (
     _ALT_VALUE_OFF,
     _ARCHETYPE_SHIP_ID_OFF,
     _ARCHETYPE_SHIP_TOKEN_OFF,
+    _ARCHETYPE_SUBSPANS,
     _AUTOCRUISE_STATE_OFF,
     _CARGO_CAP_OFF,
     _CARGO_MASS_OFF,
     _CARGO_USED_OFF,
+    _COCKPIT_HUD_VT_BY_BUILD,
+    _COCKPIT_INFO_CTRL_VT_BY_BUILD,
     _COMP_ENTITY_OFFSET,
+    _COMPONENT_SUBSPANS,
     _DC_ACTIVE_ID_OFF,
     _DC_AUTO_DOCK_OFF,
     _DC_AUTO_LAUNCH_OFF,
@@ -45,11 +49,24 @@ from .constants import (
     _FUEL_MAIN_CUR_OFF,
     _FUEL_RES_CAP_OFF,
     _FUEL_RES_CUR_OFF,
+    _FUEL_SUBSPANS,
     _HEAT_MGR_CUR_OFF,
     _HEAT_MGR_MAX_OFF,
     _HEAT_MGR_PTR_OFF,
+    _HEAT_MGR_SUBSPANS,
     _HEAT_MGR_VT_BY_BUILD,
     _HEAT_RATIO_OFF,
+    _HUD_COMPASS_MODE_OFF,
+    _HUD_LTS_PTR_OFF,
+    _HUD_READ_SIZE,
+    _HUD_SUBSPANS,
+    _HUD_TARGET_DIST_STR_OFF,
+    _HUD_TARGET_NAME_OFF,
+    _HUD_TARGET_SYSTEM_OFF,
+    _HUD_TARGET_TYPE_TOKEN_OFF,
+    _INFO_BRIDGE_PTR_OFF,
+    _INFO_CTRL_READ_SIZE,
+    _INFO_CTRL_SUBSPANS,
     _MAX_SLAB_SCAN_BYTES,
     _MIN_SLAB_SCAN_BYTES,
     _NIGHT_VISION_OFF,
@@ -60,6 +77,7 @@ from .constants import (
     _PHYS_BODY_MASS_OFF,
     _PHYS_BODY_MAT_OFF,
     _PHYS_BODY_PTR_OFF,
+    _PHYS_BODY_SUBSPANS,
     _PHYS_BODY_VEL_OFF,
     _SCAN_LIST_HEAD_OFF,
     _SLAB_SIZE_HDR_OFFSET,
@@ -67,9 +85,14 @@ from .constants import (
     _TARGET_HAS_OFF,
     _TARGET_RESOLVED_OFF,
     _TARGET_SUB_PTR_OFF,
+    _assemble_sparse_buffer,
     _axes_to_euler_deg,
     _clean_float,
+    _decode_cobra_ref_string_raw,
+    _prefetch_ship_components,
+    _read_batch_chunked,
     _read_cobra_ref_string,
+    _read_cobra_ref_strings_batch,
     _rethrow_if_packet_dead,
     _spec_map_for_build,
     decode_cobra_xor_float,
@@ -158,8 +181,18 @@ class ShipTelemetryReaderMixin:
         # 1. Fast path: try cached slot (or slot 0) with zero slab scan
         cached = self._comp_slot_cache.get('FuelManager')
         fast_off = cached[1] if (cached is not None and cached[0] == slab) else sp.instance_offset
+        use_batch = bool(getattr(session, 'supports_read_batch', False)) and callable(getattr(session, 'read_batch', None))
         try:
-            buf0 = session.read(slab + fast_off, fm_size, mb + sp.pool_rva + sp.slab_offset, slab, fast_off + fm_size + 0x200)
+            if use_batch:
+                owner_slot = mb + sp.pool_rva + sp.slab_offset
+                span_lim = fast_off + fm_size + 0x200
+                chunks = _read_batch_chunked(
+                    session,
+                    [(slab + fast_off + off, sz, owner_slot, slab, span_lim) for off, sz in _FUEL_SUBSPANS],
+                )
+                buf0 = _assemble_sparse_buffer(fm_size, _FUEL_SUBSPANS, chunks) or b''
+            else:
+                buf0 = session.read(slab + fast_off, fm_size, mb + sp.pool_rva + sp.slab_offset, slab, fast_off + fm_size + 0x200)
             if len(buf0) >= fm_size and (expected_vt_va is None or struct.unpack_from('<Q', buf0, 0)[0] == expected_vt_va):
                 ent0 = struct.unpack_from('<Q', buf0, _COMP_ENTITY_OFFSET)[0]
                 fv0 = self._parse_fuel_view(buf0)
@@ -274,9 +307,29 @@ class ShipTelemetryReaderMixin:
                 session, mb, fm_sp, fm_slab, status_hint,
             )
 
+        use_batch = (
+            bool(getattr(session, 'supports_read_batch', False))
+            and callable(getattr(session, 'read_batch', None))
+        )
+        prefetched: dict[str, tuple[int, bytes]] = (
+            _prefetch_ship_components(
+                session,
+                build_id=str(build_id),
+                mb=mb,
+                resolved_slabs=resolved_slabs,
+                comp_slot_cache=self._comp_slot_cache,
+                ship_entity=ship_entity,
+            )
+            if use_batch and not (ambiguous_multi_ship and not ship_entity)
+            else {}
+        )
+
         def _read_verified(name: str, size: int) -> tuple[int, bytes] | None:
             if ambiguous_multi_ship and not ship_entity:
                 return None
+            pre = prefetched.get(name)
+            if pre is not None:
+                return pre
             entry = resolved_slabs.get(name)
             if entry is None:
                 return None
@@ -287,7 +340,17 @@ class ShipTelemetryReaderMixin:
             cached = self._comp_slot_cache.get(name)
             fast_off = cached[1] if (cached is not None and cached[0] == slab) else sp.instance_offset
             try:
-                if size <= 0x400:
+                sub_entry = _COMPONENT_SUBSPANS.get(name) if use_batch else None
+                if sub_entry is not None:
+                    tot_sz, spans = sub_entry
+                    owner_slot = mb + sp.pool_rva + sp.slab_offset
+                    span_lim = fast_off + tot_sz + 0x200
+                    chunks = _read_batch_chunked(
+                        session,
+                        [(slab + fast_off + off, sz, owner_slot, slab, span_lim) for off, sz in spans],
+                    )
+                    buf = _assemble_sparse_buffer(tot_sz, spans, chunks) or b''
+                elif size <= 0x400:
                     buf = session.read(
                         slab + fast_off,
                         size,
@@ -346,28 +409,96 @@ class ShipTelemetryReaderMixin:
             ent = struct.unpack_from('<Q', buf, _COMP_ENTITY_OFFSET)[0]
             return ent == ship_entity
 
-        # 2. VesselHeatComponent + HeatManager
+        # Resolve components & batch Wave 2 1-hop dependent pointers + Cobra strings
         vh = _read_verified('VesselHeatComponent', 0x1A0)
+        cb = _read_verified('CargoBuckets', 0x300)
+        sp_read = _read_verified('ShipPhysicsComponent', 0x480)
+        ds = _read_verified('DefenceSystem', _DEFENCE_READ_SIZE)
+        sp_comp = _read_verified('ShipPersonalisationComponent', _PERSONALISATION_READ_SIZE)
+
+        hm_vt = _HEAT_MGR_VT_BY_BUILD.get(str(build_id))
+        hm_ptr = struct.unpack_from('<Q', vh[1], _HEAT_MGR_PTR_OFF)[0] if (vh is not None and _entity_matches(vh[1])) else 0
+        body_ptr = struct.unpack_from('<Q', sp_read[1], _PHYS_BODY_PTR_OFF)[0] if (sp_read is not None and _entity_matches(sp_read[1])) else 0
+        arch_ptr = struct.unpack_from('<Q', ds[1], _DEFENCE_ARCHETYPE_PTR_OFF)[0] if (ds is not None and _entity_matches(ds[1])) else 0
+        nm_p = struct.unpack_from('<Q', sp_comp[1], _PERSONALISATION_SHIP_NAME_OFF)[0] if (sp_comp is not None and _entity_matches(sp_comp[1])) else 0
+        id_p_pers = struct.unpack_from('<Q', sp_comp[1], _PERSONALISATION_SHIP_IDENT_OFF)[0] if (sp_comp is not None and _entity_matches(sp_comp[1])) else 0
+
+        pre_hud = prefetched.get('CockpitHUD')
+        pre_info = prefetched.get('CockpitInfoPanelController')
+        prefetched_dep: dict[str, Any] = {}
+        if use_batch:
+            w2_reqs: list[tuple[int, int, int, int, int]] = []
+            w2_tags: list[tuple[str, int]] = []
+            if vh is not None and _entity_matches(vh[1]) and hm_vt is not None and _is_plausible_user_ptr(hm_ptr):
+                for off, sz in _HEAT_MGR_SUBSPANS:
+                    w2_reqs.append((hm_ptr + off, sz, vh[0] + _HEAT_MGR_PTR_OFF, hm_ptr, 0x300))
+                w2_tags.append(('hm', len(_HEAT_MGR_SUBSPANS)))
+            if sp_read is not None and _entity_matches(sp_read[1]) and _is_plausible_user_ptr(body_ptr):
+                for off, sz in _PHYS_BODY_SUBSPANS:
+                    w2_reqs.append((body_ptr + off, sz, sp_read[0] + _PHYS_BODY_PTR_OFF, body_ptr, 0x300))
+                w2_tags.append(('body', len(_PHYS_BODY_SUBSPANS)))
+            if ds is not None and _entity_matches(ds[1]) and _is_plausible_user_ptr(arch_ptr):
+                for off, sz in _ARCHETYPE_SUBSPANS:
+                    w2_reqs.append((arch_ptr + off, sz, ds[0] + _DEFENCE_ARCHETYPE_PTR_OFF, arch_ptr, 0x100))
+                w2_tags.append(('arch', len(_ARCHETYPE_SUBSPANS)))
+            if sp_comp is not None and _entity_matches(sp_comp[1]):
+                if _is_plausible_user_ptr(nm_p):
+                    w2_reqs.append((nm_p, 0x14 + 80, sp_comp[0] + _PERSONALISATION_SHIP_NAME_OFF, nm_p, 0x40 + 80))
+                    w2_tags.append(('ship_name', 1))
+                if _is_plausible_user_ptr(id_p_pers):
+                    w2_reqs.append((id_p_pers, 0x14 + 32, sp_comp[0] + _PERSONALISATION_SHIP_IDENT_OFF, id_p_pers, 0x40 + 32))
+                    w2_tags.append(('ship_ident', 1))
+            if pre_info is not None:
+                info_va, info_buf = pre_info
+                br_ptr = struct.unpack_from('<Q', info_buf, _INFO_BRIDGE_PTR_OFF)[0]
+                if _is_plausible_user_ptr(br_ptr):
+                    w2_reqs.append((br_ptr, 0x18, info_va + _INFO_BRIDGE_PTR_OFF, br_ptr, 0x40))
+                    w2_tags.append(('bridge_raw', 1))
+            if pre_hud is not None:
+                hud_va, hud_buf = pre_hud
+                for key_nm, off in (
+                    ('hud_name', _HUD_TARGET_NAME_OFF),
+                    ('hud_sys', _HUD_TARGET_SYSTEM_OFF),
+                    ('hud_dist', _HUD_TARGET_DIST_STR_OFF),
+                    ('hud_tok', _HUD_TARGET_TYPE_TOKEN_OFF),
+                ):
+                    s_ptr = struct.unpack_from('<Q', hud_buf, off)[0]
+                    if _is_plausible_user_ptr(s_ptr):
+                        w2_reqs.append((s_ptr, 0x14 + 108, hud_va + off, s_ptr, 0x40 + 108))
+                        w2_tags.append((key_nm, 1))
+            if w2_reqs:
+                try:
+                    w2_blobs = _read_batch_chunked(session, w2_reqs)
+                    pos = 0
+                    for tag, cnt in w2_tags:
+                        prefetched_dep[tag] = w2_blobs[pos:pos + cnt]
+                        pos += cnt
+                except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+                    _rethrow_if_packet_dead(session, exc)
+
+        # 2. VesselHeatComponent + HeatManager
         if vh is not None and _entity_matches(vh[1]):
             vh_inst, buf = vh
             ratio = _clean_float(struct.unpack_from('<f', buf, _HEAT_RATIO_OFF)[0], min_v=0.0, max_v=10.0)
             thermal_e: float | None = None
             thermal_c: float | None = None
-            hm_ptr = struct.unpack_from('<Q', buf, _HEAT_MGR_PTR_OFF)[0]
-            hm_vt = _HEAT_MGR_VT_BY_BUILD.get(str(build_id))
             if hm_vt is not None and _is_plausible_user_ptr(hm_ptr):
-                try:
-                    hm_buf = session.read(hm_ptr, 0x170, vh_inst + _HEAT_MGR_PTR_OFF, hm_ptr, 0x300)
-                    if len(hm_buf) >= 0x168 and struct.unpack_from('<Q', hm_buf, 0)[0] == mb + hm_vt:
-                        ce = decode_cobra_xor_float(hm_buf, _HEAT_MGR_CUR_OFF)
-                        mc = decode_cobra_xor_float(hm_buf, _HEAT_MGR_MAX_OFF)
-                        if ce is not None and mc is not None and 0.0 <= ce <= 10000.0 and 1.0 <= mc <= 10000.0:
-                            thermal_e = ce
-                            thermal_c = mc
-                            if ratio is None:
-                                ratio = ce / mc
-                except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
-                    _rethrow_if_packet_dead(session, exc)
+                hm_buf: bytes | None = None
+                if 'hm' in prefetched_dep:
+                    hm_buf = _assemble_sparse_buffer(0x170, _HEAT_MGR_SUBSPANS, prefetched_dep['hm'])
+                if hm_buf is None:
+                    try:
+                        hm_buf = session.read(hm_ptr, 0x170, vh_inst + _HEAT_MGR_PTR_OFF, hm_ptr, 0x300)
+                    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+                        _rethrow_if_packet_dead(session, exc)
+                if hm_buf is not None and len(hm_buf) >= 0x168 and struct.unpack_from('<Q', hm_buf, 0)[0] == mb + hm_vt:
+                    ce = decode_cobra_xor_float(hm_buf, _HEAT_MGR_CUR_OFF)
+                    mc = decode_cobra_xor_float(hm_buf, _HEAT_MGR_MAX_OFF)
+                    if ce is not None and mc is not None and 0.0 <= ce <= 10000.0 and 1.0 <= mc <= 10000.0:
+                        thermal_e = ce
+                        thermal_c = mc
+                        if ratio is None:
+                            ratio = ce / mc
             if ratio is not None:
                 heat_view = ShipHeatView(
                     heat_ratio=ratio,
@@ -376,7 +507,6 @@ class ShipTelemetryReaderMixin:
                 )
 
         # 3. CargoBuckets
-        cb = _read_verified('CargoBuckets', 0x300)
         if cb is not None and _entity_matches(cb[1]):
             _, buf = cb
             cap = struct.unpack_from('<i', buf, _CARGO_CAP_OFF)[0]
@@ -386,16 +516,20 @@ class ShipTelemetryReaderMixin:
                 cargo_view = ShipCargoView(used=int(used), capacity=int(cap), mass_tonnes=mass or 0.0)
 
         # 4. ShipPhysicsComponent -> physics_body (4x4 matrix, linear/angular velocity, mass)
-        sp_read = _read_verified('ShipPhysicsComponent', 0x480)
         if sp_read is not None and _entity_matches(sp_read[1]):
             sp_inst, buf = sp_read
-            body_ptr = struct.unpack_from('<Q', buf, _PHYS_BODY_PTR_OFF)[0]
             if _is_plausible_user_ptr(body_ptr):
-                try:
-                    braw = session.read(body_ptr, 0x200, sp_inst + _PHYS_BODY_PTR_OFF, body_ptr, 0x300)
-                except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
-                    _rethrow_if_packet_dead(session, exc)
-                    braw = b''
+                braw = (
+                    _assemble_sparse_buffer(0x200, _PHYS_BODY_SUBSPANS, prefetched_dep['body']) or b''
+                    if 'body' in prefetched_dep
+                    else b''
+                )
+                if len(braw) < 0x200:
+                    try:
+                        braw = session.read(body_ptr, 0x200, sp_inst + _PHYS_BODY_PTR_OFF, body_ptr, 0x300)
+                    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+                        _rethrow_if_packet_dead(session, exc)
+                        braw = b''
                 if len(braw) >= 0x200:
                     mat = struct.unpack_from('<16f', braw, _PHYS_BODY_MAT_OFF)
                     right = (mat[0], mat[1], mat[2])
@@ -522,7 +656,6 @@ class ShipTelemetryReaderMixin:
         ship_type_token = ''
         ship_name = ''
         ship_ident = ''
-        ds = _read_verified('DefenceSystem', _DEFENCE_READ_SIZE)
         if ds is not None and _entity_matches(ds[1]):
             ds_inst, ds_buf = ds
             sh_r = decode_cobra_xor_float(ds_buf, _DEFENCE_SHIELD_RATIO_OFF)
@@ -537,25 +670,36 @@ class ShipTelemetryReaderMixin:
                 defence_view = ShipDefenceView(
                     hull_ratio=hu_r, hull_max=hu_max, shield_ratio=sh_r, shield_max_mj=sh_mj, shields_up=sh_up,
                 )
-            arch_ptr = struct.unpack_from('<Q', ds_buf, _DEFENCE_ARCHETYPE_PTR_OFF)[0]
             if _is_plausible_user_ptr(arch_ptr):
-                try:
-                    arch_buf = session.read(arch_ptr, 0xA8, ds_inst + _DEFENCE_ARCHETYPE_PTR_OFF, arch_ptr, 0x100)
-                    if len(arch_buf) >= 0xA0:
-                        id_p = struct.unpack_from('<Q', arch_buf, _ARCHETYPE_SHIP_ID_OFF)[0]
-                        tok_p = struct.unpack_from('<Q', arch_buf, _ARCHETYPE_SHIP_TOKEN_OFF)[0]
-                        ship_type_id = _read_cobra_ref_string(session, arch_ptr + _ARCHETYPE_SHIP_ID_OFF, id_p, max_len=64)
-                        ship_type_token = _read_cobra_ref_string(session, arch_ptr + _ARCHETYPE_SHIP_TOKEN_OFF, tok_p, max_len=80)
-                except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
-                    _rethrow_if_packet_dead(session, exc)
+                arch_buf = (
+                    _assemble_sparse_buffer(0xA8, _ARCHETYPE_SUBSPANS, prefetched_dep['arch']) or b''
+                    if 'arch' in prefetched_dep
+                    else b''
+                )
+                if len(arch_buf) < 0xA0:
+                    try:
+                        arch_buf = session.read(arch_ptr, 0xA8, ds_inst + _DEFENCE_ARCHETYPE_PTR_OFF, arch_ptr, 0x100)
+                    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+                        _rethrow_if_packet_dead(session, exc)
+                        arch_buf = b''
+                if len(arch_buf) >= 0xA0:
+                    id_p = struct.unpack_from('<Q', arch_buf, _ARCHETYPE_SHIP_ID_OFF)[0]
+                    tok_p = struct.unpack_from('<Q', arch_buf, _ARCHETYPE_SHIP_TOKEN_OFF)[0]
+                    ship_type_id, ship_type_token = _read_cobra_ref_strings_batch(
+                        session,
+                        [(arch_ptr + _ARCHETYPE_SHIP_ID_OFF, id_p, 64), (arch_ptr + _ARCHETYPE_SHIP_TOKEN_OFF, tok_p, 80)],
+                    )
 
-        sp_comp = _read_verified('ShipPersonalisationComponent', _PERSONALISATION_READ_SIZE)
         if sp_comp is not None and _entity_matches(sp_comp[1]):
-            sp_inst, sp_buf = sp_comp
-            nm_p = struct.unpack_from('<Q', sp_buf, _PERSONALISATION_SHIP_NAME_OFF)[0]
-            id_p = struct.unpack_from('<Q', sp_buf, _PERSONALISATION_SHIP_IDENT_OFF)[0]
-            ship_name = _read_cobra_ref_string(session, sp_inst + _PERSONALISATION_SHIP_NAME_OFF, nm_p, max_len=80)
-            ship_ident = _read_cobra_ref_string(session, sp_inst + _PERSONALISATION_SHIP_IDENT_OFF, id_p, max_len=32)
+            sp_inst, _sp_buf = sp_comp
+            if 'ship_name' in prefetched_dep:
+                ship_name = _decode_cobra_ref_string_raw(prefetched_dep['ship_name'][0], 80)
+            elif _is_plausible_user_ptr(nm_p):
+                ship_name = _read_cobra_ref_string(session, sp_inst + _PERSONALISATION_SHIP_NAME_OFF, nm_p, max_len=80)
+            if 'ship_ident' in prefetched_dep:
+                ship_ident = _decode_cobra_ref_string_raw(prefetched_dep['ship_ident'][0], 32)
+            elif _is_plausible_user_ptr(id_p_pers):
+                ship_ident = _read_cobra_ref_string(session, sp_inst + _PERSONALISATION_SHIP_IDENT_OFF, id_p_pers, max_len=32)
 
         identity_view = (
             ShipIdentityView(
@@ -578,6 +722,8 @@ class ShipTelemetryReaderMixin:
             ship_entity=ship_entity,
             status_hint=status_hint,
             now_mono=now_mono,
+            prefetched=prefetched,
+            prefetched_dep=prefetched_dep,
         )
 
         active_components: tuple[str, ...] = ()

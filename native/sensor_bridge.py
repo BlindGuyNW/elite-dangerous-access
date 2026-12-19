@@ -33,40 +33,39 @@ from typing import Any
 from elite_access.native_client import NativeReadError
 from native.menu_watch_probe import PacketAnchorChanged
 from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
+from native.sensor_transforms import (
+    _MAX_COMPONENT_SLOT,
+    _MAX_LOCKED_ISOLATED_RETRIES,
+    _MAX_NON_ENTITY_XFORM_CACHE,
+    _MAX_PACKET_COMMANDS,
+    _MAX_PACKET_READ_BUDGET,
+    _MAX_SPEED_MPS,
+    _MAX_TRANSFORM_PACKET_RETRIES,
+    _MAX_VTABLE_MISMATCH_SKIPS,
+    _MAX_WORLD_COORD_ABS,
+    _NON_ENTITY_XFORM_TTL_S,
+    _USER_ADDR_MAX,
+    _USER_ADDR_MIN,
+    _cache_epoch,
+    _discard_packet,
+    _end_packet,
+    _enrich_contacts_transforms,
+    _finite_vec3,
+    _is_plausible_user_ptr,
+    _is_unit_basis_vec,
+    _read_batch_chunked,
+    _read_xform_component,
+    _record_non_entity_ptr,
+    _resolve_now_mono,
+    _sync_non_entity_cache,
+)
 
-_USER_ADDR_MIN = 0x10000
-_USER_ADDR_MAX = 1 << 47
 _MAX_SENSOR_BUCKETS = 256
 _MAX_BUCKET_CHAIN = 24
 _MAX_SENSOR_CONTACTS = 64
 _MAX_SENSOR_NODES_VISITED = 192
-_MAX_PACKET_COMMANDS = 1024
-_MAX_PACKET_READ_BUDGET = 860
-_MAX_TRANSFORM_PACKET_RETRIES = 4
-_MAX_VTABLE_MISMATCH_SKIPS = _MAX_SENSOR_CONTACTS
-_MAX_LOCKED_ISOLATED_RETRIES = 3
-_NON_ENTITY_XFORM_TTL_S = 8.0
-_MAX_NON_ENTITY_XFORM_CACHE = 256
-_MAX_COMPONENT_SLOT = 256
 _HIDDEN_CONTACT_MASK = 0x800
-_MAX_WORLD_COORD_ABS = 1e8
-_MAX_SPEED_MPS = 50_000.0
 _MAX_DISTANCE_M = 500_000.0
-
-
-def _is_plausible_user_ptr(addr: int) -> bool:
-    return type(addr) is int and _USER_ADDR_MIN <= addr < _USER_ADDR_MAX and (addr & 7) == 0
-
-
-def _finite_vec3(v: tuple[float, float, float], *, max_abs: float = _MAX_WORLD_COORD_ABS) -> bool:
-    return all(math.isfinite(c) and abs(c) <= max_abs for c in v)
-
-
-def _is_unit_basis_vec(v: tuple[float, float, float]) -> bool:
-    if not _finite_vec3(v, max_abs=2.0):
-        return False
-    norm = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-    return math.isfinite(norm) and 0.85 <= norm <= 1.15
 
 
 @dataclass(frozen=True)
@@ -119,372 +118,151 @@ class SensorSnapshot:
         return None
 
 
-def _read_xform_component(
+def _read_sensor_contacts_phase1(
     session: Any,
-    xf_ptr: int,
-    anchor_slot: int,
     *,
-    module_base: int,
-    dyn_vt_rva: int,
-    static_vt_rva: int,
-    static_pos_off: int,
-    dyn_vel_off: int,
-) -> tuple[str, tuple[float, float, float] | None, tuple[float, float, float], tuple[float, float, float] | None, tuple[float, float, float] | None, tuple[float, float, float] | None]:
-    """Read Dynamic or Static TransformComponent.
-
-    Returns ``(kind, pos, vel, right, up, fwd)``.
-    """
-    head = session.read(xf_ptr, 8, anchor_slot, xf_ptr, 8)
-    if len(head) < 8:
-        return ('unknown', None, (0.0, 0.0, 0.0), None, None, None)
-    vt_rva = struct.unpack_from('<Q', head, 0)[0] - module_base
-
-    if vt_rva == static_vt_rva:
-        need = static_pos_off + 12
-        sraw = session.read(xf_ptr, need, anchor_slot, xf_ptr, need)
-        if len(sraw) < need:
-            return ('static', None, (0.0, 0.0, 0.0), None, None, None)
-        pos = struct.unpack_from('<3f', sraw, static_pos_off)
-        if not _finite_vec3(pos):
-            return ('static', None, (0.0, 0.0, 0.0), None, None, None)
-        return ('static', pos, (0.0, 0.0, 0.0), None, None, None)
-
-    if vt_rva == dyn_vt_rva:
-        need = max(0x418, dyn_vel_off + 12)
-        xraw = session.read(xf_ptr, need, anchor_slot, xf_ptr, need)
-        if len(xraw) < need:
-            return ('dynamic', None, (0.0, 0.0, 0.0), None, None, None)
-        if xraw[0x410] != 0:
-            mat_off = 0x188
-        else:
-            r188 = struct.unpack_from('<3f', xraw, 0x188)
-            r278 = struct.unpack_from('<3f', xraw, 0x278)
-            p278 = struct.unpack_from('<3f', xraw, 0x278 + 0x30)
-            n188 = math.sqrt(sum(v * v for v in r188)) if _finite_vec3(r188, max_abs=10.0) else 0.0
-            n278 = math.sqrt(sum(v * v for v in r278)) if _finite_vec3(r278, max_abs=10.0) else 0.0
-            if abs(n278 - 1.0) < 0.05 and (abs(n188 - 1.0) >= 0.05 or any(abs(v) > 1e-3 for v in p278)):
-                mat_off = 0x278
-            else:
-                mat_off = 0x188
-        right = struct.unpack_from('<3f', xraw, mat_off + 0x00)
-        up = struct.unpack_from('<3f', xraw, mat_off + 0x10)
-        fwd = struct.unpack_from('<3f', xraw, mat_off + 0x20)
-        pos = struct.unpack_from('<3f', xraw, mat_off + 0x30)
-        vel = struct.unpack_from('<3f', xraw, dyn_vel_off)
-        if not (_finite_vec3(pos) and _is_unit_basis_vec(right) and _is_unit_basis_vec(up) and _is_unit_basis_vec(fwd)):
-            return ('dynamic', None, (0.0, 0.0, 0.0), None, None, None)
-        if not _finite_vec3(vel, max_abs=_MAX_SPEED_MPS):
-            vel = (0.0, 0.0, 0.0)
-        return ('dynamic', pos, vel, right, up, fwd)
-
-    return ('unknown', None, (0.0, 0.0, 0.0), None, None, None)
-
-
-def _end_packet(session: Any) -> bool:
-    end_fn = getattr(session, 'end_retry', None)
-    if not callable(end_fn):
-        end_fn = getattr(session, 'end', None)
-    if not callable(end_fn):
-        return False
-    res = end_fn()
-    if isinstance(res, dict) and res.get('validated') is not True:
-        return False
-    return True
-
-
-def _discard_packet(session: Any) -> None:
-    if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False):
-        return
-    if hasattr(session, 'packet_id') and getattr(session, 'packet_id', None) is None:
-        return
-    discard = getattr(session, 'discard', None)
-    if callable(discard):
-        try:
-            discard()
-        except Exception:
-            pass
-
-
-def _resolve_now_mono(now_mono: float | None) -> float:
-    if now_mono is not None and not isinstance(now_mono, bool) and isinstance(now_mono, (int, float)):
-        val = float(now_mono)
-        if math.isfinite(val):
-            return val
-    return time.monotonic()
-
-
-def _cache_epoch(cache: Any) -> tuple[Any, Any, Any]:
-    return (
-        getattr(cache, 'pid', None),
-        getattr(cache, 'creation', None),
-        getattr(cache, 'radar_sys_addr', None),
+    braw: bytes,
+    buckets_ptr: int,
+    num_buckets: int,
+    locked_handle: int,
+    h_ent_off: int,
+    ent_base_delta: int,
+    reads_used: int,
+) -> list[tuple[int, int, float, bool, int]]:
+    """Walk SensorSystem contact hash table with level-by-level read_batch + 8B handle reads."""
+    raw_contacts: list[tuple[int, int, float, bool, int]] = []
+    use_batch = (
+        bool(getattr(session, 'supports_read_batch', False))
+        and callable(getattr(session, 'read_batch', None))
     )
 
+    if use_batch:
+        frontier: list[tuple[int, int, int, int]] = []
+        for bi in range(int(num_buckets)):
+            baddr = buckets_ptr + bi * 8
+            node = struct.unpack_from('<Q', braw, bi * 8)[0]
+            if _is_plausible_user_ptr(node) and node != baddr:
+                frontier.append((baddr, baddr, node, 0))
 
-def _sync_non_entity_cache(cache: Any | None, now: float) -> dict[int, float] | None:
-    if cache is None:
-        return None
-    epoch = _cache_epoch(cache)
-    ptrs = getattr(cache, '_non_entity_xform_ptrs', None)
-    prev_epoch = getattr(cache, '_non_entity_xform_epoch', None)
-    if not isinstance(ptrs, dict) or prev_epoch != epoch:
-        ptrs = {}
-        try:
-            setattr(cache, '_non_entity_xform_ptrs', ptrs)
-            setattr(cache, '_non_entity_xform_epoch', epoch)
-        except AttributeError:
-            return None
-    else:
-        expired = [
-            ptr
-            for ptr, recorded_at in ptrs.items()
-            if not (
-                not isinstance(recorded_at, bool)
-                and isinstance(recorded_at, (int, float))
-                and 0.0 <= (now - float(recorded_at)) < _NON_ENTITY_XFORM_TTL_S
-            )
-        ]
-        for ptr in expired:
-            ptrs.pop(ptr, None)
-    return ptrs
-
-
-def _record_non_entity_ptr(ptrs: dict[int, float] | None, base_ptr: int, now: float) -> None:
-    if ptrs is None or not _is_plausible_user_ptr(base_ptr):
-        return
-    if base_ptr not in ptrs and len(ptrs) >= _MAX_NON_ENTITY_XFORM_CACHE:
-        expired = [
-            ptr
-            for ptr, recorded_at in ptrs.items()
-            if not (
-                not isinstance(recorded_at, bool)
-                and isinstance(recorded_at, (int, float))
-                and 0.0 <= (now - float(recorded_at)) < _NON_ENTITY_XFORM_TTL_S
-            )
-        ]
-        for ptr in expired:
-            ptrs.pop(ptr, None)
-        while len(ptrs) >= _MAX_NON_ENTITY_XFORM_CACHE:
-            oldest_ptr = min(ptrs, key=lambda p: float(ptrs[p]))
-            ptrs.pop(oldest_ptr, None)
-    ptrs[base_ptr] = now
-
-
-def _enrich_contacts_transforms(
-    session: Any,
-    raw_contacts: list[tuple[int, int, float, bool, int]],
-    *,
-    module_base: int,
-    tid_xform: int,
-    ent_vt: int,
-    dyn_vt: int,
-    static_vt: int,
-    static_pos_off: int,
-    dyn_vel_off: int,
-    own_pos: tuple[float, float, float],
-    own_vel: tuple[float, float, float],
-    our_right: tuple[float, float, float],
-    our_up: tuple[float, float, float],
-    our_fwd: tuple[float, float, float],
-    cache: Any | None = None,
-    now_mono: float | None = None,
-) -> dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]]:
-    """Resolve contact Entity -> TransformComponent in an isolated Phase 2 fast packet.
-
-    Uses collector-valid ``object_fields(base_ptr, ent_vt, ((0x10, 16),))`` followed by
-    strictly owner-anchored ``session.read`` calls. Permanent ``object_vtable_mismatch``
-    contacts are recorded in a bounded TTL negative cache on ``cache`` (keyed by
-    ``(pid, creation, radar_sys_addr)``) so crowded normal-space instances do not
-    re-exhaust packet retries at 20 Hz, while transient aborts (e.g. ``unstable_double_read``)
-    still permit remaining unlocked contacts to enrich and always preserve an isolated
-    locked-target retry fallback.
-    """
-    now = _resolve_now_mono(now_mono)
-    non_entity_ptrs = _sync_non_entity_cache(cache, now)
-    candidates = [
-        idx
-        for idx, item in enumerate(raw_contacts)
-        if _is_plausible_user_ptr(item[4]) and (non_entity_ptrs is None or item[4] not in non_entity_ptrs)
-    ]
-    if not candidates:
-        return {}
-
-    sm_off = tid_xform * 16
-
-    def _run_batch(
-        indices: list[int],
-    ) -> tuple[
-        dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] | None,
-        int | None,
-        str | None,
-    ]:
-        if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False) or getattr(session, 'packet_id', None) is not None:
-            return (None, None, None)
-        out: dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] = {}
-        packet_open = False
-        reads_used = 0
-        cur_idx: int | None = None
-        try:
-            session.begin(_MAX_PACKET_COMMANDS, 1200, fast=True)
-            packet_open = True
-            for idx in indices:
-                if reads_used + 8 >= _MAX_PACKET_READ_BUDGET:
+        seen_nodes: set[int] = set()
+        pending_contacts: list[tuple[int, int, float, bool, int]] = []
+        while (
+            frontier
+            and len(pending_contacts) < _MAX_SENSOR_CONTACTS
+            and len(seen_nodes) < _MAX_SENSOR_NODES_VISITED
+        ):
+            wave: list[tuple[int, int, int, int]] = []
+            for baddr, src_slot, node, steps in frontier:
+                if (
+                    node in seen_nodes
+                    or steps >= _MAX_BUCKET_CHAIN
+                    or len(seen_nodes) >= _MAX_SENSOR_NODES_VISITED
+                ):
+                    continue
+                if reads_used + len(pending_contacts) + 3 >= _MAX_PACKET_READ_BUDGET:
                     break
-                cur_idx = idx
-                _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
-                reads_used += 2
-                efields = session.object_fields(base_ptr, ent_vt, ((0x10, 16),))
-                schema_ptr, comp_arr = struct.unpack('<2Q', efields[(0x10, 16)])
-                if not (_is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr)):
-                    continue
+                seen_nodes.add(node)
                 reads_used += 1
-                scraw = session.read(schema_ptr, 0x38, base_ptr + 0x10, schema_ptr, 0x38)
-                if len(scraw) < 0x38:
-                    continue
-                slot_map = struct.unpack_from('<Q', scraw, 0x30)[0]
-                if not _is_plausible_user_ptr(slot_map):
-                    continue
-                reads_used += 1
-                sl_raw = session.read(
-                    slot_map + sm_off,
-                    8,
-                    schema_ptr + 0x30,
-                    slot_map,
-                    sm_off + 8,
-                )
-                if len(sl_raw) < 8:
-                    continue
-                slot_idx = struct.unpack('<Q', sl_raw)[0]
-                if slot_idx >= _MAX_COMPONENT_SLOT:
-                    continue
-                reads_used += 1
-                xf_raw = session.read(
-                    comp_arr + slot_idx * 8,
-                    8,
-                    base_ptr + 0x18,
-                    comp_arr,
-                    (slot_idx + 1) * 8,
-                )
-                if len(xf_raw) < 8:
-                    continue
-                xf_ptr = struct.unpack('<Q', xf_raw)[0]
-                if not _is_plausible_user_ptr(xf_ptr):
-                    continue
-                reads_used += 2
-                ckind, cpos, cvel, _r, _u, _f = _read_xform_component(
-                    session,
-                    xf_ptr,
-                    comp_arr + slot_idx * 8,
-                    module_base=module_base,
-                    dyn_vt_rva=dyn_vt,
-                    static_vt_rva=static_vt,
-                    static_pos_off=static_pos_off,
-                    dyn_vel_off=dyn_vel_off,
-                )
-                if cpos is None:
-                    continue
-                dx = cpos[0] - own_pos[0]
-                dy = cpos[1] - own_pos[1]
-                dz = cpos[2] - own_pos[2]
-                lx = dx * our_right[0] + dy * our_right[1] + dz * our_right[2]
-                ly = dx * our_up[0] + dy * our_up[1] + dz * our_up[2]
-                lz = dx * our_fwd[0] + dy * our_fwd[1] + dz * our_fwd[2]
-                d3 = math.sqrt(lx * lx + ly * ly + lz * lz)
-                if not (math.isfinite(d3) and d3 > 1e-3):
-                    continue
-                true_dist_m = d3 if abs(d3 - dist_f14) <= max(50.0, dist_f14 * 0.15) else float(dist_f14)
-                is_dynamic = (ckind == 'dynamic')
-                speed_mps = math.sqrt(cvel[0] ** 2 + cvel[1] ** 2 + cvel[2] ** 2)
-                rvx = cvel[0] - own_vel[0]
-                rvy = cvel[1] - own_vel[1]
-                rvz = cvel[2] - own_vel[2]
-                closing_mps = -((rvx * dx + rvy * dy + rvz * dz) / d3)
-                out[idx] = (
-                    is_dynamic,
-                    true_dist_m,
-                    (lx, ly, lz),
-                    (lx / d3, ly / d3, lz / d3),
-                    speed_mps,
-                    closing_mps,
-                )
-            cur_idx = None
-            validated = _end_packet(session)
-            packet_open = False
-            if not validated:
-                return (None, None, None)
-            return (out, None, None)
-        except PacketAnchorChanged as exc:
-            packet_open = False
-            reason = getattr(exc, 'reason', None) or 'packet_anchor_changed'
-            return (None, cur_idx, reason)
-        except (NativeReadError, OSError, RuntimeError, ValueError, KeyError, struct.error):
-            return (None, None, None)
-        finally:
-            if packet_open:
-                _discard_packet(session)
-
-    batch_skip: set[int] = set()
-    permanent_non_entity_indices: set[int] = set()
-    session_non_entity_ptrs: set[int] = set()
-    batch_out: dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]] = {}
-    perm_skips = 0
-    transient_attempts = 0
-
-    while True:
-        batch_indices = [
-            idx
-            for idx in candidates
-            if idx not in batch_skip and raw_contacts[idx][4] not in session_non_entity_ptrs
-        ]
-        if not batch_indices:
-            break
-        res, failed_idx, reason = _run_batch(batch_indices)
-        if res is not None:
-            batch_out = res
-            break
-        if reason is None:
-            break
-        if reason == 'object_vtable_mismatch':
-            if failed_idx is None:
-                break
-            batch_skip.add(failed_idx)
-            permanent_non_entity_indices.add(failed_idx)
-            failed_ptr = raw_contacts[failed_idx][4]
-            session_non_entity_ptrs.add(failed_ptr)
-            _record_non_entity_ptr(non_entity_ptrs, failed_ptr, now)
-            perm_skips += 1
-            if perm_skips >= _MAX_VTABLE_MISMATCH_SKIPS:
-                break
-        else:
-            if failed_idx is not None:
-                batch_skip.add(failed_idx)
-            transient_attempts += 1
-            if transient_attempts >= _MAX_TRANSFORM_PACKET_RETRIES:
+                wave.append((baddr, src_slot, node, steps))
+            if not wave:
                 break
 
-    # Always allow an isolated [locked_idx] fallback with bounded transient retries whenever
-    # the locked target was not resolved by the batch and was not rejected by object_vtable_mismatch.
-    locked_idx = next((idx for idx in candidates if raw_contacts[idx][3]), None)
-    if (
-        locked_idx is not None
-        and locked_idx not in batch_out
-        and locked_idx not in permanent_non_entity_indices
-        and raw_contacts[locked_idx][4] not in session_non_entity_ptrs
-    ):
-        for _locked_attempt in range(_MAX_LOCKED_ISOLATED_RETRIES):
-            l_res, _l_failed, l_reason = _run_batch([locked_idx])
-            if l_res is not None:
-                batch_out.update(l_res)
+            node_blobs = _read_batch_chunked(
+                session,
+                [(node, 0x24, src_slot, node, 0x24) for _baddr, src_slot, node, _steps in wave],
+            )
+            next_frontier: list[tuple[int, int, int, int]] = []
+            for (baddr, _src_slot, cur_node, steps), nraw in zip(wave, node_blobs):
+                if len(nraw) < 0x24:
+                    continue
+                nxt = struct.unpack_from('<Q', nraw, 0x00)[0]
+                handle_obj = struct.unpack_from('<Q', nraw, 0x08)[0]
+                dist_f14 = struct.unpack_from('<f', nraw, 0x14)[0]
+                flags = struct.unpack_from('<I', nraw, 0x1C)[0]
+
+                if _is_plausible_user_ptr(nxt) and nxt != baddr and (steps + 1) < _MAX_BUCKET_CHAIN:
+                    next_frontier.append((baddr, cur_node, nxt, steps + 1))
+
+                if (flags & _HIDDEN_CONTACT_MASK) != 0:
+                    continue
+                if not _is_plausible_user_ptr(handle_obj):
+                    continue
+                if not (math.isfinite(dist_f14) and 0.0 <= dist_f14 <= _MAX_DISTANCE_M):
+                    continue
+                if len(pending_contacts) < _MAX_SENSOR_CONTACTS:
+                    is_locked = (locked_handle != 0 and handle_obj == locked_handle)
+                    pending_contacts.append((handle_obj, flags, float(dist_f14), is_locked, cur_node))
+            frontier = next_frontier
+
+        if pending_contacts:
+            h_reqs = [
+                (handle_obj + h_ent_off, 8, cur_node + 0x08, handle_obj, h_ent_off + 8)
+                for handle_obj, _fl, _d, _lk, cur_node in pending_contacts
+            ]
+            h_blobs = _read_batch_chunked(session, h_reqs)
+            for (handle_obj, flags, dist_f14, is_locked, _cur_node), hraw in zip(pending_contacts, h_blobs):
+                base_ptr = 0
+                if len(hraw) >= 8:
+                    ent_ptr = struct.unpack_from('<Q', hraw, 0)[0]
+                    if _is_plausible_user_ptr(ent_ptr):
+                        cand_base = ent_ptr - ent_base_delta
+                        if _is_plausible_user_ptr(cand_base):
+                            base_ptr = cand_base
+                raw_contacts.append((handle_obj, flags, dist_f14, is_locked, base_ptr))
+        return raw_contacts
+
+    seen_nodes_serial: set[int] = set()
+    budget_hit = False
+    for bi in range(int(num_buckets)):
+        if budget_hit or len(raw_contacts) >= _MAX_SENSOR_CONTACTS or len(seen_nodes_serial) >= _MAX_SENSOR_NODES_VISITED:
+            break
+        baddr = buckets_ptr + bi * 8
+        node = struct.unpack_from('<Q', braw, bi * 8)[0]
+        src_slot = baddr
+        steps = 0
+        while _is_plausible_user_ptr(node) and node != baddr and steps < _MAX_BUCKET_CHAIN:
+            if (
+                node in seen_nodes_serial
+                or len(raw_contacts) >= _MAX_SENSOR_CONTACTS
+                or len(seen_nodes_serial) >= _MAX_SENSOR_NODES_VISITED
+                or reads_used + 3 >= _MAX_PACKET_READ_BUDGET
+            ):
+                if reads_used + 3 >= _MAX_PACKET_READ_BUDGET:
+                    budget_hit = True
                 break
-            if l_reason is None:
+            seen_nodes_serial.add(node)
+            steps += 1
+            reads_used += 1
+            nraw = session.read(node, 0x24, src_slot, node, 0x24)
+            if len(nraw) < 0x24:
                 break
-            if l_reason == 'object_vtable_mismatch':
-                permanent_non_entity_indices.add(locked_idx)
-                failed_ptr = raw_contacts[locked_idx][4]
-                session_non_entity_ptrs.add(failed_ptr)
-                _record_non_entity_ptr(non_entity_ptrs, failed_ptr, now)
-                break
-    return batch_out
+            nxt = struct.unpack_from('<Q', nraw, 0x00)[0]
+            handle_obj = struct.unpack_from('<Q', nraw, 0x08)[0]
+            dist_f14 = struct.unpack_from('<f', nraw, 0x14)[0]
+            flags = struct.unpack_from('<I', nraw, 0x1C)[0]
+            src_slot = node
+            node = nxt
+
+            if (flags & _HIDDEN_CONTACT_MASK) != 0:
+                continue
+            if not _is_plausible_user_ptr(handle_obj):
+                continue
+            if not (math.isfinite(dist_f14) and 0.0 <= dist_f14 <= _MAX_DISTANCE_M):
+                continue
+
+            is_locked = (locked_handle != 0 and handle_obj == locked_handle)
+            base_ptr = 0
+            reads_used += 1
+            hraw = session.read(handle_obj + h_ent_off, 8, src_slot + 0x08, handle_obj, h_ent_off + 8)
+            if len(hraw) >= 8:
+                ent_ptr = struct.unpack_from('<Q', hraw, 0)[0]
+                if _is_plausible_user_ptr(ent_ptr):
+                    cand_base = ent_ptr - ent_base_delta
+                    if _is_plausible_user_ptr(cand_base):
+                        base_ptr = cand_base
+
+            raw_contacts.append((handle_obj, flags, float(dist_f14), is_locked, base_ptr))
+    return raw_contacts
 
 
 def read_sensor_snapshot(
@@ -630,58 +408,16 @@ def read_sensor_snapshot(
                 int(num_buckets) * 8,
             )
             if len(braw) >= int(num_buckets) * 8:
-                seen_nodes: set[int] = set()
-                budget_hit = False
-                for bi in range(int(num_buckets)):
-                    if budget_hit or len(raw_contacts) >= _MAX_SENSOR_CONTACTS or len(seen_nodes) >= _MAX_SENSOR_NODES_VISITED:
-                        break
-                    baddr = buckets_ptr + bi * 8
-                    node = struct.unpack_from('<Q', braw, bi * 8)[0]
-                    src_slot = baddr
-                    steps = 0
-                    while _is_plausible_user_ptr(node) and node != baddr and steps < _MAX_BUCKET_CHAIN:
-                        if (
-                            node in seen_nodes
-                            or len(raw_contacts) >= _MAX_SENSOR_CONTACTS
-                            or len(seen_nodes) >= _MAX_SENSOR_NODES_VISITED
-                            or reads_used + 3 >= _MAX_PACKET_READ_BUDGET
-                        ):
-                            if reads_used + 3 >= _MAX_PACKET_READ_BUDGET:
-                                budget_hit = True
-                            break
-                        seen_nodes.add(node)
-                        steps += 1
-                        reads_used += 1
-                        nraw = session.read(node, 0x24, src_slot, node, 0x24)
-                        if len(nraw) < 0x24:
-                            break
-                        nxt = struct.unpack_from('<Q', nraw, 0x00)[0]
-                        handle_obj = struct.unpack_from('<Q', nraw, 0x08)[0]
-                        dist_f14 = struct.unpack_from('<f', nraw, 0x14)[0]
-                        flags = struct.unpack_from('<I', nraw, 0x1C)[0]
-                        src_slot = node
-                        node = nxt
-
-                        if (flags & _HIDDEN_CONTACT_MASK) != 0:
-                            continue
-                        if not _is_plausible_user_ptr(handle_obj):
-                            continue
-                        if not (math.isfinite(dist_f14) and 0.0 <= dist_f14 <= _MAX_DISTANCE_M):
-                            continue
-
-                        is_locked = (locked_handle != 0 and handle_obj == locked_handle)
-                        base_ptr = 0
-                        h_need = h_ent_off + 8
-                        reads_used += 1
-                        hraw = session.read(handle_obj, h_need, src_slot + 0x08, handle_obj, h_need)
-                        if len(hraw) >= h_need:
-                            ent_ptr = struct.unpack_from('<Q', hraw, h_ent_off)[0]
-                            if _is_plausible_user_ptr(ent_ptr):
-                                cand_base = ent_ptr - ent_base_delta
-                                if _is_plausible_user_ptr(cand_base):
-                                    base_ptr = cand_base
-
-                        raw_contacts.append((handle_obj, flags, float(dist_f14), is_locked, base_ptr))
+                raw_contacts = _read_sensor_contacts_phase1(
+                    session,
+                    braw=braw,
+                    buckets_ptr=buckets_ptr,
+                    num_buckets=int(num_buckets),
+                    locked_handle=locked_handle,
+                    h_ent_off=h_ent_off,
+                    ent_base_delta=ent_base_delta,
+                    reads_used=reads_used,
+                )
 
         validated = _end_packet(session)
         packet_open = False
@@ -773,6 +509,7 @@ def read_sensor_snapshot(
                 locked_handle=locked_handle,
                 target_is_dynamic=locked_c.is_dynamic,
                 cache=cache if cache_matches_build else None,
+                now_mono=now_mono,
             )
             if gs is not None:
                 lead_unit_xyz = gs.lead_unit_xyz

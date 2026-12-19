@@ -8,6 +8,7 @@ import struct
 from elite_access.native_client import NativeReadError
 from native.datastore_bridge import _is_plausible_user_ptr, _packet_invalidated
 from native.menu_watch_probe import PacketAnchorChanged
+from native.sensor_transforms import _read_batch_chunked
 from native.ui_root import CobraComponentPoolSpec
 
 
@@ -297,6 +298,59 @@ _HUD_SAFE_DISENGAGE_OFF = 0x1208
 _HUD_CRUISE_APPROACH_OFF = 0x1228
 _HUD_READ_SIZE = 0x1240
 
+# Compact verified sub-spans for steady-state read_batch (never merge unrelated gaps)
+_FUEL_SUBSPANS: tuple[tuple[int, int], ...] = (
+    (0x00, 0x40),
+    (_FUEL_MAIN_CAP_OFF, 0x68),
+    (_FUEL_BURN_F64_OFF, 8),
+)
+_HEAT_MGR_SUBSPANS: tuple[tuple[int, int], ...] = (
+    (0x00, 8),
+    (_HEAT_MGR_CUR_OFF, 0x28),
+)
+_PHYS_BODY_SUBSPANS: tuple[tuple[int, int], ...] = (
+    (_PHYS_BODY_MAT_OFF, 0x40),
+    (_PHYS_BODY_MASS_OFF, 4),
+    (_PHYS_BODY_VEL_OFF, 0x1C),
+)
+_ARCHETYPE_SUBSPANS: tuple[tuple[int, int], ...] = (
+    (_ARCHETYPE_SHIP_ID_OFF, 8),
+    (_ARCHETYPE_SHIP_TOKEN_OFF, 8),
+)
+_HUD_SUBSPANS: tuple[tuple[int, int], ...] = (
+    (0x00, 8),
+    (_HUD_LTS_PTR_OFF, 8),
+    (_HUD_TARGET_NAME_OFF, 0x40),
+    (_HUD_COMPASS_MODE_OFF, 4),
+    (_HUD_CRUISE_DIST_MIN_OFF, 0x48),
+    (_HUD_CRUISE_DIST_OFF, 0x28),
+    (_HUD_SAFE_DISENGAGE_OFF, 2),
+    (_HUD_CRUISE_APPROACH_OFF, 2),
+)
+_INFO_CTRL_SUBSPANS: tuple[tuple[int, int], ...] = (
+    (0x00, 8),
+    (_INFO_BRIDGE_PTR_OFF, 0x78),
+)
+_COMPONENT_SUBSPANS: dict[str, tuple[int, tuple[tuple[int, int], ...]]] = {
+    'VesselHeatComponent': (0x1A0, ((0x00, 0x40), (_HEAT_MGR_PTR_OFF, 8), (_HEAT_RATIO_OFF, 4))),
+    'CargoBuckets': (0x300, ((0x00, 0x40), (_CARGO_CAP_OFF, 0x14))),
+    'ShipPhysicsComponent': (0x480, ((0x00, 0x40), (_PHYS_BODY_PTR_OFF, 8))),
+    'EngineSystem': (0x6C0, ((0x00, 0x40), (_ENG_SPEED_RATIO_OFF, 0x14))),
+    'ShipHyperdriveComponent': (0x7D0, ((0x00, 0x40), (_FSD_STATE_OFF, 4), (_FSD_CHARGE_ELAPSED_OFF, 0x20))),
+    'DockingComputer': (0x3E0, ((0x00, 0x40), (_DC_ACTIVE_ID_OFF, 0x18))),
+    'AutoCruise': (0x260, ((0x00, 0x40), (_AUTOCRUISE_STATE_OFF, 4))),
+    'ScanWarning': (0x360, ((0x00, 0x40), (_SCAN_LIST_HEAD_OFF, 8))),
+    'TargettingSystem': (0x440, ((0x00, 0x40), (_TARGET_HAS_OFF, 2), (_TARGET_ACTIVE_OFF, 0x18))),
+    'VesselAltitudeComponent': (0x440, ((0x00, 0x40), (_ALT_VALUE_OFF, 0x14))),
+    'ShipNightVision': (0x1C0, ((0x00, 0x40), (_NIGHT_VISION_OFF, 1))),
+    'DefenceSystem': (
+        _DEFENCE_READ_SIZE,
+        ((0x00, 0x40), (_DEFENCE_SHIELD_RATIO_OFF, 8), (_DEFENCE_SHIELD_MAX_MJ_OFF, 8), (_DEFENCE_ARCHETYPE_PTR_OFF, 0x20)),
+    ),
+    'ShipPersonalisationComponent': (_PERSONALISATION_READ_SIZE, ((0x00, 0x40), (_PERSONALISATION_SHIP_NAME_OFF, 0x20))),
+    'LocationTargetingSystem': (0x420, ((0x00, 0x40), (_LTS_MAP_COUNT_OFF, 0x18), (_LTS_LOCKED_ID_OFF, 4))),
+}
+
 _RE_SYSTEM_NAME_TOKEN = re.compile(r'^\$LOCATION_system_name:#name=([^;]+);?$')
 _RE_DISTANCE_TOKEN = re.compile(r'^\$DISTANCE:#value=([+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?);?$')
 
@@ -364,20 +418,134 @@ def _rethrow_if_packet_dead(session, exc: Exception) -> None:
         raise exc
 
 
+def _assemble_sparse_buffer(
+    total_size: int,
+    spans: tuple[tuple[int, int], ...],
+    chunks: list[bytes],
+) -> bytes | None:
+    if len(chunks) != len(spans):
+        return None
+    buf = bytearray(total_size)
+    for (off, sz), raw in zip(spans, chunks):
+        if len(raw) < sz:
+            return None
+        buf[off:off + sz] = raw[:sz]
+    return bytes(buf)
+
+
+def _decode_cobra_ref_string_raw(raw: bytes, max_len: int) -> str:
+    if len(raw) < 0x14:
+        return ''
+    slen, cap = struct.unpack_from('<QQ', raw, 0)
+    if 0 < slen <= max_len and slen <= cap <= 8192 and 0x14 + slen <= len(raw):
+        return raw[0x14:0x14 + slen].decode('utf-8', 'replace').strip()
+    return ''
+
+
 def _read_cobra_ref_string(session, slot_addr: int, ptr: int, *, max_len: int = 128) -> str:
     """Read a Cobra ref-counted UTF-8 string (len@+0x00, cap@+0x08, ref@+0x10, utf8@+0x14)."""
     if not _is_plausible_user_ptr(ptr):
         return ''
     try:
         raw = session.read(ptr, 0x14 + max_len, slot_addr, ptr, 0x40 + max_len)
-        if len(raw) < 0x14:
-            return ''
-        slen, cap = struct.unpack_from('<QQ', raw, 0)
-        if 0 < slen <= max_len and slen <= cap <= 8192 and 0x14 + slen <= len(raw):
-            return raw[0x14:0x14 + slen].decode('utf-8', 'replace').strip()
+        return _decode_cobra_ref_string_raw(raw, max_len)
     except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
         _rethrow_if_packet_dead(session, exc)
     return ''
+
+
+def _read_cobra_ref_strings_batch(
+    session,
+    requests: list[tuple[int, int, int]],
+) -> list[str]:
+    """Batch-read multiple Cobra ref-counted UTF-8 strings via ``session.read_batch``."""
+    out = [''] * len(requests)
+    valid_idxs: list[int] = []
+    batch_reqs: list[tuple[int, int, int, int, int]] = []
+    for idx, (slot_addr, ptr, max_len) in enumerate(requests):
+        if _is_plausible_user_ptr(ptr):
+            valid_idxs.append(idx)
+            batch_reqs.append((ptr, 0x14 + max_len, slot_addr, ptr, 0x40 + max_len))
+    if not batch_reqs:
+        return out
+    try:
+        blobs = _read_batch_chunked(session, batch_reqs)
+        for idx, raw in zip(valid_idxs, blobs):
+            out[idx] = _decode_cobra_ref_string_raw(raw, requests[idx][2])
+        return out
+    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+        _rethrow_if_packet_dead(session, exc)
+    for idx in valid_idxs:
+        slot_addr, ptr, max_len = requests[idx]
+        out[idx] = _read_cobra_ref_string(session, slot_addr, ptr, max_len=max_len)
+    return out
+
+
+def _prefetch_ship_components(
+    session,
+    *,
+    build_id: str,
+    mb: int,
+    resolved_slabs: dict,
+    comp_slot_cache: dict[str, tuple[int, int]],
+    ship_entity: int,
+) -> dict[str, tuple[int, bytes]]:
+    """Batch-read all steady-state ship components + cached HUD/InfoCtrl sub-spans in one wave."""
+    w1_reqs: list[tuple[int, int, int, int, int]] = []
+    w1_meta: list[tuple[str, int, int, int, tuple[tuple[int, int], ...], int | None, bool]] = []
+    for comp_name, (tot_sz, spans) in _COMPONENT_SUBSPANS.items():
+        entry = resolved_slabs.get(comp_name)
+        if entry is None:
+            continue
+        sp, slab = entry
+        cached = comp_slot_cache.get(comp_name)
+        fast_off = cached[1] if (cached is not None and cached[0] == slab) else sp.instance_offset
+        owner_slot = mb + sp.pool_rva + sp.slab_offset
+        span_lim = fast_off + tot_sz + 0x200
+        for off, sz in spans:
+            w1_reqs.append((slab + fast_off + off, sz, owner_slot, slab, span_lim))
+        exp_vt = (mb + sp.vtable_rva) if sp.vtable_rva is not None else None
+        w1_meta.append((comp_name, slab, fast_off, tot_sz, spans, exp_vt, True))
+
+    if 'CockpitDataComponent' in resolved_slabs:
+        cd_sp, cd_slab = resolved_slabs['CockpitDataComponent']
+        cd_owner = mb + cd_sp.pool_rva + cd_sp.slab_offset
+        hud_vt = _COCKPIT_HUD_VT_BY_BUILD.get(str(build_id))
+        c_hud = comp_slot_cache.get('CockpitHUD')
+        if hud_vt is not None and c_hud is not None and c_hud[0] == cd_slab:
+            h_off = c_hud[1]
+            for off, sz in _HUD_SUBSPANS:
+                w1_reqs.append((cd_slab + h_off + off, sz, cd_owner, cd_slab, h_off + _HUD_READ_SIZE + 0x200))
+            w1_meta.append(('CockpitHUD', cd_slab, h_off, _HUD_READ_SIZE, _HUD_SUBSPANS, mb + hud_vt, False))
+        info_vt = _COCKPIT_INFO_CTRL_VT_BY_BUILD.get(str(build_id))
+        c_info = comp_slot_cache.get('CockpitInfoPanelController')
+        if info_vt is not None and c_info is not None and c_info[0] == cd_slab:
+            i_off = c_info[1]
+            for off, sz in _INFO_CTRL_SUBSPANS:
+                w1_reqs.append((cd_slab + i_off + off, sz, cd_owner, cd_slab, i_off + _INFO_CTRL_READ_SIZE + 0x200))
+            w1_meta.append(('CockpitInfoPanelController', cd_slab, i_off, _INFO_CTRL_READ_SIZE, _INFO_CTRL_SUBSPANS, mb + info_vt, False))
+
+    prefetched: dict[str, tuple[int, bytes]] = {}
+    if not w1_reqs:
+        return prefetched
+    try:
+        w1_blobs = _read_batch_chunked(session, w1_reqs)
+        pos = 0
+        for comp_name, slab, fast_off, tot_sz, spans, exp_vt, check_ent in w1_meta:
+            cnt_sp = len(spans)
+            buf = _assemble_sparse_buffer(tot_sz, spans, w1_blobs[pos:pos + cnt_sp])
+            pos += cnt_sp
+            if buf is None:
+                continue
+            if exp_vt is not None and struct.unpack_from('<Q', buf, 0)[0] != exp_vt:
+                continue
+            if check_ent and ship_entity and struct.unpack_from('<Q', buf, _COMP_ENTITY_OFFSET)[0] != ship_entity:
+                continue
+            comp_slot_cache[comp_name] = (slab, fast_off)
+            prefetched[comp_name] = (slab + fast_off, buf)
+    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+        _rethrow_if_packet_dead(session, exc)
+    return prefetched
 
 
 def _parse_system_name_token(raw: str) -> str:
