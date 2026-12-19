@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -175,8 +176,10 @@ class NativeReadSession:
             command.append('--metrics')
         try:
             self.child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr_target,
-                                          text=True, encoding='utf-8', errors='strict', bufsize=1,
+                                          text=True, encoding='utf-8', errors='strict', bufsize=65536,
                                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if isinstance(self.child.stdin, io.TextIOWrapper):
+                self.child.stdin.reconfigure(newline='\n', line_buffering=False)
             self.identity = process_identity(self.child.pid)
             self.reader_thread = threading.Thread(target=self._pump, daemon=True)
             self.reader_thread.start()
