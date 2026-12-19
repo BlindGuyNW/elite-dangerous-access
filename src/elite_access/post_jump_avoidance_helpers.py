@@ -167,3 +167,42 @@ def format_post_jump_arrival_lead(
         '항성 앞 도착, X 키로 감속하세요',
         'Arrived at star, press X to zero throttle',
     )
+
+
+_NATIVE_SC_REQ_MASK = (1 << 24) | (1 << 4)
+_NATIVE_SC_BAD_MASK = (1 << 0) | (1 << 1) | (1 << 17) | (1 << 25) | (1 << 26) | (1 << 30)
+
+
+def is_native_post_jump_supercruise_ready(
+    *,
+    native_raw: dict | None,
+    native_ts_ns: int,
+    is_transient_zero: bool,
+    pending_arrival: bool,
+    last_arr_mono: float,
+    jump_in_prog: bool,
+    tunnel_seen: bool,
+    tunnel_ts: int,
+    post_jump_active: bool,
+    trig_ts: int,
+) -> bool:
+    """Return True when a fresh live-RAM Status snapshot confirms Supercruise arrival."""
+    if native_raw is None or is_transient_zero:
+        return False
+    flags = native_raw.get('Flags')
+    if type(flags) is not int or flags < 0:
+        return False
+    flags2 = native_raw.get('Flags2')
+    if (
+        (flags & _NATIVE_SC_REQ_MASK) != _NATIVE_SC_REQ_MASK
+        or (flags & _NATIVE_SC_BAD_MASK)
+        or (type(flags2) is int and bool(flags2 & 1))
+    ):
+        return False
+    if post_jump_active and trig_ts > 0 and native_ts_ns >= trig_ts:
+        return True
+    if pending_arrival:
+        return last_arr_mono <= 0.0 or native_ts_ns >= int(last_arr_mono * 1_000_000_000)
+    if jump_in_prog and tunnel_seen:
+        return tunnel_ts == 0 or native_ts_ns > tunnel_ts
+    return False

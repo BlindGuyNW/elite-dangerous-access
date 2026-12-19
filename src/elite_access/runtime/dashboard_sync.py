@@ -4,14 +4,11 @@ from __future__ import annotations
 import time
 
 from ..i18n import pick
+from ..post_jump_avoidance_helpers import is_native_post_jump_supercruise_ready
 from ..state_catalog import state_entry_is_valid, state_entry_primary_invalidated
 from ..ui import UIProvider
 from ..windows import foreground_pid
 from .native_data_readers import is_transient_zero_status_dict
-
-
-_NATIVE_SC_REQ_MASK = (1 << 24) | (1 << 4)
-_NATIVE_SC_BAD_MASK = (1 << 0) | (1 << 1) | (1 << 17) | (1 << 25) | (1 << 26) | (1 << 30)
 
 
 class DashboardSyncMixin:
@@ -551,25 +548,22 @@ class DashboardSyncMixin:
         tunnel_seen = bool(getattr(self, '_hyperspace_tunnel_observed', False))
         tunnel_ts = int(getattr(self, '_hyperspace_tunnel_ts_ns', 0) or 0)
         trig_ts = int(getattr(self, '_pja_native_trigger_ts_ns', 0) or 0)
-        native_f2 = native_raw.get('Flags2') if native_raw is not None else None
-        native_sc_ok = bool(
+        native_sc_ready = bool(
             not in_game and not stream_ended and not frontend_blocked and not ship_dead
             and not getattr(self, '_awaiting_cockpit_location', False)
-            and native_raw is not None and not is_transient_zero_status_dict(native_raw)
-            and (native_flags & _NATIVE_SC_REQ_MASK) == _NATIVE_SC_REQ_MASK
-            and not (native_flags & _NATIVE_SC_BAD_MASK)
-            and not (type(native_f2) is int and bool(native_f2 & 1))
+            and is_native_post_jump_supercruise_ready(
+                native_raw=native_raw,
+                native_ts_ns=native_ts_ns,
+                is_transient_zero=(native_raw is not None and is_transient_zero_status_dict(native_raw)),
+                pending_arrival=(self._pending_fsd_jump_arrival is not None),
+                last_arr_mono=last_arr_mono,
+                jump_in_prog=jump_in_prog,
+                tunnel_seen=tunnel_seen,
+                tunnel_ts=tunnel_ts,
+                post_jump_active=post_jump_active,
+                trig_ts=trig_ts,
+            )
         )
-        if not native_sc_ok:
-            native_sc_ready = False
-        elif post_jump_active and trig_ts > 0 and native_ts_ns >= trig_ts:
-            native_sc_ready = True
-        elif self._pending_fsd_jump_arrival is not None:
-            native_sc_ready = (last_arr_mono <= 0.0 or native_ts_ns >= int(last_arr_mono * 1_000_000_000))
-        elif jump_in_prog and tunnel_seen:
-            native_sc_ready = (tunnel_ts == 0 or native_ts_ns > tunnel_ts)
-        else:
-            native_sc_ready = False
         if self.post_jump_avoidance is not None:
             pja_in_game = in_game or native_sc_ready
             n_gui = native_raw.get('GuiFocus') if native_sc_ready else None

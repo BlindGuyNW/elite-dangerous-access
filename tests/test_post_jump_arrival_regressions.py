@@ -618,6 +618,42 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
         self.assertFalse(pja.contexts[-1]['escape_vector_active'])
         self.assertEqual(pja.arrivals, [(None, 'Sidewinder')])
 
+    def test_native_post_jump_supercruise_ready_helper_and_start_jump_latch_reset(self):
+        from elite_access.post_jump_avoidance_helpers import is_native_post_jump_supercruise_ready
+
+        flags_sc = (1 << 24) | (1 << 4)
+        base_ns = 2_000_000_000
+        self.assertFalse(is_native_post_jump_supercruise_ready(
+            native_raw=None, native_ts_ns=base_ns, is_transient_zero=False,
+            pending_arrival=True, last_arr_mono=1.0, jump_in_prog=False,
+            tunnel_seen=False, tunnel_ts=0, post_jump_active=False, trig_ts=0,
+        ))
+        self.assertFalse(is_native_post_jump_supercruise_ready(
+            native_raw={'Flags': flags_sc, 'Flags2': 1}, native_ts_ns=base_ns, is_transient_zero=False,
+            pending_arrival=True, last_arr_mono=1.0, jump_in_prog=False,
+            tunnel_seen=False, tunnel_ts=0, post_jump_active=False, trig_ts=0,
+        ))
+        self.assertTrue(is_native_post_jump_supercruise_ready(
+            native_raw={'Flags': flags_sc, 'Flags2': 0}, native_ts_ns=base_ns, is_transient_zero=False,
+            pending_arrival=True, last_arr_mono=3.0, jump_in_prog=False,
+            tunnel_seen=False, tunnel_ts=0, post_jump_active=True, trig_ts=base_ns - 10,
+        ))
+        self.assertFalse(is_native_post_jump_supercruise_ready(
+            native_raw={'Flags': flags_sc, 'Flags2': 0}, native_ts_ns=base_ns, is_transient_zero=False,
+            pending_arrival=False, last_arr_mono=0.0, jump_in_prog=True,
+            tunnel_seen=True, tunnel_ts=base_ns, post_jump_active=False, trig_ts=0,
+        ))
+        self.assertTrue(is_native_post_jump_supercruise_ready(
+            native_raw={'Flags': flags_sc, 'Flags2': 0}, native_ts_ns=base_ns + 1, is_transient_zero=False,
+            pending_arrival=False, last_arr_mono=0.0, jump_in_prog=True,
+            tunnel_seen=True, tunnel_ts=base_ns, post_jump_active=False, trig_ts=0,
+        ))
+
+        # Verify StartJump resets stale tunnel latch fields cleanly in poll_loop.py
+        from pathlib import Path
+        poll_src = (Path(__file__).resolve().parents[1] / 'src' / 'elite_access' / 'runtime' / 'poll_loop.py').read_text(encoding='utf-8')
+        self.assertIn("elif ev_kind == 'StartJump':\n                        self._hyperspace_tunnel_observed = False\n                        self._hyperspace_tunnel_ts_ns = 0", poll_src)
+
 
 if __name__ == '__main__':
     unittest.main()

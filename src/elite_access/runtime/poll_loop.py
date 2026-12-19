@@ -320,6 +320,8 @@ class PollLoopMixin:
                     elif ev_kind in ('RepairAll', 'Repair', 'RebootRepair'):
                         self.ship_computer_monitor.clear_runtime_faults()
                     elif ev_kind == 'StartJump':
+                        self._hyperspace_tunnel_observed = False
+                        self._hyperspace_tunnel_ts_ns = 0
                         if ev_payload.get('JumpType') == 'Hyperspace':
                             self._hyperspace_jump_in_progress = True
                             if self.post_jump_avoidance is not None:
