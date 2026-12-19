@@ -48,7 +48,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
         self.status_bridge = NativeStatusBridge()
         self.collision_cache = CollisionBridgeCache()
         self.docking_cache = DockingBridgeCache()
-        self.radar_cache = RadarBridgeCache()
+        self.radar_cache = RadarBridgeCache(invisible_rescan_cooldown_s=8.0)
         self.pool_registry = CobraPoolRegistry(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD)
         self._player_ship_entity: int = 0
         self._comp_slot_cache: dict[str, tuple[int, int]] = {}
@@ -65,7 +65,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
         self.status_bridge.invalidate()
         self.collision_cache.invalidate()
         self.docking_cache.clear()
-        self.radar_cache = RadarBridgeCache()
+        self.radar_cache = RadarBridgeCache(invisible_rescan_cooldown_s=8.0)
         self.pool_registry.invalidate()
         self._player_ship_entity = 0
         self._comp_slot_cache.clear()
