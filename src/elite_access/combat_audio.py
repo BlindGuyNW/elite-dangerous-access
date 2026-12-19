@@ -444,6 +444,7 @@ class CombatAudioEngine:
         self._pulse_phase = 0.0
         self._last_step_mono = time.monotonic()
         self._sfx_count = 0
+        self._backend_hostiles_active = False
 
     def _ensure_backend(self) -> bool:
         with self._lock:
@@ -492,10 +493,28 @@ class CombatAudioEngine:
             return False
         return True
 
+    def _has_active_audio_locked(self, now_ns: int | None = None) -> bool:
+        if self._cur_gain > 0.0 or self._backend_hostiles_active:
+            return True
+        if not self._context_allows_audio_locked():
+            return False
+        ts = time.monotonic_ns() if now_ns is None else now_ns
+        cross_active = (
+            self._crosshair.phase in ('crosshair', 'lock')
+            and self._last_crosshair_ns is not None
+            and (ts - self._last_crosshair_ns) <= STALE_TIMEOUT_NS
+        )
+        hostiles_active = (
+            bool(self._hostiles)
+            and self._last_hostiles_ns is not None
+            and (ts - self._last_hostiles_ns) <= STALE_TIMEOUT_NS
+        )
+        return cross_active or hostiles_active or bool(self._pending_sfx)
+
     def _should_tick_locked(self) -> bool:
         if self._closed or self._stop.is_set() or self._backend_error is not None:
             return False
-        return bool(self._enabled or self._cur_gain > 0.0 or self._pending_sfx)
+        return self._has_active_audio_locked()
 
     @property
     def enabled(self) -> bool:
@@ -506,15 +525,31 @@ class CombatAudioEngine:
         want = bool(enabled)
         if not want:
             with self._cond:
+                changed = (
+                    self._enabled
+                    or self._crosshair.phase != 'off'
+                    or bool(self._hostiles)
+                    or bool(self._pending_sfx)
+                    or self._cur_gain != 0.0
+                    or self._backend_hostiles_active
+                )
                 self._enabled = False
                 self._crosshair = CrosshairState(phase='off')
+                self._last_crosshair_ns = None
                 self._hostiles = ()
+                self._last_hostiles_ns = None
                 self._pending_sfx.clear()
                 self._cur_gain = 0.0
-                self._cond.notify_all()
+                self._backend_hostiles_active = False
+                if changed:
+                    self._cond.notify_all()
             with self._backend_lock:
                 with self._lock:
-                    backend = self._backend if (not self._enabled and not self._closed and self._backend_error is None) else None
+                    backend = (
+                        self._backend
+                        if (changed and not self._enabled and not self._closed and self._backend_error is None)
+                        else None
+                    )
                 if backend is not None:
                     try:
                         backend.set_crosshair(pan=0.0, gain=0.0, pitch_bend=1.0)
@@ -540,9 +575,13 @@ class CombatAudioEngine:
             if self._closed or self._backend_error is not None:
                 self._enabled = False
                 return False
+            was_ticking = self._should_tick_locked()
+            was_enabled = self._enabled
             self._enabled = True
             self._ensure_thread_locked()
-            self._cond.notify_all()
+            now_ticking = self._should_tick_locked()
+            if (not was_ticking and now_ticking) or (not was_enabled and now_ticking):
+                self._cond.notify_all()
             return True
 
     def update_context(
@@ -553,7 +592,9 @@ class CombatAudioEngine:
         dashboard_open: bool | None = None,
         foreground: bool | None = None,
     ) -> None:
-        with self._lock:
+        with self._cond:
+            was_ticking = self._should_tick_locked()
+            prev = (self._docked, self._gui_focus, self._dashboard_open, self._foreground)
             if docked is not None:
                 self._docked = bool(docked)
             if gui_focus is not None or docked is not None:
@@ -564,23 +605,33 @@ class CombatAudioEngine:
                 self._foreground = bool(foreground)
             if not self._context_allows_audio_locked():
                 self._pending_sfx.clear()
+            changed = (self._docked, self._gui_focus, self._dashboard_open, self._foreground) != prev
+            now_ticking = self._should_tick_locked()
+            if (was_ticking != now_ticking) or (changed and now_ticking):
+                self._cond.notify_all()
 
     def update_crosshair(self, state: CrosshairState | None) -> None:
         with self._cond:
+            was_ticking = self._should_tick_locked()
+            prev_phase = self._crosshair.phase
             if state is None or state.phase not in ('crosshair', 'lock'):
                 self._crosshair = CrosshairState(phase='off')
                 self._last_crosshair_ns = None
             else:
                 self._crosshair = state
                 self._last_crosshair_ns = time.monotonic_ns()
-            if self._enabled:
+            now_ticking = self._should_tick_locked()
+            if (was_ticking != now_ticking) or (now_ticking and prev_phase != self._crosshair.phase):
                 self._cond.notify_all()
 
     def update_hostiles(self, emitters: Sequence[HostileEmitterSpec]) -> None:
         with self._cond:
+            was_ticking = self._should_tick_locked()
+            was_nonempty = bool(self._hostiles)
             self._hostiles = tuple(emitters[:MAX_HOSTILE_EMITTERS])
             self._last_hostiles_ns = time.monotonic_ns() if self._hostiles else None
-            if self._enabled:
+            now_ticking = self._should_tick_locked()
+            if (was_ticking != now_ticking) or (now_ticking and was_nonempty != bool(self._hostiles)):
                 self._cond.notify_all()
 
     def play_sfx(self, key: str, *, gain: float = ONESHOT_DEFAULT_GAIN) -> bool:
@@ -597,12 +648,14 @@ class CombatAudioEngine:
     def step_once(self, *, dt_s: float | None = None) -> None:
         with self._backend_lock:
             with self._lock:
-                need_init = (
-                    self._backend is None
-                    and self._enabled
-                    and not self._closed
-                    and self._backend_error is None
-                )
+                if self._closed or self._backend_error is not None:
+                    return
+                if self._backend is None:
+                    if not self._has_active_audio_locked():
+                        return
+                    need_init = True
+                else:
+                    need_init = False
             if need_init and not self._ensure_backend():
                 return
 
@@ -664,6 +717,7 @@ class CombatAudioEngine:
                 sfx_batch = list(self._pending_sfx) if can_play else []
                 self._pending_sfx.clear()
                 self._sfx_count += len(sfx_batch)
+                self._backend_hostiles_active = bool(hostile_cmds)
 
                 pan = self._cur_pan
                 gain = self._cur_gain
@@ -683,6 +737,7 @@ class CombatAudioEngine:
                     self._backend_error = type(exc).__name__
                     self._enabled = False
                     self._cur_gain = 0.0
+                    self._backend_hostiles_active = False
                     self._pending_sfx.clear()
                     self._cond.notify_all()
 
@@ -724,6 +779,7 @@ class CombatAudioEngine:
             self._hostiles = ()
             self._pending_sfx.clear()
             self._cur_gain = 0.0
+            self._backend_hostiles_active = False
             self._stop.set()
             self._cond.notify_all()
             thread = self._thread
