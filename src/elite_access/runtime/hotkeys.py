@@ -36,12 +36,28 @@ class HotkeysMixin:
                     self._on_compass_sample(snap)
         effective = self._resolve_live_compass_snapshot(snap, allow_radar_fallback=True)
         eff_source = getattr(effective, 'source', 'compass') if effective is not None else 'compass'
-        preserve_escape_vec = bool(
-            self._read_valid_state('warning.interdicted') is True
-            or getattr(self, '_escape_align_active', False)
-        )
+        interdicted_angle = self._read_valid_state('warning.interdicted') is True
+        escape_active_angle = bool(getattr(self, '_escape_align_active', False))
         last_dec_angle = getattr(self, '_last_beacon_mode_decision', None)
         combat_mode_angle = bool(last_dec_angle is not None and getattr(last_dec_angle, 'is_combat', False))
+        sol_angle = getattr(self, '_latest_enhanced_solution', None)
+        preserve_fn_angle = getattr(self, '_should_preserve_escape_vector', None)
+        if callable(preserve_fn_angle):
+            star_adv_angle = getattr(self, 'star_avoidance', None)
+            heat_fn_angle = getattr(self, '_fresh_heat_pct', None)
+            preserve_escape_vec = preserve_fn_angle(
+                interdicted_now=interdicted_angle,
+                escape_active=escape_active_angle,
+                combat_mode_now=combat_mode_angle,
+                supercruise_now=(self._read_valid_state('flight.supercruise') is True),
+                solution=sol_angle,
+                overheating_now=(self._read_valid_state('warning.overheating') is True),
+                scooping_now=(self._read_valid_state('flight.scooping_fuel') is True),
+                heat_pct=(heat_fn_angle() if callable(heat_fn_angle) else None),
+                obscured_now=bool(star_adv_angle is not None and star_adv_angle.is_obscured_armed()),
+            )
+        else:
+            preserve_escape_vec = bool(interdicted_angle or escape_active_angle)
         if effective is None:
             sol = None
             display_snap = None
@@ -52,7 +68,7 @@ class HotkeysMixin:
             if effective is not snap and callable(getattr(self, '_evaluate_enhanced_beacon', None)):
                 sol = self._evaluate_enhanced_beacon(compass_snap=effective, enqueue_speech=False)
             else:
-                sol = getattr(self, '_latest_enhanced_solution', None)
+                sol = sol_angle
             display_snap = (
                 sol.guided_snapshot
                 if (sol is not None and sol.guided_snapshot is not None)
@@ -160,9 +176,26 @@ class HotkeysMixin:
                 except TypeError:
                     self._push_effective_compass_to_assists(effective)
             eff_source = getattr(effective, 'source', 'compass') if effective is not None else 'compass'
-            preserve_escape_vec = bool(interdicted_active or getattr(self, '_escape_align_active', False))
             last_dec = getattr(self, '_last_beacon_mode_decision', None)
             combat_mode_now = bool(last_dec is not None and getattr(last_dec, 'is_combat', False))
+            sol_toggle = getattr(self, '_latest_enhanced_solution', None)
+            preserve_fn_toggle = getattr(self, '_should_preserve_escape_vector', None)
+            if callable(preserve_fn_toggle):
+                star_adv_toggle = getattr(self, 'star_avoidance', None)
+                heat_fn_toggle = getattr(self, '_fresh_heat_pct', None)
+                preserve_escape_vec = preserve_fn_toggle(
+                    interdicted_now=interdicted_active,
+                    escape_active=bool(getattr(self, '_escape_align_active', False)),
+                    combat_mode_now=combat_mode_now,
+                    supercruise_now=(self._read_valid_state('flight.supercruise') is True),
+                    solution=sol_toggle,
+                    overheating_now=(self._read_valid_state('warning.overheating') is True),
+                    scooping_now=(self._read_valid_state('flight.scooping_fuel') is True),
+                    heat_pct=(heat_fn_toggle() if callable(heat_fn_toggle) else None),
+                    obscured_now=bool(star_adv_toggle is not None and star_adv_toggle.is_obscured_armed()),
+                )
+            else:
+                preserve_escape_vec = bool(interdicted_active or getattr(self, '_escape_align_active', False))
             if effective is None:
                 sol = None
                 display_snap = None
@@ -170,7 +203,7 @@ class HotkeysMixin:
                 sol = None
                 display_snap = effective
             else:
-                sol = getattr(self, '_latest_enhanced_solution', None)
+                sol = sol_toggle
                 display_snap = (
                     sol.guided_snapshot
                     if (sol is not None and sol.guided_snapshot is not None)
