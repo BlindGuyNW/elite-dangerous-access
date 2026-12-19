@@ -11,6 +11,7 @@ from native.menu_watch_probe import PacketAnchorChanged
 from native.module_watch import ModuleWatchReads
 from native.scaleform.focus_manager import _read_focus_via_focus_manager
 from native.scaleform.focus_walk import _walk_focus_tree
+from native.scaleform.hud._fast_root import _batch_fields, _batch_refs
 from native.scaleform.labels import (
     GUI_FOCUS_TO_ROOT,
     NON_UI_HUD_APPS,
@@ -44,24 +45,31 @@ def _is_chat_overlay_active(
     cache: UISessionCache | None,
 ) -> bool:
     """Return True iff ChatWindow2App is expanded or actively focused (fail-closed when collapsed)."""
-    content = None
-    for fld in ('_content', 'content'):
-        content = _read_reference_fast(graph, root, fld, cache)
-        if content is not None:
-            break
+    crefs = _batch_refs(graph, root, ('_content', 'content'), cache, single_fn=_read_reference_fast)
+    content = crefs.get('_content') or crefs.get('content')
     if content is None or content.get('own_visible') is False:
         return False
-    if (_read_field_fast(graph, content, '_isChildFocused', 'boolean', cache) is True
-            or _read_field_fast(graph, content, '_isFocused', 'boolean', cache) is True):
+    cvals = _batch_fields(
+        graph, content,
+        (('_isChildFocused', 'boolean'), ('_isFocused', 'boolean')),
+        cache, single_fn=_read_field_fast,
+    )
+    if cvals.get('_isChildFocused') is True or cvals.get('_isFocused') is True:
         return True
     tcp = _read_reference_fast(graph, content, 'textChatPanel', cache)
     if tcp is None or tcp.get('own_visible') is False:
         return False
+    tvals = _batch_fields(
+        graph, tcp,
+        (('_isExpanded', 'boolean'), ('_inFocus', 'boolean'),
+         ('_isChildFocused', 'boolean'), ('_isFocused', 'boolean')),
+        cache, single_fn=_read_field_fast,
+    )
     return (
-        _read_field_fast(graph, tcp, '_isExpanded', 'boolean', cache) is True
-        or _read_field_fast(graph, tcp, '_inFocus', 'boolean', cache) is True
-        or _read_field_fast(graph, tcp, '_isChildFocused', 'boolean', cache) is True
-        or _read_field_fast(graph, tcp, '_isFocused', 'boolean', cache) is True
+        tvals.get('_isExpanded') is True
+        or tvals.get('_inFocus') is True
+        or tvals.get('_isChildFocused') is True
+        or tvals.get('_isFocused') is True
     )
 
 
@@ -94,6 +102,7 @@ def _try_select_active_root_fast(
         g_count, g_array = struct.unpack('<2Q', hdr)
         if g_count != fast['group_count'] or g_array != fast['group_array']:
             cache.active_root_fast = None
+            cache.hud_roots_fast.clear()
             return None
 
         io.phase = 'discovery'
@@ -148,6 +157,7 @@ def _try_select_active_root_fast(
             idx += 1
             if vec_raw != rec['vectors_raw']:
                 cache.active_root_fast = None
+                cache.hud_roots_fast.clear()
                 return None
 
         expected_group_head = (module_base + BUTTON_GROUP_VTABLE_RVA, 1, 2, 4, 8)
@@ -159,6 +169,7 @@ def _try_select_active_root_fast(
                     or graw[0x38] != 0
                     or struct.unpack_from('<I', graw, 0x3c)[0] != grp['stored_target_count']):
                 cache.active_root_fast = None
+                cache.hud_roots_fast.clear()
                 return None
             tmasks = grp.get('list_node_tmasks')
             has_tmasks = isinstance(tmasks, tuple) and len(tmasks) == len(grp['list_nodes'])
@@ -167,12 +178,14 @@ def _try_select_active_root_fast(
                 idx += 1
                 if struct.unpack_from('<3Q', nraw, 0) != (exp_f, exp_p, exp_item):
                     cache.active_root_fast = None
+                    cache.hud_roots_fast.clear()
                     return None
                 if has_tmasks:
                     fraw = raws[idx]
                     idx += 1
                     if bool(struct.unpack('<Q', fraw)[0] & 0x08) != tmasks[n_idx]:
                         cache.active_root_fast = None
+                        cache.hud_roots_fast.clear()
                         return None
 
         obs_holder = struct.unpack('<Q', raws[idx])[0]
@@ -189,8 +202,11 @@ def _try_select_active_root_fast(
 
         if (obs_holder != holder or obs_movie != movie or obs_sr != sr
                 or obs_stage != stage or obs_root_disp != root_disp
-                or obs_root_as3 != root_as3
-                or open_raw[0] != 1 or closing_raw[0] != 0):
+                or obs_root_as3 != root_as3):
+            cache.active_root_fast = None
+            cache._drop_hud_roots_for(resource=res, holder=holder)
+            return None
+        if open_raw[0] != 1 or closing_raw[0] != 0:
             cache.active_root_fast = None
             return None
 
@@ -320,8 +336,9 @@ def _select_active_root(io: ModuleWatchReads, module_base: int, *,
         if fm_hit is not None:
             return True
         start_node = None
+        crefs = _batch_refs(graph, root, ('_content', 'content'), cache, single_fn=_read_reference_fast)
         for fld in ('_content', 'content'):
-            content = _read_reference_fast(graph, root, fld, cache)
+            content = crefs.get(fld)
             if content is not None and content.get('display') in graph.nodes:
                 start_node = _display_node_with_name(graph, content['display'], path=[])
                 break

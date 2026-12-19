@@ -123,6 +123,8 @@ class UISessionCache:
         self.focus_managers: dict[int, dict[str, Any] | None] = {}
         # Cached verified parent display chains keyed by (holder, parent_display) (re-verified live).
         self.ancestor_chains: dict[tuple[int, int], dict[str, Any]] = {}
+        # Fast-path cached HUD/overlay root metadata keyed by hud_key (validated in hud/_fast_root.py).
+        self.hud_roots_fast: dict[str, dict[str, Any]] = {}
         # Scoped trait-ownership tracking: root_display -> holder, traits -> {holders}, pending traits -> root.
         self._root_to_holder: dict[int, int] = {}
         self._trait_holders: dict[int, set[int]] = {}
@@ -156,10 +158,19 @@ class UISessionCache:
             self._root_to_holder.pop(old_root, None)
             self._discard_pending_root(old_root)
 
+    def _drop_hud_roots_for(self, *, resource: int | None = None, holder: int | None = None) -> None:
+        for k in [
+            key for key, entry in self.hud_roots_fast.items()
+            if (resource is not None and resource in entry.get('resources', ()))
+            or (holder is not None and holder in entry.get('holders', ()))
+        ]:
+            self.hud_roots_fast.pop(k, None)
+
     def _drop_holder_caches(self, holder: int) -> None:
         self.focus_managers.pop(holder, None)
         for key in [k for k in self.ancestor_chains if k[0] == holder]:
             self.ancestor_chains.pop(key, None)
+        self._drop_hud_roots_for(holder=holder)
 
     def get_resource_class(self, resource: int, root_addr: int | None = None, holder_addr: int | None = None) -> str | None:
         cls = self.resource_classes.get(resource)
@@ -179,9 +190,15 @@ class UISessionCache:
             self._drop_holder_caches(prev_holder)
             self._pending_invalidated_holders.add(prev_holder)
             self.active_root_fast = None
-        elif prev_holder is None and prev_root is not None and root_addr != prev_root:
-            self._pending_unscoped_invalidation = True
+            self._drop_hud_roots_for(resource=resource)
+        elif prev_root is not None and root_addr != prev_root:
+            if prev_holder is not None:
+                self._drop_holder_caches(prev_holder)
+                self._pending_invalidated_holders.add(prev_holder)
+            else:
+                self._pending_unscoped_invalidation = True
             self.active_root_fast = None
+            self._drop_hud_roots_for(resource=resource, holder=prev_holder)
         self.resource_classes[resource] = cls
         for col, val in ((self.resource_roots, root_addr), (self.resource_holders, holder_addr)):
             col.pop(resource, None) if val is None else col.__setitem__(resource, val)
@@ -196,6 +213,7 @@ class UISessionCache:
     def _evict_resource(self, resource: int, *, track_invalidation: bool = True) -> None:
         old_cls = self.resource_classes.pop(resource, None)
         old_root, old_holder = self.resource_roots.pop(resource, None), self.resource_holders.pop(resource, None)
+        self._drop_hud_roots_for(resource=resource)
         if old_holder is not None:
             if track_invalidation:
                 self._pending_invalidated_holders.add(old_holder)
@@ -214,6 +232,7 @@ class UISessionCache:
             unscoped = self._pending_unscoped_invalidation
             self._pending_invalidated_holders, self._pending_unscoped_invalidation = set(), False
             if unscoped or not pending_holders:
+                self.hud_roots_fast.clear()
                 for col in (self.class_names, self.unqualified_traits, self.field_offsets, self.cataloged_traits,
                             self.focus_managers, self.ancestor_chains, self._trait_holders, self._pending_trait_roots):
                     col.clear()
@@ -221,6 +240,8 @@ class UISessionCache:
             target_holders = pending_holders
         for h in target_holders:
             self._drop_holder_caches(h)
+        for k in [key for key, entry in self.hud_roots_fast.items() if not entry.get('holders')]:
+            self.hud_roots_fast.pop(k, None)
         all_tr = (set(self.class_names) | self.unqualified_traits | self.cataloged_traits
                   | set(self._trait_holders) | {k[0] for k in self.field_offsets})
         evicted = {tr for tr in all_tr if not (o := self._trait_holders.get(tr)) or (o & target_holders)}
@@ -247,12 +268,14 @@ class UISessionCache:
             self._evict_resource(res)
         if stale:
             self.active_root_fast = None
+            self.hud_roots_fast.clear()
         return bool(stale)
 
     def clear(self, module_base: int = 0) -> None:
         self.module_base = module_base
         self._pending_invalidated_holders.clear()
         self._pending_unscoped_invalidation = False
+        self.hud_roots_fast.clear()
         self.invalidate_traits()
         for col in (self.resource_classes, self.resource_roots, self.resource_holders, self._root_to_holder):
             col.clear()
