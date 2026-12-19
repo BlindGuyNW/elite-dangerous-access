@@ -5,6 +5,7 @@ import struct
 import unittest
 from unittest import mock
 
+from elite_access.i18n import use_language
 from elite_access.native_client import NativeReadError
 from native.collision_bridge import CollisionBridgeCache, read_collision_spatial
 from native.docking_bridge import DockingBridgeCache, read_docking_pad_state
@@ -13,8 +14,10 @@ from native.radar_bridge import (
     RADAR_INST_READ_SIZE,
     RADAR_VIEWS_OFFSET,
     RADAR_VISIBLE_OFFSET,
+    RADAR_VISIBLE_OFFSET_BY_BUILD,
     RadarBridgeCache,
     VIEW_PAIRS_OFFSET,
+    radar_visible_offset,
     read_radar_snapshot,
 )
 from native.singleton_recipes import KNOWN_SINGLETON_VTABLES_BY_BUILD
@@ -151,7 +154,7 @@ class RadarScanStallRegressionTests(unittest.TestCase):
     def test_radar_batch_fault_falls_back_sequentially_without_invalidating(self):
         game = {'pid': 55, 'creation': 't0'}
         for exc in (
-            PacketAnchorChanged('data_changed_during_read'),
+            PacketAnchorChanged(1, 'read_failed_or_partial'),
             NativeReadError('read_failed_or_partial'),
         ):
             with self.subTest(exc=type(exc).__name__):
@@ -174,6 +177,28 @@ class RadarScanStallRegressionTests(unittest.TestCase):
                 self.assertEqual(cache.last_pair_idx, 0)
                 self.assertEqual(sess.scan_calls, 0)
                 self.assertEqual(sess.batch_calls, 1)
+
+        with self.subTest(exc='both_attempts_invalidate'):
+            sess = _TwoViewBatchFaultSession(batch_exc=PacketAnchorChanged(1, 'read_failed_or_partial'), game=game)
+            orig_read = sess.read
+
+            def _fail_seq(addr, size, *args):
+                if addr == sess.rinst0:
+                    raise PacketAnchorChanged(2, 'read_failed_or_partial')
+                return orig_read(addr, size, *args)
+
+            sess.read = _fail_seq
+            cache = RadarBridgeCache(
+                radar_sys_addr=sess.sys_addr,
+                build_id=BUILD_ID,
+                pid=55,
+                creation='t0',
+                module_base=sess.module_base,
+                radar_vtable_rva=RADAR_VT,
+            )
+            snap = read_radar_snapshot(sess, game=game, cache=cache, now_mono=10.0)
+            self.assertIsNone(snap)
+            self.assertIsNone(cache.radar_sys_addr)
 
     def test_post_scan_cooldown_prevents_back_to_back_3s_stalls_across_bridges(self):
         game = {'pid': 66, 'creation': 't1'}
@@ -262,6 +287,69 @@ class RadarScanStallRegressionTests(unittest.TestCase):
         self.assertEqual(hub.radar_cache.invisible_rescan_cooldown_s, 8.0)
         hub.invalidate()
         self.assertEqual(hub.radar_cache.invisible_rescan_cooldown_s, 8.0)
+
+    def test_radar_visible_offset_4502_and_fail_closed_unverified_build(self):
+        build_4502 = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
+        vt_4502 = KNOWN_SINGLETON_VTABLES_BY_BUILD[build_4502]['RadarRenderSystem']
+        unverified_build = 'acfbf3b2e497bb93390756dbb8c8e763982a22b14e790574a0f249bb1cbb18fd'
+        self.assertEqual(RADAR_VISIBLE_OFFSET_BY_BUILD[BUILD_ID], 0x2D0)
+        self.assertEqual(RADAR_VISIBLE_OFFSET_BY_BUILD[build_4502], 0x2F0)
+        self.assertEqual(radar_visible_offset(build_4502), 0x2F0)
+        self.assertIsNone(radar_visible_offset(unverified_build))
+        self.assertGreater(RADAR_INST_READ_SIZE, 0x2F0)
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                game = {'pid': 77, 'creation': 't4502'}
+                sess = _TwoViewBatchFaultSession(batch_exc=NativeReadError('unused'), game=game)
+                sess.build_id = build_4502
+                sess.object_fields = lambda addr, vt, fields: (
+                    {(off, sz): sess._slice(addr + off, sz) for off, sz in fields}
+                    if (addr == sess.sys_addr and vt == vt_4502)
+                    else (_ for _ in ()).throw(NativeReadError('object_vtable_mismatch'))
+                )
+                sess.scan_vtable = lambda rva, max_hits=4, max_ms=3000: (
+                    setattr(sess, 'scan_calls', sess.scan_calls + 1) or ([sess.sys_addr] if rva == vt_4502 else [])
+                )
+                live_rinst = bytearray(RADAR_INST_READ_SIZE)
+                struct.pack_into('<Q', live_rinst, 0x2D0, 0x00000293C772EE00)
+                live_rinst[0x2F0] = 1
+                struct.pack_into('<QQQ', live_rinst, 0x1E0, 1, 1, sess.sphere0)
+                sess.mem[sess.rinst0] = bytes(live_rinst)
+                sess.mem[sess.rinst1] = bytes(RADAR_INST_READ_SIZE)
+                cache = RadarBridgeCache(
+                    radar_sys_addr=sess.sys_addr,
+                    build_id=build_4502,
+                    pid=77,
+                    creation='t4502',
+                    module_base=sess.module_base,
+                    radar_vtable_rva=vt_4502,
+                )
+                snap = read_radar_snapshot(sess, game=game, cache=cache, now_mono=20.0)
+                self.assertIsNotNone(snap)
+                assert snap is not None
+                self.assertTrue(snap.visible)
+                self.assertEqual(snap.raw_visible_byte, 1)
+                self.assertEqual(len(snap.spheres), 1)
+                self.assertIsNotNone(snap.primary_body)
+
+                paused_rinst = bytearray(RADAR_INST_READ_SIZE)
+                struct.pack_into('<Q', paused_rinst, 0x2D0, 0x00000293C772EE60)
+                paused_rinst[0x2F0] = 0
+                struct.pack_into('<QQQ', paused_rinst, 0x1E0, 1, 1, sess.sphere0)
+                sess.mem[sess.rinst0] = bytes(paused_rinst)
+                snap_hidden = read_radar_snapshot(sess, game=game, cache=cache, now_mono=20.5)
+                self.assertIsNotNone(snap_hidden)
+                assert snap_hidden is not None
+                self.assertFalse(snap_hidden.visible)
+                self.assertEqual(snap_hidden.raw_visible_byte, 0)
+                self.assertEqual(snap_hidden.spheres, ())
+
+                u_sess = _TwoViewBatchFaultSession(batch_exc=NativeReadError('unused'), game=game)
+                u_sess.build_id = unverified_build
+                u_snap = read_radar_snapshot(u_sess, game=game, cache=RadarBridgeCache(), now_mono=21.0)
+                self.assertIsNone(u_snap)
+                self.assertEqual(u_sess.scan_calls, 0)
 
 
 if __name__ == '__main__':
