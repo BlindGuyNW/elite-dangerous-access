@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from .i18n import pick
+
 DETHROTTLE_TAP_S = 0.08
 DETHROTTLE_SETTLE_S = 0.25
 PITCH_PULSE_MAX_S = 0.42
@@ -144,3 +146,24 @@ def resolve_avoidance_keys(bindings: dict | None) -> dict[str, tuple[str, tuple[
         'pitch_up': pitch_key,
         'roll_right': roll_key,
     }
+
+
+def format_post_jump_arrival_lead(
+    post_jump_avoidance_enabled: bool,
+    seamless_post_jump_beacon: bool,
+) -> str:
+    """Return localized FSDJump arrival guidance matching the active post-jump mode."""
+    if post_jump_avoidance_enabled and seamless_post_jump_beacon:
+        return pick(
+            '항성 앞 도착, 자동 감속 후 3D 우회 비콘을 켭니다',
+            'Arrived at star, auto-dethrottling and enabling 3D detour beacon',
+        )
+    if post_jump_avoidance_enabled:
+        return pick(
+            '항성 앞 도착, 안전 구역으로 자동 이동 중',
+            'Arrived at star, auto-avoiding to safe clearance',
+        )
+    return pick(
+        '항성 앞 도착, X 키로 감속하세요',
+        'Arrived at star, press X to zero throttle',
+    )

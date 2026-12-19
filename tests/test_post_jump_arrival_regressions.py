@@ -481,6 +481,143 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
         self.assertEqual(pja.gui_focus, 2)
         self.assertEqual(pja.arrivals, [])
 
+    def test_delayed_fsd_jump_after_pure_ram_start_keeps_foreground_true(self):
+        class _FakePja:
+            def __init__(self):
+                self.active = False
+                self.arrivals = []
+                self.contexts = []
+
+            def update_context(self, **kw):
+                self.contexts.append(kw)
+
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+                if self.active:
+                    return False
+                self.arrivals.append((star_class, ship_name))
+                self.active = True
+                return True
+
+            def status(self):
+                return {'phase': 'dethrottle' if self.active else 'idle'}
+
+        flags_sc = (1 << 24) | (1 << 4)
+        base_mono = time.monotonic()
+        base_ns = int(base_mono * 1_000_000_000)
+        ram_slot = [({'Flags': 0, 'Flags2': 0, 'GuiFocus': 0, 'Pips': [0, 0, 0], 'Fuel': {'FuelMain': 0.0, 'FuelReservoir': 0.0}}, base_ns)]
+        state = {
+            'context.vehicle': None,
+            'navigation.gui_focus': 0,
+            'flight.supercruise': False,
+            'flight.fsd_jump': False,
+            'flight.fsd_charging': False,
+            'vehicle.docked': False,
+            'vehicle.landed': False,
+        }
+        pja = _FakePja()
+        w = _make_sync_worker(state_map=state, pja=pja, in_game=False)
+        w.provider = SimpleNamespace(latest_native_status_dict=lambda *, max_age_s=1.0: ram_slot[0])
+        w._hyperspace_jump_in_progress = True
+
+        # 1. Witchspace tunnel seen in RAM (Flags=0), then RAM flips to Supercruise -> starts PJA.
+        w._sync_dashboard_context()
+        ram_slot[0] = ({'Flags': flags_sc, 'Flags2': 0, 'GuiFocus': 0, 'Pips': [4, 4, 4], 'Fuel': {'FuelMain': 10.0, 'FuelReservoir': 0.5}}, base_ns + 20_000_000)
+        w._sync_dashboard_context()
+        self.assertEqual(pja.arrivals, [(None, 'Sidewinder')])
+        self.assertTrue(pja.active)
+        self.assertTrue(pja.contexts[-1]['foreground'])
+
+        # 2. Delayed Journal FSDJump arrives ~30ms later (last_arr_mono > native_ts_ns) while in_game is still False.
+        w._pending_fsd_jump_arrival = ('M', 'Sidewinder')
+        w._last_fsd_jump_arrival_mono = (base_ns + 50_000_000) / 1_000_000_000
+        w._sync_dashboard_context()
+        self.assertTrue(pja.contexts[-1]['foreground'])
+        self.assertIsNone(w._pending_fsd_jump_arrival)
+        self.assertEqual(w._pja_native_trigger_ts_ns, base_ns + 20_000_000)
+
+    def test_engine_flags_zero_during_status_floor_does_not_poison_tunnel_ts(self):
+        class _FakePja:
+            def __init__(self):
+                self.active = False
+                self.arrivals = []
+                self.contexts = []
+
+            def update_context(self, **kw):
+                self.contexts.append(kw)
+
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+                self.arrivals.append((star_class, ship_name))
+                self.active = True
+                return True
+
+            def status(self):
+                return {'phase': 'dethrottle' if self.active else 'idle'}
+
+        flags_sc = (1 << 24) | (1 << 4)
+        base_ns = int(time.monotonic() * 1_000_000_000)
+        ram_slot = [({'Flags': 0, 'Flags2': 0, 'GuiFocus': 0, 'Pips': [0, 0, 0], 'Fuel': {'FuelMain': 0.0, 'FuelReservoir': 0.0}}, base_ns)]
+        state = {
+            'context.vehicle': None,
+            'navigation.gui_focus': 0,
+            'flight.supercruise': False,
+            'flight.fsd_jump': False,
+            'flight.fsd_charging': False,
+            'vehicle.docked': False,
+            'vehicle.landed': False,
+        }
+        pja = _FakePja()
+        w = _make_sync_worker(state_map=state, pja=pja, in_game=False)
+        w.engine._flags = 0
+        w.provider = SimpleNamespace(latest_native_status_dict=lambda *, max_age_s=1.0: ram_slot[0])
+        w._hyperspace_jump_in_progress = True
+
+        w._sync_dashboard_context()
+        self.assertEqual(w._hyperspace_tunnel_ts_ns, base_ns)
+
+        # RAM returns InMainShip|Supercruise while engine._flags is still 0 under status_floor.
+        arrival_ts = base_ns + 40_000_000
+        ram_slot[0] = ({'Flags': flags_sc, 'Flags2': 0, 'GuiFocus': 0, 'Pips': [4, 4, 4], 'Fuel': {'FuelMain': 10.0, 'FuelReservoir': 0.5}}, arrival_ts)
+        w._sync_dashboard_context()
+        self.assertEqual(pja.arrivals, [(None, 'Sidewinder')])
+        self.assertTrue(pja.contexts[-1]['foreground'])
+
+    def test_pure_ram_tunnel_suppresses_escape_align_when_fsd_charging_lingers(self):
+        class _FakePja:
+            def __init__(self):
+                self.active = False
+                self.arrivals = []
+                self.contexts = []
+
+            def update_context(self, **kw):
+                self.contexts.append(kw)
+
+            def on_hyperspace_arrival(self, *, star_class=None, ship_name=None):
+                if self.contexts[-1].get('escape_vector_active'):
+                    return False
+                self.arrivals.append((star_class, ship_name))
+                self.active = True
+                return True
+
+            def status(self):
+                return {'phase': 'dethrottle' if self.active else 'idle'}
+
+        state = {
+            'context.vehicle': 'ship',
+            'navigation.gui_focus': 0,
+            'flight.supercruise': True,
+            'flight.fsd_jump': False,
+            'flight.fsd_charging': True,
+            'vehicle.docked': False,
+            'vehicle.landed': False,
+        }
+        pja = _FakePja()
+        w = _make_sync_worker(state_map=state, pja=pja, in_game=True)
+        w._hyperspace_jump_in_progress = True
+        w._hyperspace_tunnel_observed = True
+        w._sync_dashboard_context()
+        self.assertFalse(pja.contexts[-1]['escape_vector_active'])
+        self.assertEqual(pja.arrivals, [(None, 'Sidewinder')])
+
 
 if __name__ == '__main__':
     unittest.main()

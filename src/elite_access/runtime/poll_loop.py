@@ -73,6 +73,9 @@ class PollLoopMixin:
         self._current_approach_body_id = None
         self._last_generic_hud_message = None
         self._hyperspace_jump_in_progress = False
+        self._hyperspace_tunnel_observed = False
+        self._hyperspace_tunnel_ts_ns = 0
+        self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
         self._near_body_for_escape = False
         self._drain_queue(self._ship_computer_samples)

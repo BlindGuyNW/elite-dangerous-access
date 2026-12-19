@@ -473,6 +473,7 @@ class DashboardSyncMixin:
             and not interdicted_now
             and (fsd_charging_now or fsd_charging_gap_hold)
             and self._pending_fsd_jump_arrival is None
+            and not (getattr(self, '_hyperspace_jump_in_progress', False) and getattr(self, '_hyperspace_tunnel_observed', False))
             and not fsd_jump_now
             and gui_focus in (None, 0)
             and not dash_open
@@ -542,9 +543,10 @@ class DashboardSyncMixin:
         if jump_in_prog:
             eng_zero = (not in_game and supercruise_tri is False and fsd_jump_tri is False
                         and getattr(self.engine, '_flags', None) == 0)
-            if fsd_jump_now or eng_zero or (native_raw is not None and (native_flags == 0 or (native_flags & (1 << 30)))):
+            native_in_tunnel = (native_raw is not None and (native_flags == 0 or bool(native_flags & (1 << 30))))
+            if fsd_jump_now or eng_zero or native_in_tunnel:
                 self._hyperspace_tunnel_observed = True
-                if native_ts_ns > 0:
+                if native_in_tunnel and native_ts_ns > 0:
                     self._hyperspace_tunnel_ts_ns = max(int(getattr(self, '_hyperspace_tunnel_ts_ns', 0) or 0), native_ts_ns)
         tunnel_seen = bool(getattr(self, '_hyperspace_tunnel_observed', False))
         tunnel_ts = int(getattr(self, '_hyperspace_tunnel_ts_ns', 0) or 0)
@@ -560,12 +562,14 @@ class DashboardSyncMixin:
         )
         if not native_sc_ok:
             native_sc_ready = False
+        elif post_jump_active and trig_ts > 0 and native_ts_ns >= trig_ts:
+            native_sc_ready = True
         elif self._pending_fsd_jump_arrival is not None:
             native_sc_ready = (last_arr_mono <= 0.0 or native_ts_ns >= int(last_arr_mono * 1_000_000_000))
         elif jump_in_prog and tunnel_seen:
             native_sc_ready = (tunnel_ts == 0 or native_ts_ns > tunnel_ts)
         else:
-            native_sc_ready = (post_jump_active and trig_ts > 0 and native_ts_ns >= trig_ts)
+            native_sc_ready = False
         if self.post_jump_avoidance is not None:
             pja_in_game = in_game or native_sc_ready
             n_gui = native_raw.get('GuiFocus') if native_sc_ready else None
@@ -588,7 +592,7 @@ class DashboardSyncMixin:
             if fire_arr is not None:
                 self._hyperspace_jump_in_progress = self._hyperspace_tunnel_observed = False
                 self._hyperspace_tunnel_ts_ns = 0
-                self._pja_native_trigger_ts_ns = native_ts_ns if native_sc_ready else 0
+                self._pja_native_trigger_ts_ns = max(trig_ts, native_ts_ns) if native_sc_ready else 0
                 if self.post_jump_avoidance.on_hyperspace_arrival(
                     star_class=fire_arr[0], ship_name=fire_arr[1] or self._current_ship_name,
                 ):
