@@ -111,7 +111,7 @@ class DashboardSyncMixin:
         hud_topic_upgrade_needed = bool(
             in_game_key and (pre_rad_h or pre_rad_tgt_ship) and getattr(self, '_hud_monitor_topic', None) != 'all'
         )
-        if (rev is not None and not fsd_charging_active and not compass_streaming
+        if (rev is not None and not fsd_charging_active
                 and not post_jump_active and not self._prev_fsd_jump_flag
                 and self._pending_fsd_jump_arrival is None
                 and not beacon_err_pending and not horizon_err_pending
@@ -214,12 +214,27 @@ class DashboardSyncMixin:
         self._check_odyssey_on_foot_warning(vehicle_ctx or '')
         # Never intercept '/' or Left Alt HUD hotkeys while outside cockpit gameplay,
         # in Comms (GuiFocus=3), Galaxy Map search (GuiFocus=6), or Scaleform text input.
-        self.dashboard_gate.configure(
-            toggle_vk=toggle_vk,
-            require_alt=require_alt,
-            text_input_blocked=(gui_focus in (3, 6) or ui_text_input),
-            in_game_blocked=(not in_game),
+        gate_obj = self.dashboard_gate
+        gate_cfg = (
+            toggle_vk,
+            bool(require_alt),
+            bool(gui_focus in (3, 6) or ui_text_input),
+            bool(not in_game),
         )
+        sync_changed = (rev is None or sync_key != self._last_dashboard_sync_key)
+        gate_changed = (
+            getattr(self, '_last_dashboard_gate_cfg_gate', None) is not gate_obj
+            or getattr(self, '_last_dashboard_gate_cfg', None) != gate_cfg
+        )
+        if sync_changed or gate_changed:
+            gate_obj.configure(
+                toggle_vk=gate_cfg[0],
+                require_alt=gate_cfg[1],
+                text_input_blocked=gate_cfg[2],
+                in_game_blocked=gate_cfg[3],
+            )
+            self._last_dashboard_gate_cfg = gate_cfg
+            self._last_dashboard_gate_cfg_gate = gate_obj
         if not in_game:
             dash_obj = getattr(self, 'dashboard', None)
             if dash_obj is not None and getattr(dash_obj, 'is_open', False):

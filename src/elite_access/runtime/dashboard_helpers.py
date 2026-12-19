@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 import time
 
+from ..accessibility import AccessibilityEngine
 from ..dashboard import resolve_dashboard_toggle_binding
 from ..dashboard_input import VK_TAB
 from ..i18n import pick, t
 from ..state_catalog import state_entry_primary_invalidated, state_entry_value
 from ..ui import UIProvider
+
+_ORIG_ENGINE_READ_STATE = AccessibilityEngine.read_state
 
 
 _FRONTEND_SCREEN_KINDS = frozenset({
@@ -59,9 +62,22 @@ class DashboardHelpersMixin:
     """Mixin providing dashboard binding, boost-guard, and companion/dashboard polling helpers."""
 
     def _read_valid_state(self, state_id: str):
-        if self.engine is None:
+        engine = self.engine
+        if engine is None:
             return None
-        return state_entry_value(self.engine.read_state(state_id))
+        read_val = getattr(engine, 'read_valid_value', None)
+        if callable(read_val):
+            return read_val(state_id)
+        if (
+            isinstance(engine, AccessibilityEngine)
+            and type(engine).read_state is _ORIG_ENGINE_READ_STATE
+            and 'read_state' not in engine.__dict__
+        ):
+            catalog = getattr(engine, '_catalog', None)
+            cat_read_val = getattr(catalog, 'read_valid_value', None) if catalog is not None else None
+            if callable(cat_read_val):
+                return cat_read_val(state_id)
+        return state_entry_value(engine.read_state(state_id))
 
     def _provider_frontend_blocked(self) -> bool:
         provider = getattr(self, 'provider', None)
@@ -464,12 +480,15 @@ class DashboardHelpersMixin:
                 ui_live_for_cancel = bool(live_fn())
             elif callable(getattr(provider, 'has_active_ui_context', None)):
                 ui_live_for_cancel = bool(provider.has_active_ui_context())
+        last_mode_dec = getattr(self, '_last_beacon_mode_decision', None)
+        beacon_combat = bool(last_mode_dec is not None and getattr(last_mode_dec, 'is_combat', False))
         return (
             rev,
             dash_open,
             is_fg,
             self._near_body_for_escape,
             bool(compass_streaming),
+            beacon_combat,
             bool(post_jump_active),
             self._prev_fsd_jump_flag,
             bool(getattr(self, '_star_blocks_forward_path', False)),
@@ -638,9 +657,20 @@ class DashboardHelpersMixin:
             if isinstance(self.provider, UIProvider):
                 opening_dash = (cmd == 'toggle' and not self.dashboard.is_open)
                 if opening_dash or cmd in {'quick:shields', 'quick:hull_heat', 'quick:navigation'}:
-                    hud_snap = self.provider.request_hud_snapshot(timeout=0.45)
-                    if not self._refresh_owner_after_blocking_call():
-                        break
+                    hud_topic = 'distance' if cmd == 'quick:navigation' else 'all'
+                    try:
+                        hud_snap = self.provider.latest_hud_snapshot(max_age_s=2.0, topic=hud_topic)
+                    except TypeError:
+                        hud_snap = self.provider.latest_hud_snapshot(max_age_s=2.0)
+                    if hud_snap is None and opening_dash:
+                        try:
+                            hud_snap = self.provider.latest_hud_snapshot(max_age_s=2.0, topic='summary')
+                        except TypeError:
+                            pass
+                    if hud_snap is None:
+                        hud_snap = self.provider.request_hud_snapshot(timeout=0.20)
+                        if not self._refresh_owner_after_blocking_call():
+                            break
                     self.dashboard.set_hud_snapshot(hud_snap)
                 needs_ui_root = (
                     opening_dash
@@ -648,11 +678,17 @@ class DashboardHelpersMixin:
                 )
                 if needs_ui_root:
                     try:
-                        cached_ui_root = self.provider.latest_ui_root_snapshot(max_age_s=2.0, full_only=True)
+                        cached_ui_root = self.provider.latest_ui_root_snapshot(max_age_s=5.0, full_only=True)
                     except TypeError:
-                        cached_ui_root = self.provider.latest_ui_root_snapshot(max_age_s=2.0)
-                    if cached_ui_root is None:
-                        self.provider.request_ui_root_snapshot(timeout=0.35)
+                        cached_ui_root = self.provider.latest_ui_root_snapshot(max_age_s=5.0)
+                    skip_cold_ui_root = False
+                    if cached_ui_root is None and opening_dash:
+                        gui_val = self._read_valid_state('navigation.gui_focus')
+                        ship_model = self._read_valid_state('ship.model')
+                        if gui_val == 0 and isinstance(ship_model, str) and ship_model:
+                            skip_cold_ui_root = True
+                    if cached_ui_root is None and not skip_cold_ui_root:
+                        self.provider.request_ui_root_snapshot(timeout=0.18)
                         if not self._refresh_owner_after_blocking_call():
                             break
                 needs_ship_state = (
@@ -662,10 +698,10 @@ class DashboardHelpersMixin:
                 )
                 if (
                     needs_ship_state
-                    and self.provider.latest_ship_state_snapshot(max_age_s=1.5) is None
+                    and self.provider.latest_ship_state_snapshot(max_age_s=2.5) is None
                     and time.monotonic() >= self._ship_state_req_fail_until
                 ):
-                    ss_snap = self.provider.request_ship_state_snapshot(timeout=0.30)
+                    ss_snap = self.provider.request_ship_state_snapshot(timeout=0.18)
                     if not self._refresh_owner_after_blocking_call():
                         break
                     if ss_snap is None:
