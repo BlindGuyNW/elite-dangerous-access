@@ -12,8 +12,22 @@ from typing import Any
 
 RADAR_VIEWS_OFFSET = 0x80
 VIEW_PAIRS_OFFSET = 0x48
-RADAR_INST_READ_SIZE = 0x2E0
+RADAR_INST_READ_SIZE = 0x300
 RADAR_VISIBLE_OFFSET = 0x2D0
+RADAR_VISIBLE_OFFSET_BY_BUILD: dict[str, int] = {
+    'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63': 0x2D0,
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x2F0,
+}
+
+
+def radar_visible_offset(build_id: str | None) -> int | None:
+    """Return the verified ``RadarRenderInstance`` visibility byte offset for ``build_id``."""
+    if not isinstance(build_id, str) or not build_id:
+        return None
+    off = RADAR_VISIBLE_OFFSET_BY_BUILD.get(build_id)
+    if not isinstance(off, int) or off < 0 or off >= RADAR_INST_READ_SIZE:
+        return None
+    return off
 
 # Blip buckets: (offset, stride, shape, hollow, hardpoints, targeted)
 BLIP_BUCKETS: tuple[tuple[int, int, str, bool, bool, bool], ...] = (
