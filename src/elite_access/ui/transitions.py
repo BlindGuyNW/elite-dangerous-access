@@ -16,6 +16,13 @@ _NAV_DISTANCE_TOKEN_RE = re.compile(
 )
 
 
+_MISSION_BOARD_WAIT_TEXTS = frozenset({
+    'stand by',
+    '임무 게시판 불러오는 중',
+    'mission board loading',
+})
+
+
 class TransitionsMixin:
     @staticmethod
     def _needs_submenu_transition_confirm(prev_obs, snapshot) -> bool:
@@ -242,7 +249,8 @@ class TransitionsMixin:
                         t.strip() for t in (getattr(prev_obs, 'texts', ()) or ())
                         if isinstance(t, str) and t.strip()
                     ]
-                    if '0' in prev_txts[1:] and '/0' in prev_txts[1:]:
+                    prev_is_wait = any(t.casefold() in _MISSION_BOARD_WAIT_TEXTS for t in prev_txts)
+                    if prev_is_wait or ('0' in prev_txts[1:] and '/0' in prev_txts[1:]):
                         return True
                 mb_cached = getattr(last_ui_root, 'mission_board', None)
                 mb_cats = getattr(mb_cached, 'categories', ()) or ()

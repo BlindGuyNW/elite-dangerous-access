@@ -21,13 +21,74 @@ from native.scaleform.focus_format import (
     _order_and_clean_texts,
     _sanitize_scaleform_text,
 )
-from native.scaleform.memory import _read_string_field_fast
+from native.scaleform._i18n import _pick
+from native.scaleform.memory import _read_field_fast, _read_string_field_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.screens._batch import _read_refs_or_child_texts_batch
 from native.scaleform.screens.widgets import _read_numeric_stepper_texts
 
 
 _MISSION_DETAILS_CLASSES = frozenset({'MissionDetailsPanel', 'PassengerMissionDetailsPanel'})
+_MISSION_BOARD_WAIT_SKIP_NAMES = frozenset({'newMissionsPanel', 'boardSelection', 'mainPage'})
+
+
+def _peek_mission_board_wait_state(
+    graph: DiscoveryPacket,
+    ancestors: tuple[tuple[dict, str | None], ...],
+    cache: UISessionCache | None,
+) -> str | None:
+    """Return the native wait-state text (e.g. 'Stand by') when MissionBoardApp Content._inWaitState is True."""
+    content_anc = _find_ancestor(ancestors, classes=('Content',))
+    if content_anc is None:
+        return None
+    content_node, _ = content_anc
+    content_obj = _safe_from_display(graph, content_node)
+    if content_obj is None:
+        return None
+    in_wait = _read_field_fast(graph, content_obj, '_inWaitState', 'boolean', cache)
+    if in_wait is not True:
+        return None
+
+    queue: list[dict] = []
+    visited: set[int] = set()
+    try:
+        for ch in graph.menu.children(content_node)[:16]:
+            if ch.get('own_visible') is False:
+                continue
+            if (ch.get('name') or '') in _MISSION_BOARD_WAIT_SKIP_NAMES:
+                continue
+            queue.append(ch)
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        queue = []
+
+    while queue and len(visited) < 16:
+        cur = queue.pop(0)
+        addr = cur['address']
+        if addr in visited or cur.get('own_visible') is False:
+            continue
+        visited.add(addr)
+        if cur.get('kind') == 'text':
+            try:
+                raw_txt = graph.menu.text(cur)
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                raw_txt = None
+            cleaned = _clean_text_token(raw_txt)
+            if cleaned:
+                return cleaned
+            continue
+        try:
+            for ch in graph.menu.children(cur)[:8]:
+                if ch.get('own_visible') is not False and ch['address'] not in visited:
+                    queue.append(ch)
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            pass
+    return _pick('임무 게시판 불러오는 중', 'Mission board loading')
 
 
 def _collect_mission_details_texts(
@@ -325,6 +386,10 @@ def _peek_mission_board_context(
     cache: UISessionCache | None,
 ) -> tuple[tuple[str, ...], str | None]:
     """Extract MissionBoardApp filterTooltip, side-panel buttonToolTip, Passenger Lounge, Depot, Popups."""
+    wait_text = _peek_mission_board_wait_state(graph, ancestors, cache)
+    if wait_text is not None:
+        return (wait_text,), None
+
     # 1. MissionContactFilter -> sibling MissionBoardSelection.filterTooltip
     if short_cls == 'MissionContactFilter':
         mbs = _find_ancestor(ancestors, classes=('MissionBoardSelection',), names=('boardSelection', 'newMissionsPanel'))
