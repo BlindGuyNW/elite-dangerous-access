@@ -344,6 +344,24 @@ class ShipFeedbackTests(unittest.TestCase):
         })
         self.assertIn('연료 50%', final[0].text)
         self.assertIn('최종 목적지 성계 도착', final[0].text)
+        self.assertIn('내비게이션 패널에서 목표로 지정하세요', final[0].text)
+
+    def test_final_hop_arrival_hint_in_english(self):
+        with use_language('en'):
+            self.engine.update_companion_snapshot('NavRoute', {
+                'Route': [
+                    {'StarSystem': 'Matet', 'StarClass': 'M'},
+                    {'StarSystem': 'Orna', 'StarClass': 'G'},
+                ],
+            })
+            final = self._emit('journal', 'FSDJump', {
+                'event': 'FSDJump', 'timestamp': self.now.isoformat(),
+                'StarSystem': 'Orna', 'FuelLevel': 2.0,
+            })
+            self.assertIn(
+                'Arrived at final destination system. To fly to a station here, target it in the Navigation panel',
+                final[0].text,
+            )
 
     def test_quiet_mode_keeps_internal_state_fresh_on_verbosity_switch(self):
         self._emit('status', 'Status', {
@@ -1263,14 +1281,14 @@ class ShipFeedbackTests(unittest.TestCase):
         for lang, exp_2, exp_1, exp_clr in (
             (
                 'ko',
-                '경로 설정 완료, 목적지 Matet, 2회 점프, 다음 경유지 Tarnkappe',
-                '경로 설정 완료, 목적지 Sharur, 1회 점프',
+                '경로 설정 완료, 목적지 성계 Matet, 2회 점프, 다음 경유지 Tarnkappe',
+                '경로 설정 완료, 목적지 성계 Sharur, 1회 점프',
                 '항로가 해제되었습니다',
             ),
             (
                 'en',
-                'Route plotted to Matet, 2 jumps, Next hop Tarnkappe',
-                'Route plotted to Sharur, 1 jump',
+                'Route plotted to star system Matet, 2 jumps, Next hop Tarnkappe',
+                'Route plotted to star system Sharur, 1 jump',
                 'Route cleared',
             ),
         ):
