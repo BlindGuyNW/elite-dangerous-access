@@ -45,7 +45,7 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 
 ## 3. Entering Solo Play & Getting a Feel for Ship Movement
 
-1. On the Main Menu, use Arrow keys and `Enter`/`Space` to choose **Continue** -> **Solo Play**. (If you are creating a brand-new Commander, the mod reads the Commander name field and confirmation dialogs; you can skip the starter tutorial when prompted or exit it from the pause menu into Solo Play.)
+1. On the Main Menu, use Arrow keys and `Enter`/`Space` to choose **Continue** -> **Solo Play**. (If you are creating a brand-new Commander, the mod reads the Commander name field, each step's position, the starting-package cards, the starting locations, the final licence summary, and confirmation dialogs; you can skip the starter tutorial when prompted or exit it from the pause menu into Solo Play.)
 2. Once inside the cockpit, learn two flight habits early:
    - **Rotation Axis Speeds:** On a Sidewinder, **Roll** (`U` / `O`) is very fast (~120°/s—tap briefly), **Pitch** (`I` / `K`) is medium (~45°/s), and **Yaw** (`J` / `L`) is slow (~15°/s). For big turns, **roll so the target is at 12 o'clock or 6 o'clock, then pitch** instead of holding yaw for 10 seconds.
    - **`Tab` Boost Protection:** Engine Boost (`Tab`) sits right next to `Q`/`W`/`A`. Near stations or obstacles, or while landing gear or the cargo scoop is deployed, the mod blocks an accidental single tap and warns you (double-tap within 1.5 seconds only if you truly want to boost).
@@ -101,6 +101,8 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 3. **Check FSD Readiness & Jump:** Press `Left Alt + R` to verify landing gear, cargo scoop, and hardpoints are stowed and mass-lock is clear. Press `Ctrl+J` to charge the Frame Shift Drive.
    - If the target system is behind you or off-center, follow the 3D alignment beacon and FSD alignment cues until you are centered on the destination.
 4. **Post-Jump Star Safety:** Right after arriving at the destination star, the mod automatically cuts throttle to **0% (`X`)** and turns on the 3D directional beacon so you can safely steer away from the star toward your next target (touching any flight key gives immediate manual control).
+   - **Audio Polarity:** Follow the steady **low 3D guide tone** (when `Left Alt + C` is on) or the crisp **directional double-tick** (when `Left Alt + C` is off) toward safety.
+   - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
    - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.

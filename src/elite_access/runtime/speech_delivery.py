@@ -418,6 +418,7 @@ class SpeechDeliveryMixin:
         self._last_dashboard_sync_key = None
         self._last_interrupted_keydown_seq = 0
         self._announced_ui_block_reason = None
+        self.state.pop('hotkey_warning', None)
         if was_running:
             try:
                 self.record('system', 'product_cycle_stopped', {
@@ -457,6 +458,9 @@ class SpeechDeliveryMixin:
         self._last_generic_hud_message = None
         self._prev_fsd_jump_flag = False
         self._hyperspace_jump_in_progress = False
+        self._hyperspace_tunnel_observed = False
+        self._hyperspace_tunnel_ts_ns = 0
+        self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
         self._current_ship_name = None
         self._docking_computer_active = False
@@ -678,6 +682,9 @@ class SpeechDeliveryMixin:
                 '게임이 종료되어 접근성 안내를 중지했습니다.',
                 'Game exited; accessibility announcements stopped.',
             )
+        elif reason in {'startup_failed', 'resume_failed'} and self.state.get('startup_notice'):
+            # A player-fixable startup problem, such as a hotkey taken by another program.
+            text = self.state['startup_notice']
         elif reason in {'startup_failed', 'runtime_failed', 'resume_failed'}:
             text = pick(
                 '접근성 실행기에 오류가 있어 안내를 중지했습니다. 게임 종료 요청은 보내지 않았습니다.',

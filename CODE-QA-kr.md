@@ -34,6 +34,8 @@
 1. `native`, `src`, `tests`, `access.py`, `access_gui.py` 전체 `compileall` 통과.
 2. 로컬 및 `.github/workflows/offline-ci.yml`에서 `ELITE_ACCESS_LANG=ko`와 `en` 양쪽 오프라인 테스트 통과.
 3. 모든 버그 수정에는 보고된 결함을 재현하는 오프라인 회귀 단위 테스트 포함.
-4. PR 본문은 `.github/PULL_REQUEST_TEMPLATE.md`를 따르며, 실게임 재검증 전 자동 종료를 막기 위해 `Refs #<이슈번호>` 사용(`Fixes #<이슈번호>`는 사전 승인된 경우에만 사용).
+4. PR 본문은 `.github/PULL_REQUEST_TEMPLATE.md`를 따르며 2단계 기준으로 이슈를 연결합니다.
+   - **`Fixes #<이슈번호>`:** 1개 PR로 이슈 전체를 완결하며 오프라인 검증(문구·번역·원시 토큰·파서/정규식·검증된 덤프/플래그·빌드 테이블/설정) 또는 병합 전 실게임 검증이 완료된 경우 사용합니다.
+   - **`Refs #<이슈번호>`:** 여러 PR로 나뉜 부분 해결, 병합 후 실게임 확인이 필요한 경우(타이밍·실시간 메모리·오디오 체감·미덤프 화면·타사 하드웨어 의존), 또는 `eda-qa-bot[bot]`이 관리하는 `qa-bug` 이슈에만 사용합니다.
 5. C++ 소스 변경 시 `native/build.ps1 -Test` 또는 `runner/build.ps1` 클린 빌드 확인, 그리고 한/영 문서 쌍 동시 갱신.
 6. 자동 QA 봇(`eda-code-qa-bot[bot]`, `eda-qa-bot[bot]`)은 정적 리뷰와 실게임 재검증 추적을 보조하며, 최종 병합과 릴리스 결정은 언제나 메인테이너가 수행합니다.

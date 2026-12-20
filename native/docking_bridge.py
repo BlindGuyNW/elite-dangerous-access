@@ -519,6 +519,8 @@ def read_docking_pad_state(
             hits = session.scan_vtable(ctrl_vt, max_hits=4, max_ms=3000)
         except (NativeReadError, ValueError):
             return None
+        finally:
+            state.last_scan_mono = time.monotonic() if now_mono is None else now
         if len(hits) != 1 or not _is_plausible_user_ptr(hits[0]):
             return None
         state.ctrl_addr = hits[0]

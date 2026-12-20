@@ -19,6 +19,7 @@ from ..official_ingress import (
 )
 from ..product_provider import MenuObservation
 from ..ui import UIProvider
+from ..windows import HotkeyConflictError
 from .constants import PRODUCT_RECOVERY, PRODUCT_STOPPED
 from .lifecycle import validate_product_command
 
@@ -76,6 +77,9 @@ class PollLoopMixin:
         self._current_approach_body_id = None
         self._last_generic_hud_message = None
         self._hyperspace_jump_in_progress = False
+        self._hyperspace_tunnel_observed = False
+        self._hyperspace_tunnel_ts_ns = 0
+        self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
         self._near_body_for_escape = False
         self._drain_queue(self._ship_computer_samples)
@@ -327,6 +331,8 @@ class PollLoopMixin:
                     elif ev_kind in ('RepairAll', 'Repair', 'RebootRepair'):
                         self.ship_computer_monitor.clear_runtime_faults()
                     elif ev_kind == 'StartJump':
+                        self._hyperspace_tunnel_observed = False
+                        self._hyperspace_tunnel_ts_ns = 0
                         if ev_payload.get('JumpType') == 'Hyperspace':
                             self._hyperspace_jump_in_progress = True
                             if self.post_jump_avoidance is not None:
@@ -556,6 +562,8 @@ class PollLoopMixin:
                 # A partially started provider is also a cleanup obligation.
                 if resume_started:
                     self.state['last_error'] = str(error)
+                    if isinstance(error, HotkeyConflictError):
+                        self.state['startup_notice'] = str(error)
                     self.pause(reason='resume_failed')
             common.atomic_json(self.session / 'receipts' / file.name, receipt, replace_existing=False)
 
