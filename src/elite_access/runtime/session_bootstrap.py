@@ -342,6 +342,8 @@ class SessionBootstrapMixin:
         self._hyperspace_tunnel_ts_ns = 0
         self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
+        self._pending_jump_star_class = None
+        self._current_system_star_class = None
         self._current_ship_name = None
         self._docking_computer_active = False
         self._near_body_for_escape = False
