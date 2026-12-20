@@ -632,6 +632,8 @@ def read_collision_spatial(
             hits = session.scan_vtable(cw_vt, max_hits=8, max_ms=3000)
         except (NativeReadError, ValueError):
             return None
+        finally:
+            state.last_scan_mono = time.monotonic() if now_mono is None else now
         plausible = [h for h in hits if _is_plausible_user_ptr(h)]
         if not plausible:
             return None

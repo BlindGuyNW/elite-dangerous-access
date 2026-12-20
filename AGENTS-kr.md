@@ -69,7 +69,10 @@ EliteDangerousAccess는 **Elite Dangerous** (Windows x64 Live 4.x)에서 NVDA �
 - **의도 단위 커밋:** 독립적으로 설명·검증·되돌리기가 가능한 하나의 의도 단위로 커밋하며 구현과 테스트를 함께 묶습니다. 무관한 변경을 섞거나 `git add -A` / `git add .`를 맹목적으로 쓰지 않습니다.
 - **필수 이슈·PR 템플릿:** 모든 GitHub 이슈와 PR(수동·CLI·자동화 포함)은 저장소의 통합 5문항 영문 템플릿을 따릅니다.
   - 이슈: [.github/ISSUE_TEMPLATE/issue.yml](.github/ISSUE_TEMPLATE/issue.yml) (`[Area]` 접두어, `severity:*`·`area:*` 라벨, `## 1.`~`## 5.`, `## Evidence & Metadata`, `## Acceptance Criteria`)
-  - PR: [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) (`Refs #<이슈번호>` 원칙, `## 1.`~`## 5.`, `## Scope Summary`, `## Verification Evidence`)
+  - PR: [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) (`## 1.`~`## 5.`, `## Scope Summary`, `## Verification Evidence`)
+  - **이슈 연결 기준 (`Fixes #` vs `Refs #`):**
+    - **`Fixes #<이슈번호>` (병합 시 자동 종료):** 1개 PR로 이슈 **전체**를 완결하며 오프라인 회귀 테스트·확보된 덤프·순수 파서/문구/설정으로 해결이 명백하거나 병합 전 실게임 검증을 마친 경우 사용합니다. 외부 기여자 이슈를 닫을 때는 병합 전에 감사·크레딧 코멘트를 먼저 남깁니다.
+    - **`Refs #<이슈번호>` (병합 후 유지):** 여러 PR로 나뉜 부분 해결, 병합 후 실게임 확인이 필요한 항목(런타임 타이밍·실시간 메모리·오디오 체감·덤프 미확보 화면·외부 하드웨어 의존), 또는 `eda-qa-bot[bot]`이 실게임 자동 재검증으로 관리하는 `qa-bug` 이슈에만 사용합니다.
   - 1~3항은 플레이어가 귀와 키보드로 체감하는 결과(`Before -> After`)를 쉬운 언어로 적고, 내부 파일·클래스 이름은 4~5항과 Scope/Evidence에 분리합니다. 해당 없는 항목은 억지로 채우지 않고 `N/A`로 적습니다.
 - **독자 중심 문서 작성:** 플레이어와 기여자에게 직접 전달하는 간결하고 스크린 리더 친화적인 문체(짧은 문단, 번호 목록, 평문, 장식용 ASCII 다이어그램 금지)를 유지합니다.
 - **승인 경계:** AI 에이전트는 메인테이너의 명시적 승인 없이 강제 푸시, PR 병합, 릴리스 게시, 브랜치 보호 변경, 외부 전송을 수행하지 않습니다. QA 리뷰 및 재검증 기반 종료 규칙은 [CODE-QA-kr.md](CODE-QA-kr.md)를 따릅니다.
