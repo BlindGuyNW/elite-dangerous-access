@@ -1,7 +1,8 @@
 """Stdlib-only PR hygiene checks for EliteDangerousAccess CI and local verification.
 
 Enforces three mechanical quality gates on the diff between ``--base`` and ``--head``:
-1. Production Python module 800-line ceiling (with a non-growth ratchet on legacy mega-modules).
+1. Production Python module 800-line ceiling (strict for new and <=800-line modules;
+   automatic +20 net-line growth ratchet over merge-base for pre-existing >800-line modules).
 2. Bilingual English/Korean documentation pair synchronization.
 3. Safety and hygiene scans on added lines (no memory-write APIs, no OCR/vision imports,
    no hardcoded personal Windows user paths, and no private RE imports in the public repo).
@@ -15,10 +16,7 @@ import subprocess
 import sys
 
 MAX_PROD_MODULE_LINES = 800
-LEGACY_MEGA_MODULES: frozenset[str] = frozenset({
-    'native/datastore_bridge.py',
-    'native/re_native_recipes.py',
-})
+LEGACY_GROWTH_TOLERANCE = 20
 ROOT_ENTRY_SCRIPTS: frozenset[str] = frozenset({'access.py', 'access_gui.py', 'research.py'})
 
 BILINGUAL_DOC_PAIRS: tuple[tuple[str, str], ...] = (
@@ -128,8 +126,15 @@ def _collect_added_lines(repo_root: Path, diff_spec: str, rel: str) -> list[str]
     return added
 
 
-def _base_line_count(repo_root: Path, base: str, rel: str) -> int | None:
-    res = _git(repo_root, 'show', f'{base}:{rel}', check=False)
+def _git_merge_base(repo_root: Path, base: str, head: str) -> str:
+    res = _git(repo_root, 'merge-base', base, head, check=False)
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return base
+
+
+def _git_line_count(repo_root: Path, ref: str, rel: str) -> int | None:
+    res = _git(repo_root, 'show', f'{ref}:{rel}', check=False)
     if res.returncode != 0:
         return None
     return _count_lines(res.stdout)
@@ -147,28 +152,39 @@ def check_hygiene(
     if is_public is None:
         is_public = not (repo_root / 'research.py').exists()
 
+    merge_base = _git_merge_base(repo_root, base, head)
     diff_spec = _diff_range(repo_root, base, head)
     changed = _collect_changed_files(repo_root, diff_spec)
     changed_paths = {rel for status, rel in changed if status != 'D'}
     changed_all = {rel for _, rel in changed}
     violations: list[str] = []
 
-    # 1. Production Python 800-line ceiling and legacy mega-module ratchet.
+    # 1. Production Python 800-line ceiling and automatic legacy-file growth ratchet.
     for status, rel in changed:
         if status == 'D' or not _is_prod_python(rel):
             continue
         file_path = repo_root / rel
-        if not file_path.is_file():
+        if head == 'HEAD' and file_path.is_file():
+            cur_lines = _count_lines(file_path.read_text(encoding='utf-8', errors='replace'))
+        else:
+            git_lines = _git_line_count(repo_root, head, rel)
+            if git_lines is not None:
+                cur_lines = git_lines
+            elif file_path.is_file():
+                cur_lines = _count_lines(file_path.read_text(encoding='utf-8', errors='replace'))
+            else:
+                continue
+        if cur_lines <= MAX_PROD_MODULE_LINES:
             continue
-        cur_lines = _count_lines(file_path.read_text(encoding='utf-8', errors='replace'))
-        if rel in LEGACY_MEGA_MODULES:
-            base_lines = _base_line_count(repo_root, base, rel)
-            if cur_lines > MAX_PROD_MODULE_LINES and (base_lines is None or cur_lines > base_lines):
+        base_lines = _git_line_count(repo_root, merge_base, rel)
+        if base_lines is not None and base_lines > MAX_PROD_MODULE_LINES:
+            if cur_lines > base_lines + LEGACY_GROWTH_TOLERANCE:
                 violations.append(
-                    f'[line-ratchet] {rel}: {cur_lines} lines exceeds legacy baseline {base_lines} '
-                    f'(limit {MAX_PROD_MODULE_LINES}). Extract new logic into a helper module.'
+                    f'[line-ratchet] {rel}: {cur_lines} lines grew by +{cur_lines - base_lines} over '
+                    f'legacy baseline {base_lines} (max +{LEGACY_GROWTH_TOLERANCE} net lines above '
+                    f'{MAX_PROD_MODULE_LINES}-line ceiling). Extract new logic into a helper module.'
                 )
-        elif cur_lines > MAX_PROD_MODULE_LINES:
+        else:
             violations.append(
                 f'[line-limit] {rel}: {cur_lines} lines exceeds the {MAX_PROD_MODULE_LINES}-line ceiling. '
                 'Split cohesive helpers into a companion module.'

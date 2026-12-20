@@ -509,6 +509,7 @@ def _read_active_ui_focus_once(
         input_value=hit.get('input_value'),
         is_editing=bool(hit.get('is_editing', False)),
         slot_id=hit.get('slot_id'),
+        is_wait_state=bool(hit.get('is_wait_state', False)),
     ), False
 
 

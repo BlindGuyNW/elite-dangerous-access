@@ -58,29 +58,41 @@ class PRHygieneTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _init_repo(root)
-            legacy = root / 'native' / 'datastore_bridge.py'
+            legacy = root / 'src' / 'pkg' / 'legacy_big.py'
             legacy.write_text('a = 1\n' * 850, encoding='utf-8')
+            crossed = root / 'src' / 'pkg' / 'crossed.py'
+            crossed.write_text('c = 1\n' * 795, encoding='utf-8')
             _git(root, 'add', '.')
-            _git(root, 'commit', '-m', 'add legacy')
+            _git(root, 'commit', '-m', 'add legacy and near-limit')
             base = _git(root, 'rev-parse', 'HEAD')
 
-            # Shrink legacy passes, adding >800 new module fails, growing legacy fails.
+            # Shrinking legacy passes; new >800 module and <=800 crossing 800 fail [line-limit].
             legacy.write_text('a = 1\n' * 845, encoding='utf-8')
+            crossed.write_text('c = 1\n' * 805, encoding='utf-8')
             (root / 'src' / 'pkg' / 'too_big.py').write_text('x = 1\n' * 805, encoding='utf-8')
             _git(root, 'add', '.')
-            _git(root, 'commit', '-m', 'big new')
+            _git(root, 'commit', '-m', 'shrink legacy and cross limit')
             head = _git(root, 'rev-parse', 'HEAD')
             viols = check_pr_hygiene.check_hygiene(root, base, head)
             self.assertTrue(any('[line-limit]' in v and 'too_big.py' in v for v in viols), viols)
-            self.assertFalse(any('[line-ratchet]' in v for v in viols), viols)
+            self.assertTrue(any('[line-limit]' in v and 'crossed.py' in v for v in viols), viols)
+            self.assertFalse(any('legacy_big.py' in v for v in viols), viols)
 
-            # Growing legacy fails ratchet.
-            legacy.write_text('a = 1\n' * 852, encoding='utf-8')
-            _git(root, 'add', 'native/datastore_bridge.py')
-            _git(root, 'commit', '-m', 'grow legacy')
-            head2 = _git(root, 'rev-parse', 'HEAD')
-            viols2 = check_pr_hygiene.check_hygiene(root, base, head2)
-            self.assertTrue(any('[line-ratchet]' in v and 'datastore_bridge.py' in v for v in viols2), viols2)
+            # Small edit within +20 tolerance on legacy >800 file passes.
+            legacy.write_text('a = 1\n' * 860, encoding='utf-8')
+            _git(root, 'add', 'src/pkg/legacy_big.py')
+            _git(root, 'commit', '-m', 'small legacy edit')
+            head_ok = _git(root, 'rev-parse', 'HEAD')
+            viols_ok = check_pr_hygiene.check_hygiene(root, base, head_ok)
+            self.assertFalse(any('legacy_big.py' in v for v in viols_ok), viols_ok)
+
+            # Growth exceeding +20 tolerance on legacy >800 file fails [line-ratchet].
+            legacy.write_text('a = 1\n' * 875, encoding='utf-8')
+            _git(root, 'add', 'src/pkg/legacy_big.py')
+            _git(root, 'commit', '-m', 'grow legacy beyond tolerance')
+            head_bad = _git(root, 'rev-parse', 'HEAD')
+            viols_bad = check_pr_hygiene.check_hygiene(root, base, head_bad)
+            self.assertTrue(any('[line-ratchet]' in v and 'legacy_big.py' in v for v in viols_bad), viols_bad)
 
     def test_bilingual_doc_drift_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

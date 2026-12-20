@@ -18,6 +18,26 @@ from .views import (
 )
 
 
+_MISSION_BOARD_WAIT_TEXTS = frozenset({
+    'stand by',
+    '임무 게시판 불러오는 중',
+    'mission board loading',
+})
+
+
+def is_mission_board_wait_snapshot(snapshot) -> bool:
+    """Return True when a MissionBoardApp focus snapshot represents an active wait state."""
+    if snapshot is None:
+        return False
+    if getattr(snapshot, 'is_wait_state', False) is True:
+        return True
+    texts = getattr(snapshot, 'texts', ()) or ()
+    return any(
+        isinstance(t, str) and t.strip().casefold() in _MISSION_BOARD_WAIT_TEXTS
+        for t in texts
+    )
+
+
 def format_outfitting_header(view: OutfittingRootView, *, lang: str | None = None) -> str:
     """Format a concise screen-reader header summary in KO or EN."""
     is_ko = (lang or current_language()) == 'ko'
@@ -392,17 +412,23 @@ def enrich_focus_text_from_ui_root(
         # DataStore mission detail/reward sentence templates onto focused controls.
         mb = ui_root.mission_board
         ctl_cls = (getattr(focus_snapshot, 'control_class', None) or '').casefold()
+        cur_is_wait = is_mission_board_wait_snapshot(focus_snapshot)
         if entered_screen:
-            _add_unique(format_mission_board_summary(mb, lang=lang))
+            if not cur_is_wait:
+                _add_unique(format_mission_board_summary(mb, lang=lang))
         elif (prev_obs is not None
               and getattr(prev_obs, 'root_class', None) == 'MissionBoardApp'
               and 'missioncategorybutton' in ctl_cls):
             prev_texts = [t.strip() for t in (getattr(prev_obs, 'texts', ()) or ()) if isinstance(t, str) and t.strip()]
             cur_texts = [t.strip() for t in (getattr(focus_snapshot, 'texts', ()) or ()) if isinstance(t, str) and t.strip()]
-            if (prev_texts and cur_texts
+            cur_is_zero = ('0' in cur_texts[1:] and '/0' in cur_texts[1:])
+            prev_is_wait = is_mission_board_wait_snapshot(prev_obs)
+            if cur_texts and not cur_is_zero and not cur_is_wait and (
+                prev_is_wait
+                or (prev_texts
                     and prev_texts[0].casefold() == cur_texts[0].casefold()
-                    and '0' in prev_texts[1:] and '/0' in prev_texts[1:]
-                    and not ('0' in cur_texts[1:] and '/0' in cur_texts[1:])):
+                    and '0' in prev_texts[1:] and '/0' in prev_texts[1:])
+            ):
                 _add_unique(format_mission_board_summary(mb, lang=lang))
     elif root_cls == 'StationMenu2App' and ui_root.station_menu is not None:
         if entered_screen:
