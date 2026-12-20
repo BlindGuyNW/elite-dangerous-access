@@ -6,6 +6,8 @@ import re
 import time
 from types import SimpleNamespace
 
+from native.ui_root.formatters import is_mission_board_wait_snapshot
+
 from ..protocol import SpeechLease, SpeechMessage
 from .collector_loader import _root_hub_mod
 
@@ -14,13 +16,6 @@ _NAV_DISTANCE_TOKEN_RE = re.compile(
     r'(?:<\s*)?\d[\d,]*(?:\.\d+)?\s*(?:m|km|Mm|Ls|kLs|Ly)\b',
     re.IGNORECASE,
 )
-
-
-_MISSION_BOARD_WAIT_TEXTS = frozenset({
-    'stand by',
-    '임무 게시판 불러오는 중',
-    'mission board loading',
-})
 
 
 class TransitionsMixin:
@@ -72,7 +67,7 @@ class TransitionsMixin:
             'screen_kind', 'root_class', 'section_name', 'popup_label',
             'control_name', 'control_class', 'texts', 'description',
             'slot_id', 'enabled', 'toggled', 'expanded',
-            'is_text_input', 'input_value', 'is_editing',
+            'is_text_input', 'input_value', 'is_editing', 'is_wait_state',
         ):
             if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
                 return False
@@ -89,7 +84,7 @@ class TransitionsMixin:
             'screen_kind', 'root_class', 'screen_label', 'section_name', 'section_label',
             'popup_label', 'control_name', 'control_class', 'texts', 'focused_index',
             'slot_id', 'enabled', 'toggled', 'expanded',
-            'is_text_input', 'input_value', 'is_editing',
+            'is_text_input', 'input_value', 'is_editing', 'is_wait_state',
         ):
             if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
                 return False
@@ -242,14 +237,15 @@ class TransitionsMixin:
                 if isinstance(t, str) and t.strip()
             ]
             cur_is_zero_placeholder = ('0' in cur_txts[1:] and '/0' in cur_txts[1:])
-            if 'missioncategorybutton' in ctl_cls and not cur_is_zero_placeholder:
+            cur_is_wait = is_mission_board_wait_snapshot(snapshot)
+            if 'missioncategorybutton' in ctl_cls and not cur_is_zero_placeholder and not cur_is_wait:
                 if (prev_obs is not None
                         and getattr(prev_obs, 'root_class', None) == 'MissionBoardApp'):
                     prev_txts = [
                         t.strip() for t in (getattr(prev_obs, 'texts', ()) or ())
                         if isinstance(t, str) and t.strip()
                     ]
-                    prev_is_wait = any(t.casefold() in _MISSION_BOARD_WAIT_TEXTS for t in prev_txts)
+                    prev_is_wait = is_mission_board_wait_snapshot(prev_obs)
                     if prev_is_wait or ('0' in prev_txts[1:] and '/0' in prev_txts[1:]):
                         return True
                 mb_cached = getattr(last_ui_root, 'mission_board', None)

@@ -29,6 +29,7 @@ class UIFocusSnapshot:
     input_value: str | None = None
     is_editing: bool = False
     slot_id: int | None = None
+    is_wait_state: bool = False
 
     @property
     def signature(self) -> tuple[Any, ...]:
@@ -50,6 +51,7 @@ class UIFocusSnapshot:
             self.input_value,
             self.is_editing,
             self.slot_id,
+            self.is_wait_state,
         )
 
     def to_record(self) -> dict[str, Any]:
@@ -76,6 +78,7 @@ class UIFocusSnapshot:
             'input_value': self.input_value,
             'is_editing': self.is_editing,
             'slot_id': self.slot_id,
+            'is_wait_state': self.is_wait_state,
         }
 
 

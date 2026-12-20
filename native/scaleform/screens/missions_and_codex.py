@@ -30,6 +30,7 @@ from native.scaleform.screens.widgets import _read_numeric_stepper_texts
 
 _MISSION_DETAILS_CLASSES = frozenset({'MissionDetailsPanel', 'PassengerMissionDetailsPanel'})
 _MISSION_BOARD_WAIT_SKIP_NAMES = frozenset({'newMissionsPanel', 'boardSelection', 'mainPage'})
+_MISSION_BOARD_WAIT_NAME_HINTS = ('wait', 'load', 'spinner', 'busy')
 
 
 def _peek_mission_board_wait_state(
@@ -49,19 +50,27 @@ def _peek_mission_board_wait_state(
     if in_wait is not True:
         return None
 
-    queue: list[dict] = []
+    priority: list[dict] = []
+    others: list[dict] = []
     visited: set[int] = set()
     try:
-        for ch in graph.menu.children(content_node)[:16]:
+        for ch in reversed(graph.menu.children(content_node)[:16]):
             if ch.get('own_visible') is False:
                 continue
-            if (ch.get('name') or '') in _MISSION_BOARD_WAIT_SKIP_NAMES:
+            cname = ch.get('name') or ''
+            if cname in _MISSION_BOARD_WAIT_SKIP_NAMES:
                 continue
-            queue.append(ch)
+            cname_low = cname.lower()
+            if any(hint in cname_low for hint in _MISSION_BOARD_WAIT_NAME_HINTS):
+                priority.append(ch)
+            else:
+                others.append(ch)
     except (NativeReadError, UIReadAborted, PacketAnchorChanged):
         raise
     except Exception:
-        queue = []
+        priority = []
+        others = []
+    queue = priority + others
 
     while queue and len(visited) < 16:
         cur = queue.pop(0)
@@ -80,8 +89,10 @@ def _peek_mission_board_wait_state(
             if cleaned:
                 return cleaned
             continue
+        if cur.get('kind') != 'container':
+            continue
         try:
-            for ch in graph.menu.children(cur)[:8]:
+            for ch in reversed(graph.menu.children(cur)[:8]):
                 if ch.get('own_visible') is not False and ch['address'] not in visited:
                     queue.append(ch)
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
@@ -384,11 +395,14 @@ def _peek_mission_board_context(
     texts: tuple[str, ...],
     description: str | None,
     cache: UISessionCache | None,
+    *,
+    check_wait_state: bool = True,
 ) -> tuple[tuple[str, ...], str | None]:
     """Extract MissionBoardApp filterTooltip, side-panel buttonToolTip, Passenger Lounge, Depot, Popups."""
-    wait_text = _peek_mission_board_wait_state(graph, ancestors, cache)
-    if wait_text is not None:
-        return (wait_text,), None
+    if check_wait_state:
+        wait_text = _peek_mission_board_wait_state(graph, ancestors, cache)
+        if wait_text is not None:
+            return (wait_text,), None
 
     # 1. MissionContactFilter -> sibling MissionBoardSelection.filterTooltip
     if short_cls == 'MissionContactFilter':

@@ -44,6 +44,7 @@ from native.scaleform.screens.new_commander import (
 from native.scaleform.screens.missions_and_codex import (
     _MISSION_DETAILS_CLASSES, _collect_mission_details_texts,
     _peek_codex_context, _peek_livery_context, _peek_mission_board_context,
+    _peek_mission_board_wait_state,
 )
 from native.scaleform.screens.options_controls import _peek_options_context
 from native.scaleform.screens.outfitting import _resolve_outfitting_section_context
@@ -104,6 +105,7 @@ def _extract_focused_node_hit(
                 is_text_input = True
     input_value: str | None = None
     is_editing = False
+    is_wait_state = False
     extra_toggled: bool | None = None
     extra_expanded: bool | None = None
 
@@ -265,9 +267,14 @@ def _extract_focused_node_hit(
             graph, node, short_cls, ancestors, section_label, texts, description, cache,
         )
     elif root_class == 'MissionBoardApp':
-        texts, description = _peek_mission_board_context(
-            graph, node, short_cls, ancestors, texts, description, cache,
-        )
+        wait_text = _peek_mission_board_wait_state(graph, ancestors, cache)
+        if wait_text is not None:
+            texts, description, is_wait_state = (wait_text,), None, True
+        else:
+            texts, description = _peek_mission_board_context(
+                graph, node, short_cls, ancestors, texts, description, cache,
+                check_wait_state=False,
+            )
     elif root_class == 'TradeCargoMenu2App':
         texts, description = _peek_trade_cargo_context(
             graph, node, short_cls, ancestors, texts, description, cache,
@@ -576,5 +583,6 @@ def _extract_focused_node_hit(
             'input_value': input_value,
             'is_editing': is_editing,
             'slot_id': outfitting_slot_id,
+            'is_wait_state': is_wait_state,
         }
     return None
