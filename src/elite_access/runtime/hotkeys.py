@@ -603,6 +603,32 @@ class HotkeysMixin:
             'radar': snap.to_record() if snap is not None else None,
         })
 
+    def _handle_star_status_hotkey(self) -> None:
+        if self._hotkey_out_of_game_blocked() or self.engine is None:
+            return
+        from ..radar_readouts import build_star_status_readout
+
+        text, snap = build_star_status_readout(self, max_age_s=2.5)
+        msg = self.engine.make_message(text, 55, f'hud:star_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
+        self.record('system', 'star_status_read', {
+            'text': text,
+            'radar': snap.to_record() if snap is not None else None,
+        })
+
+    def _handle_hostile_status_hotkey(self) -> None:
+        if self._hotkey_out_of_game_blocked() or self.engine is None:
+            return
+        from ..radar_readouts import build_hostile_status_readout
+
+        text, snap = build_hostile_status_readout(self, max_age_s=2.5)
+        msg = self.engine.make_message(text, 55, f'hud:hostile_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
+        self.record('system', 'hostile_status_read', {
+            'text': text,
+            'radar': snap.to_record() if snap is not None else None,
+        })
+
     def _handle_combat_status_hotkey(self) -> None:
         if self._hotkey_out_of_game_blocked():
             return
@@ -686,6 +712,12 @@ class HotkeysMixin:
             return
         if topic == 'radar_status':
             self._handle_radar_status_hotkey()
+            return
+        if topic == 'star_status':
+            self._handle_star_status_hotkey()
+            return
+        if topic == 'hostile_status':
+            self._handle_hostile_status_hotkey()
             return
         from native.scaleform.hud.telemetry_format import format_hud_telemetry
 

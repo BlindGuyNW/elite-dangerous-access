@@ -239,6 +239,8 @@ class ProductWorker(
         self._hyperspace_tunnel_ts_ns = 0
         self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival: tuple[str | None, str | None] | None = None
+        self._pending_jump_star_class: tuple[str | None, str] | None = None
+        self._current_system_star_class: tuple[str | None, str] | None = None
         self._current_ship_name: str | None = None
         self._docking_computer_active = False
         self._near_body_for_escape = False

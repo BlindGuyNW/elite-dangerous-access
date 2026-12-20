@@ -81,6 +81,8 @@ class PollLoopMixin:
         self._hyperspace_tunnel_ts_ns = 0
         self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
+        self._pending_jump_star_class = None
+        self._current_system_star_class = None
         self._near_body_for_escape = False
         self._drain_queue(self._ship_computer_samples)
         self._drain_queue(self._orbital_samples)
@@ -336,14 +338,25 @@ class PollLoopMixin:
                         self._hyperspace_tunnel_ts_ns = 0
                         if ev_payload.get('JumpType') == 'Hyperspace':
                             self._hyperspace_jump_in_progress = True
+                            self._current_system_star_class = None
+                            raw_sc = ev_payload.get('StarClass')
+                            raw_dest = ev_payload.get('StarSystem')
+                            dest_sys = raw_dest.strip() if isinstance(raw_dest, str) and raw_dest.strip() else None
+                            self._pending_jump_star_class = (
+                                (dest_sys, raw_sc.strip())
+                                if isinstance(raw_sc, str) and raw_sc.strip()
+                                else None
+                            )
                             if self.post_jump_avoidance is not None:
                                 self.post_jump_avoidance.on_hyperspace_start(
-                                    star_class=ev_payload.get('StarClass'),
+                                    star_class=raw_sc,
                                 )
                         else:
                             self._hyperspace_jump_in_progress = False
+                            self._pending_jump_star_class = None
                     elif ev_kind == 'SupercruiseExit':
                         self._hyperspace_jump_in_progress = False
+                        self._pending_jump_star_class = None
                         self._last_generic_hud_message = None
                         if self.post_jump_avoidance is not None:
                             self.post_jump_avoidance.on_supercruise_exit()
@@ -369,6 +382,8 @@ class PollLoopMixin:
                         if ev_kind in ('SupercruiseEntry', 'FSDJump', 'Docked'):
                             self._awaiting_cockpit_location = False
                             self._hyperspace_jump_in_progress = False
+                            if ev_kind in ('SupercruiseEntry', 'Docked'):
+                                self._pending_jump_star_class = None
                             self._docking_computer_active = False
                             self._star_blocks_forward_path = False
                             if ev_kind == 'Docked':
@@ -418,6 +433,17 @@ class PollLoopMixin:
                                 self.horizon_beacon.update_orbital(None)
                         if ev_kind == 'FSDJump':
                             self._last_fsd_jump_arrival_mono = time.monotonic()
+                            raw_arr_sys = ev_payload.get('StarSystem')
+                            arr_sys = raw_arr_sys.strip() if isinstance(raw_arr_sys, str) and raw_arr_sys.strip() else None
+                            raw_arr_cls = ev_payload.get('StarClass')
+                            arr_cls = raw_arr_cls.strip() if isinstance(raw_arr_cls, str) and raw_arr_cls.strip() else None
+                            pending_sc = getattr(self, '_pending_jump_star_class', None)
+                            if not arr_cls and isinstance(pending_sc, tuple) and len(pending_sc) == 2:
+                                p_sys, p_cls = pending_sc
+                                if (p_sys and arr_sys and p_sys.casefold() == arr_sys.casefold()) or (not p_sys and not arr_sys):
+                                    arr_cls = p_cls
+                            self._current_system_star_class = (arr_sys, arr_cls) if arr_cls else None
+                            self._pending_jump_star_class = None
                             self._pending_fsd_jump_arrival = (
                                 ev_payload.get('StarClass'),
                                 self._current_ship_name,
