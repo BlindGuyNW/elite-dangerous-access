@@ -1,9 +1,12 @@
 """Offline regression tests for MissionDepotButton paired counts and slider deduplication (#25)."""
 from __future__ import annotations
 
+import struct
 import unittest
 
 from elite_access.i18n import use_language
+from native.scaleform.models import UISessionCache
+from native.scaleform.screens.mission_depot import _read_depot_num
 from native.scaleform.screens.missions_and_codex import _peek_mission_board_context
 
 
@@ -114,6 +117,156 @@ class MissionDepotReadingTests(unittest.TestCase):
         txts, desc = _peek_mission_board_context(graph, mdb, 'MissionDepotButton', (), dom, 'desc', None)
         self.assertEqual(txts, dom)
         self.assertEqual(desc, 'desc')
+
+    def test_delivery_button_does_not_fabricate_zero_when_stepper_curr_missing(self) -> None:
+        mdb = _node(0x10, 'mainButton')
+        graph = _FakeGraph(
+            objs={0x10: {'address': 0x10, 'owner_slot': 1, 'name': 'mainButton'}},
+            refs={},
+            values={
+                (0x10, '_baseTitle'): 'Deliver Items',
+                (0x10, '_pickUp'): False,
+                (0x10, '_itemsInCargo'): 3.0,
+                (0x10, '_maxDeliveryItems'): 3.0,
+            },
+        )
+        with use_language('en'):
+            txts_en, _ = _peek_mission_board_context(graph, mdb, 'MissionDepotButton', (), ('Deliver Items',), None, None)
+            self.assertEqual(txts_en, ('Deliver Items', 'Items Remaining in Cargo 3'))
+            self.assertFalse(any('Items Delivering' in t for t in txts_en))
+        with use_language('ko'):
+            txts_ko, _ = _peek_mission_board_context(graph, mdb, 'MissionDepotButton', (), ('Deliver Items',), None, None)
+            self.assertEqual(txts_ko, ('Deliver Items', '화물칸 잔여 3'))
+            self.assertFalse(any('납품 수량' in t for t in txts_ko))
+
+    def test_delivery_button_fails_closed_when_only_max_delivery_readable(self) -> None:
+        mdb = _node(0x10, 'mainButton')
+        graph = _FakeGraph(
+            objs={0x10: {'address': 0x10, 'owner_slot': 1, 'name': 'mainButton'}},
+            refs={},
+            values={
+                (0x10, '_baseTitle'): 'Deliver Items',
+                (0x10, '_pickUp'): False,
+                (0x10, '_maxDeliveryItems'): 3.0,
+            },
+        )
+        dom = ('Deliver Items', 'raw')
+        for lang in ('en', 'ko'):
+            with self.subTest(lang=lang), use_language(lang):
+                txts, desc = _peek_mission_board_context(graph, mdb, 'MissionDepotButton', (), dom, 'd', None)
+                self.assertEqual(txts, dom)
+                self.assertEqual(desc, 'd')
+
+    def test_unknown_pickup_flag_fails_closed_instead_of_assuming_delivery(self) -> None:
+        mdb = _node(0x10, 'mainButton')
+        graph = _FakeGraph(
+            objs={0x10: {'address': 0x10, 'owner_slot': 1, 'name': 'mainButton'}},
+            refs={},
+            values={
+                (0x10, '_baseTitle'): 'Collect Items',
+                (0x10, '_itemsInDepot'): 10.0,
+                (0x10, '_itemsInCargo'): 2.0,
+                (0x10, '_cargoSpace'): 16.0,
+            },
+        )
+        dom = ('Collect Items', '10')
+        for lang in ('en', 'ko'):
+            with self.subTest(lang=lang), use_language(lang):
+                txts, desc = _peek_mission_board_context(graph, mdb, 'MissionDepotButton', (), dom, 'desc', None)
+                self.assertEqual(txts, dom)
+                self.assertEqual(desc, 'desc')
+
+    def test_read_depot_num_falls_back_to_uint32(self) -> None:
+        class _KindGraph:
+            def value(self, _item: dict, name: str, kind: str) -> object:
+                if name == '_itemsInDepot' and kind == 'uint32':
+                    return 7
+                return None
+
+        self.assertEqual(_read_depot_num(_KindGraph(), {'address': 0x10}, '_itemsInDepot', None), 7.0)
+
+    def test_format_depot_button_batches_slot_reads_including_uint32_fallback(self) -> None:
+        mem: dict[int, bytes] = {}
+        node_addr = 0x5000
+        str_addr = 0x6000
+        title_bytes = b'Deliver Cargo'
+        hdr = bytearray(40)
+        struct.pack_into('<Q', hdr, 0, str_addr)
+        struct.pack_into('<I', hdr, 32, len(title_bytes))
+        mem[node_addr] = bytes(hdr)
+        mem[str_addr] = title_bytes
+
+        as3 = 0x1000
+        struct_data = bytearray(0x60)
+        struct_data[0x10] = 0  # _pickUp = False
+        struct.pack_into('<I', struct_data, 0x18, 5)  # _itemsInCargo uint32
+        struct.pack_into('<d', struct_data, 0x20, 4.0)  # _maxDeliveryItems number
+        struct.pack_into('<Q', struct_data, 0x28, node_addr)  # _baseTitle string_node
+        mem[as3] = bytes(struct_data)
+
+        stepper_as3 = 0x2000
+        st_data = bytearray(0x30)
+        struct.pack_into('<d', st_data, 0x10, 2.0)  # _currValue
+        struct.pack_into('<d', st_data, 0x18, 4.0)  # _maxValue
+        mem[stepper_as3] = bytes(st_data)
+
+        def _read_slice(addr: int, size: int) -> bytes:
+            for base, blob in mem.items():
+                if base <= addr and addr + size <= base + len(blob):
+                    return blob[addr - base:addr - base + size]
+            raise KeyError((hex(addr), size))
+
+        class _BatchIO:
+            def __init__(self) -> None:
+                self.read_many_calls = 0
+
+            def read(self, addr: int, size: int, *_args: object) -> bytes:
+                return _read_slice(addr, size)
+
+            def read_many(self, keys: tuple[tuple[int, int, int, int, int], ...]) -> tuple[bytes, ...]:
+                self.read_many_calls += 1
+                return tuple(_read_slice(k[0], k[1]) for k in keys)
+
+        mdb_obj = {'address': 0x10, 'as3': as3, 'owner_slot': 1, 'traits': 0x9001}
+        st_obj = {'address': 0x20, 'as3': stepper_as3, 'owner_slot': 1, 'traits': 0x9002, 'display': 0x20}
+
+        class _BatchGraph:
+            def __init__(self) -> None:
+                self.io = _BatchIO()
+                self.nodes = {
+                    0x10: {'address': 0x10, 'name': 'mainButton', 'owner_slot': 1, 'own_visible': True},
+                    0x20: {'address': 0x20, 'name': '_stepper', 'owner_slot': 1, 'own_visible': True},
+                }
+                self.menu = _FakeMenu({}, {})
+
+            def from_display(self, addr: int, _owner_slot: object = None) -> dict | None:
+                return {0x10: mdb_obj, 0x20: st_obj}.get(addr)
+
+            def ensure_catalog(self, traits: int, _as3: int) -> dict:
+                if traits == 0x9001:
+                    return {'containers': [{'slots': [
+                        {'name': '_pickUp', 'storage': 'boolean', 'offset_or_index': 0x10},
+                        {'name': '_itemsInCargo', 'storage': 'uint32', 'offset_or_index': 0x18},
+                        {'name': '_maxDeliveryItems', 'storage': 'number', 'offset_or_index': 0x20},
+                        {'name': '_baseTitle', 'storage': 'string_node', 'offset_or_index': 0x28},
+                    ]}]}
+                return {'containers': [{'slots': [
+                    {'name': '_currValue', 'storage': 'number', 'offset_or_index': 0x10},
+                    {'name': '_maxValue', 'storage': 'number', 'offset_or_index': 0x18},
+                ]}]}
+
+            def reference(self, item: dict, name: str, **_kwargs: object) -> dict | None:
+                if item['as3'] == as3 and name == '_stepper':
+                    return st_obj
+                return None
+
+        graph = _BatchGraph()
+        cache = UISessionCache()
+        mdb = _node(0x10, 'mainButton')
+        with use_language('en'):
+            txts, _ = _peek_mission_board_context(graph, mdb, 'MissionDepotButton', (), ('Deliver Cargo',), None, cache)
+            self.assertEqual(txts, ('Deliver Cargo', 'Items Delivering 2 / 4', 'Items Remaining in Cargo 5'))
+        self.assertGreaterEqual(graph.io.read_many_calls, 3)
 
     def test_confirm_button_deduplicates_stale_ratio_and_cancel_skips_stepper(self) -> None:
         mdb = _node(0x10, 'mainButton')
