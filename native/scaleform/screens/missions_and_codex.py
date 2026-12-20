@@ -463,20 +463,12 @@ def _peek_mission_board_context(
         return texts, _merge_desc(description, cparts)
 
     # 7. MissionDepotButton / MissionDepotPanel
-    mdb = _find_ancestor(ancestors, classes=('MissionDepotButton',))
-    if mdb is not None:
-        mdb_node, _ = mdb
-        mdb_obj = _safe_from_display(graph, mdb_node)
-        base_title = _clean_text_token(_read_string_field_fast(graph, mdb_obj, '_baseTitle', cache)) if mdb_obj else None
-        st_obj, st_node = _read_ref_or_child_node(graph, mdb_obj, mdb_node, '_stepper', cache, max_depth=2)
-        step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
-        merged = list(texts)
-        if base_title and base_title not in merged:
-            merged.insert(0, base_title)
-        for st in step_txts:
-            if st not in merged:
-                merged.append(st)
-        return tuple(merged), description
+    from native.scaleform.screens.mission_depot import _peek_mission_depot_context
+    depot_handled, depot_texts, depot_desc = _peek_mission_depot_context(
+        graph, node, short_cls, ancestors, texts, description, cache,
+    )
+    if depot_handled:
+        return depot_texts, depot_desc
 
     # 8. MissionRewardPanel empty container fallback -> reportFolder
     mrp = _find_ancestor(ancestors, classes=('MissionRewardPanel',), names=('missionRewardPanel',))
