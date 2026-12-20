@@ -9,7 +9,7 @@ Pointer chain (live-verified on ``EliteDangerous64.exe`` Odyssey 4.4.2.1):
 - ``view = *(u64*)(views_arr + i*8)``
 - ``pair_count = *(u64*)(view + 0x48)``, ``pairs_arr = *(u64*)(view + 0x50)``
 - ``radar_obj = *(u64*)(pairs_arr + j*16)``, ``radar_inst = *(u64*)(pairs_arr + j*16 + 8)``
-- ``visible = *(u8*)(radar_inst + 0x2d0)``
+- ``visible = *(u8*)(radar_inst + off)`` (``+0x2d0`` on 4.4.2.1, ``+0x2f0`` on 4.5.0.2 via ``RADAR_VISIBLE_OFFSET_BY_BUILD``)
 
 Verified Cobra vector buckets on ``radar_inst`` (24-byte header ``[cap, count, data_ptr]``):
 - ``+0x30`` (stride 28, 7 floats ``[r,g,b,a,x,y,z]``): solid cubes (NPC ships stowed, wakes, canisters)
@@ -55,6 +55,7 @@ from native.radar_models import (
     RADAR_TARGET_BRACKET_STRIDE,
     RADAR_VIEWS_OFFSET,
     RADAR_VISIBLE_OFFSET,
+    RADAR_VISIBLE_OFFSET_BY_BUILD,
     SPHERE_BUCKETS,
     VIEW_PAIRS_OFFSET,
     RadarBlip,
@@ -76,6 +77,7 @@ from native.radar_models import (
     _raw_bucket_counts,
     compute_star_escape_vector,
     radar_local_to_compass_vector,
+    radar_visible_offset,
 )
 from native.singleton_recipes import KNOWN_SINGLETON_VTABLES_BY_BUILD
 from native.sensor_transforms import _read_batch_chunked
@@ -158,8 +160,10 @@ def _parse_radar_inst(
     radar_obj_addr: int = 0,
     view_count: int = 0,
     pair_count: int = 0,
+    allow_batch: bool = True,
+    visible_offset: int = RADAR_VISIBLE_OFFSET,
 ) -> RadarSnapshot:
-    raw_visible_byte = int(raw[RADAR_VISIBLE_OFFSET])
+    raw_visible_byte = int(raw[visible_offset]) if 0 <= visible_offset < len(raw) else 0
     raw_blip_count, raw_sphere_count, raw_bracket_count = _raw_bucket_counts(raw)
     visible = bool(raw_visible_byte)
     if not visible:
@@ -208,7 +212,11 @@ def _parse_radar_inst(
     if bracket_req is not None:
         all_reqs.append(bracket_req)
 
-    all_blobs = _read_batch_chunked(session, all_reqs) if all_reqs else []
+    all_blobs = (
+        (_read_batch_chunked(session, all_reqs) if allow_batch else [session.read(*req) for req in all_reqs])
+        if all_reqs
+        else []
+    )
     n_sp = len(sphere_specs)
     n_bl = len(blip_specs)
     sphere_blobs = all_blobs[:n_sp]
@@ -332,6 +340,8 @@ def _read_radar_system(
     radar_vt: int,
     *,
     cache: RadarBridgeCache | None = None,
+    allow_batch_scan: bool = True,
+    visible_offset: int = RADAR_VISIBLE_OFFSET,
 ) -> RadarSnapshot | None:
     fields = session.object_fields(sys_addr, radar_vt, ((RADAR_VIEWS_OFFSET, 16),))
     view_count, views_arr = struct.unpack('<QQ', fields[(RADAR_VIEWS_OFFSET, 16)])
@@ -393,6 +403,8 @@ def _read_radar_system(
                                         radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
                                         view_count=int(view_count),
                                         pair_count=int(pair_count),
+                                        allow_batch=allow_batch_scan,
+                                        visible_offset=visible_offset,
                                     )
                                     if snap.visible:
                                         return snap
@@ -402,7 +414,8 @@ def _read_radar_system(
         cache.last_rinst_addr = None
 
     use_batch = (
-        bool(getattr(session, 'supports_read_batch', False))
+        bool(allow_batch_scan)
+        and bool(getattr(session, 'supports_read_batch', False))
         and callable(getattr(session, 'read_batch', None))
     )
 
@@ -469,6 +482,7 @@ def _read_radar_system(
                             radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
                             view_count=int(view_count),
                             pair_count=pair_count,
+                            visible_offset=visible_offset,
                         )
                         if snap.visible:
                             if cache is not None:
@@ -524,6 +538,8 @@ def _read_radar_system(
                 radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
                 view_count=int(view_count),
                 pair_count=int(pair_count),
+                allow_batch=False,
+                visible_offset=visible_offset,
             )
             if snap.visible:
                 if cache is not None:
@@ -548,37 +564,79 @@ def _read_radar_system(
     )
 
 
+_INVALIDATE_ERR_TOKENS = (
+    'object_vtable_mismatch',
+    'owner_anchor_mismatch',
+    'read_failed_or_partial',
+    'range_not_readable',
+)
+
+
+def _read_radar_packet_with_fallback(
+    session,
+    sys_addr: int,
+    radar_vt: int,
+    *,
+    cache: RadarBridgeCache | None = None,
+    visible_offset: int = RADAR_VISIBLE_OFFSET,
+) -> tuple[RadarSnapshot | None, bool]:
+    """Read one ``RadarRenderSystem`` packet; retry sequentially once (including buckets) if batch read faults."""
+    batch_avail = (
+        bool(getattr(session, 'supports_read_batch', False))
+        and callable(getattr(session, 'read_batch', None))
+    )
+    attempts = (True, False) if batch_avail else (False,)
+    last_should_invalidate = False
+    for idx, allow_batch in enumerate(attempts):
+        if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False):
+            return None, False
+        if getattr(session, 'packet_id', None) is not None:
+            return None, False
+        packet_open = False
+        try:
+            session.begin(_PACKET_MAX_COMMANDS, 800, fast=True)
+            packet_open = True
+            snap = _read_radar_system(
+                session,
+                sys_addr,
+                radar_vt,
+                cache=cache,
+                allow_batch_scan=allow_batch,
+                visible_offset=visible_offset,
+            )
+            validated = _end_packet(session)
+            packet_open = False
+            if validated:
+                return snap, (snap is None)
+            last_should_invalidate = False
+        except PacketAnchorChanged as exc:
+            packet_open = False
+            reason = str(getattr(exc, 'reason', str(exc)))
+            last_should_invalidate = any(tok in reason for tok in _INVALIDATE_ERR_TOKENS[:3])
+        except (NativeReadError, ValueError, KeyError, struct.error) as exc:
+            last_should_invalidate = any(tok in str(exc) for tok in _INVALIDATE_ERR_TOKENS)
+        finally:
+            if packet_open:
+                _discard_packet(session)
+        if idx == 0 and allow_batch and cache is not None:
+            cache.last_view_idx = None
+            cache.last_pair_idx = None
+            cache.last_rinst_addr = None
+    return None, last_should_invalidate
+
+
 def _probe_radar_candidate(
     session,
     cand: int,
     radar_vt: int,
     *,
     cache: RadarBridgeCache | None = None,
+    visible_offset: int = RADAR_VISIBLE_OFFSET,
 ) -> RadarSnapshot | None:
-    if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False):
-        return None
-    if getattr(session, 'packet_id', None) is not None:
-        return None
-    packet_open = False
-    try:
-        session.begin(_PACKET_MAX_COMMANDS, 800, fast=True)
-        packet_open = True
-        snap = _read_radar_system(session, cand, radar_vt, cache=cache)
-        if snap is None:
-            return None
-        validated = _end_packet(session)
-        packet_open = False
-        if not validated:
-            return None
-        return snap
-    except PacketAnchorChanged:
-        packet_open = False
-        return None
-    except (NativeReadError, ValueError, KeyError, struct.error):
-        return None
-    finally:
-        if packet_open:
-            _discard_packet(session)
+    snap, _inv = _read_radar_packet_with_fallback(
+        session, cand, radar_vt, cache=cache, visible_offset=visible_offset,
+    )
+    return snap
 
 
 def _scan_radar_candidates(
@@ -588,6 +646,7 @@ def _scan_radar_candidates(
     skip_addr: int | None = None,
     visible_only: bool = False,
     cache: RadarBridgeCache | None = None,
+    visible_offset: int = RADAR_VISIBLE_OFFSET,
 ) -> tuple[int | None, RadarSnapshot | None]:
     if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False):
         return None, None
@@ -606,7 +665,7 @@ def _scan_radar_candidates(
         if skip_addr is not None and cand == skip_addr:
             continue
         probe_cache = RadarBridgeCache() if cache is not None else None
-        snap = _probe_radar_candidate(session, cand, radar_vt, cache=probe_cache)
+        snap = _probe_radar_candidate(session, cand, radar_vt, cache=probe_cache, visible_offset=visible_offset)
         if snap is None:
             continue
         if snap.visible:
@@ -650,6 +709,9 @@ def read_radar_snapshot(
     radar_vt = vtables.get('RadarRenderSystem')
     if not isinstance(radar_vt, int) or radar_vt <= 0:
         return None
+    visible_offset = radar_visible_offset(build_id)
+    if visible_offset is None:
+        return None
 
     now = time.monotonic() if now_mono is None else float(now_mono)
     state = cache if cache is not None else RadarBridgeCache()
@@ -675,40 +737,21 @@ def read_radar_snapshot(
         if (now - state.last_scan_mono) < state.scan_cooldown_s:
             return None
         state.last_scan_mono = now
-        cand, snap = _scan_radar_candidates(session, radar_vt, cache=state)
+        try:
+            cand, snap = _scan_radar_candidates(session, radar_vt, cache=state, visible_offset=visible_offset)
+        finally:
+            state.last_scan_mono = time.monotonic() if now_mono is None else now
         if cand is not None and snap is not None:
             state.radar_sys_addr = cand
             return _maybe_enrich_with_sensors(session, snap, build_id=bid, cache=state)
         return None
 
     sys_addr = state.radar_sys_addr
-    packet_open = False
-    snap: RadarSnapshot | None = None
-    try:
-        session.begin(_PACKET_MAX_COMMANDS, 800, fast=True)
-        packet_open = True
-        snap = _read_radar_system(session, sys_addr, radar_vt, cache=state)
-        validated = _end_packet(session)
-        packet_open = False
-        if not validated:
-            return None
-        if snap is None:
-            state.invalidate()
-            return None
-    except PacketAnchorChanged as exc:
-        packet_open = False
-        reason = getattr(exc, 'reason', str(exc))
-        if any(tok in str(reason) for tok in ('object_vtable_mismatch', 'owner_anchor_mismatch', 'read_failed_or_partial')):
+    snap, should_invalidate = _read_radar_packet_with_fallback(session, sys_addr, radar_vt, cache=state, visible_offset=visible_offset)
+    if snap is None:
+        if should_invalidate:
             state.invalidate()
         return None
-    except (NativeReadError, ValueError, KeyError, struct.error) as exc:
-        msg = str(exc)
-        if any(tok in msg for tok in ('object_vtable_mismatch', 'owner_anchor_mismatch', 'read_failed_or_partial', 'range_not_readable')):
-            state.invalidate()
-        return None
-    finally:
-        if packet_open:
-            _discard_packet(session)
 
     if not snap.visible:
         rescan_cd = state.invisible_rescan_cooldown_s
@@ -717,13 +760,17 @@ def read_radar_snapshot(
         rescan_cd = max(0.0, float(rescan_cd))
         if (now - state.last_scan_mono) >= rescan_cd:
             state.last_scan_mono = now
-            better_cand, better_snap = _scan_radar_candidates(
-                session,
-                radar_vt,
-                skip_addr=sys_addr,
-                visible_only=True,
-                cache=state,
-            )
+            try:
+                better_cand, better_snap = _scan_radar_candidates(
+                    session,
+                    radar_vt,
+                    skip_addr=sys_addr,
+                    visible_only=True,
+                    cache=state,
+                    visible_offset=visible_offset,
+                )
+            finally:
+                state.last_scan_mono = time.monotonic() if now_mono is None else now
             if better_cand is not None and better_snap is not None and better_snap.visible:
                 state.radar_sys_addr = better_cand
                 return _maybe_enrich_with_sensors(session, better_snap, build_id=bid, cache=state)

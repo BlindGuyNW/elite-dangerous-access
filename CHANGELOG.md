@@ -6,6 +6,18 @@ Notable player-facing updates and milestones for **EliteDangerousAccess**.
 
 ---
 
+## [1.0.0-beta.4] - 2026-12-20
+
+### Highlights
+
+Thank you to `@blindndangerous` (PR `#4`, `#5`) and `@BlindGuyNW` (PR `#16`, issues `#9`, `#11`) for their contributions and reports in this release.
+
+- **Broader Menu, Cockpit, and Background Speed Improvements (PR `#15`):** Scoped menu cache invalidation so transient popups and spinners no longer reset cached screens; batched memory reads across Starport Services, markets, maps, cockpit HUDs, radar, sensors, gunsight, and datastore; added lazy node unpacking and larger IPC buffers; parked idle 60 Hz spatial, combat, and soundscape audio workers; and spoke hotkey feedback before writing trace logs.
+- **Reliable Hyperspace Arrival, Continuous Star Detour, and Odyssey 4.5.0.2 Radar Fix (PR `#21`, `#22`, `#27`):** Post-jump auto-dethrottle now holds through post-jump `Flags=0` windows and triggers from live RAM status; the 3D star detour and soundscape stay continuous across rear turns, extended fuel scooping past 35 seconds, and overheating while keeping hazard soundscapes balanced under directional guide cues; updated the Odyssey `4.5.0.2` (`b1e9c86c...`) radar visibility offset (`+0x2F0`) so stars and planets are no longer missed after jumps (~1 in 16 jumps previously), and added sequential fallback plus post-scan cooldowns to prevent 25-second radar stalls.
+- **New Commander Wizard Accessibility & Clearer Startup Feedback (PR `#4`, `#5`, `#16`):** Reads New Commander starting-package cards, starting locations, step progress, and final licence summaries; speaks clearly when another program (such as Intel `igfxEM.exe`) holds required hotkeys at startup instead of failing silently; and speaks a clearer startup confirmation naming the `Ctrl+Alt+F9` help shortcut.
+
+---
+
 ## [1.0.0-beta.3] - 2026-12-18
 
 ### Highlights
