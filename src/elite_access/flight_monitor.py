@@ -52,7 +52,7 @@ LIGHT_YEAR_KM = 9_460_730_472_580.8
 SAFE_DISENGAGE_MAX_DIST_KM = 1_000.0   # 1.00 Mm
 SAFE_DISENGAGE_MAX_SPEED_KMS = 1_000.0  # 1.00 Mm/s
 _KM_OR_M_RE = re.compile(r'^([0-9]+(?:\.[0-9]+)?)\s*(km|m)$', re.IGNORECASE)
-_ANY_DIST_RE = re.compile(r'^[<>]?\s*([0-9]+(?:\.[0-9]+)?)\s*(m|km|Mm|Ls|kLs|Ly)$')
+_ANY_DIST_RE = re.compile(r'^[<>]?\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?)\s*(m|km|Mm|Ls|kLs|Ly)$')
 _ANY_SPEED_RE = re.compile(r'^[<>]?\s*[+\-]?([0-9]+(?:\.[0-9]+)?)\s*(m/s|km/s|Mm/s|c)?$')
 _PLAIN_SPEED_RE = re.compile(r'^[+\-]?([0-9]+(?:\.[0-9]+)?)$')
 _PERCENT_RE = re.compile(r'([0-9]+(?:\.[0-9]+)?)\s*%')
@@ -101,7 +101,7 @@ def parse_distance_km(dist_text: str | None) -> float | None:
     m = _ANY_DIST_RE.match(s)
     if not m:
         return None
-    val = float(m.group(1))
+    val = float(m.group(1).replace(',', ''))
     unit = m.group(2)
     scale = {
         'm': 0.001,

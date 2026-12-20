@@ -146,6 +146,7 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
         with use_language('ko'):
             self.assertEqual(_DIST_UNIT_KR['Ls'], '광초')
             self.assertEqual(format_distance_value('14.2Ls'), '14.2 광초')
+            self.assertEqual(format_distance_value('1,234 Ls'), '1,234 광초')
 
         with use_language('en'):
             for key, val in _DIST_UNIT_KR.items():

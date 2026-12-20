@@ -86,7 +86,7 @@ _SHORTCUT_HELP_EN = (
     '- Right-hand 3-axis rotation: Pitch I / K, Yaw J / L, Roll U / O\n'
     '- Left-hand 3-axis thrust & throttle: Throttle W / S, Lateral thrust A / D, Vertical thrust R / F, Stop X, Boost Tab, '
     'Presets Shift+1 (25%), Shift+2 (50% blue zone), Shift+3 (75% 7s decel), Shift+4 (100%)\n'
-    '- Navigation & right-hand toggles (Left Ctrl — avoids Shift dogfight collisions): Jump or Supercruise (FSD) Ctrl+J, Supercruise only, no jump Ctrl+H, '
+    '- Navigation & right-hand toggles (Left Ctrl — avoids Shift dogfight collisions): Jump or Supercruise (FSD) Ctrl+J, Supercruise only (no jump) Ctrl+H, '
     'Next route system Ctrl+K, Landing gear Ctrl+L, Hardpoints Ctrl+U, Codex Ctrl+O\n'
     '- Left-hand systems & maps: Cargo scoop Shift+;, HUD mode Shift+M, Flight assist Shift+Z, Silent running Shift+Delete, '
     'Galaxy Map `, System Map \\, Previous page Z\n'
