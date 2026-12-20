@@ -83,6 +83,8 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 12. `Left Alt + L`: Manual landing-pad alignment status (inside stations and on exterior pads once docking is granted).
 13. `Left Alt + T`: Combat target (shields, hull, subsystem) and weapon/hardpoint/fire-group status.
 14. `Left Alt + B`: Nearby stars/bodies and 3D radar contacts summary (hostiles, armed ships, locked target, nearest contact).
+15. `Left Alt + F`: Nearest star neutral 3D bearing (matching `Left Alt + G` degrees) with hazard-zone status, heat, fuel, scoopable star class, and active scoop rate.
+16. `Left Alt + E`: Hostile ship count and nearest hostile neutral 3D bearing, distance (`m`/`km` in normal space), closing/opening cue, and lock status (or armed ships separately when no hostiles are present).
 
 ### Global Controls
 - `Ctrl + Alt + F9`: Accessibility help.
@@ -164,6 +166,6 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 - **`PROX` & Obstacle Recovery:** If you hear `PROX` or your speed drops to `0` while throttle is up, stop forward thrust (`X`), reverse briefly, turn away using the obstacle avoidance callout, and then fly forward again.
 - **Interdiction:** If an NPC interdicts you in Supercruise, either follow the automatic 3D escape-vector beacon or cut throttle to **0% (`X`)** to submit (giving a much shorter FSD cooldown), put power pips into Systems and Engines, boost away, and jump (`Ctrl+J`) as soon as cooldown clears.
-- **Space Combat & Survival:** Press `Left Alt + T` for active combat target and weapon/hardpoint/fire-group status, `Left Alt + H` for shields/hull/heat, and `Left Alt + B` for nearby stars/bodies and 3D radar contacts (heat, oxygen, and interdiction alerts speak automatically). During normal-space ship combat, the manual audio crosshair automatically guides your aim with two-note stereo elevation cues and a steady lock-on tone when your target is in the firing cone.
+- **Space Combat & Survival:** Press `Left Alt + T` for active combat target and weapon/hardpoint/fire-group status, `Left Alt + H` for shields/hull/heat, `Left Alt + E` for hostile ship count, bearing, and distance, and `Left Alt + B` for nearby stars/bodies and 3D radar contacts (heat, oxygen, and interdiction alerts speak automatically). During normal-space ship combat, the manual audio crosshair automatically guides your aim with two-note stereo elevation cues and a steady lock-on tone when your target is in the firing cone.
 - **Ship Destruction (Insurance / Redeploy):** If your ship is destroyed, the mod reads the full Insurance / Redeploy screen—review your rebuy cost and choose **Redeploy** to respawn at your last station with your insured ship.
 - **Exiting Cleanly:** Press `Escape` -> **Exit to Main Menu** (or **Exit to Desktop**). Closing the accessibility launcher (`Alt+F4`) always leaves Elite Dangerous running safely.
