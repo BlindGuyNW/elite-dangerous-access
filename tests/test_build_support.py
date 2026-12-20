@@ -21,6 +21,7 @@ from elite_access.runtime.poll_loop import PollLoopMixin
 from elite_access.ui import UIProvider
 from native.as3_catalog import BUILD_ID
 from native.build_support import FEATURES, supported_features
+from native.radar_models import RADAR_VISIBLE_OFFSET_BY_BUILD
 from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
 from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
 from native.singleton_recipes import KNOWN_SINGLETON_VTABLES_BY_BUILD
@@ -34,6 +35,7 @@ FAKE_BUILD = 'f' * 64
 PARTIAL_VTABLES = {FAKE_BUILD: {'DockingHudCtrl': 0x10, 'ShipDockingComponent': 0x20, 'CollisionWarning': 0x30}}
 PARTIAL_STATUS = {FAKE_BUILD: KNOWN_STATUS_PROFILES_BY_BUILD[BUILD_ID]}
 RADAR_VTABLES = {FAKE_BUILD: {'RadarRenderSystem': 0x40}}
+RADAR_OFFSET = {FAKE_BUILD: RADAR_VISIBLE_OFFSET_BY_BUILD[BUILD_ID]}
 SENSORS = {FAKE_BUILD: KNOWN_SENSOR_RECIPES_BY_BUILD[BUILD_ID]}
 SHIP_POOLS = {FAKE_BUILD: KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[BUILD_ID]}
 
@@ -83,7 +85,7 @@ class SupportedFeaturesTests(unittest.TestCase):
             self.assertEqual(supported_features(FAKE_BUILD), frozenset({'docking'}))
 
     def test_radar_and_contacts(self):
-        with _live_status():
+        with _live_status(), patch.dict(RADAR_VISIBLE_OFFSET_BY_BUILD, RADAR_OFFSET):
             with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, RADAR_VTABLES):
                 self.assertEqual(supported_features(FAKE_BUILD), frozenset({'radar', 'ship_readouts'}))
             with patch.dict(KNOWN_SENSOR_RECIPES_BY_BUILD, SENSORS):
@@ -93,6 +95,25 @@ class SupportedFeaturesTests(unittest.TestCase):
                     self.assertEqual(
                         supported_features(FAKE_BUILD), frozenset({'radar', 'contacts', 'ship_readouts'})
                     )
+
+    def test_radar_needs_the_visible_offset(self):
+        # read_radar_snapshot (native/radar_bridge.py) also needs the verified
+        # visibility offset, so the vtable alone fails closed for radar and contacts.
+        with _live_status(), patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, RADAR_VTABLES), \
+                patch.dict(KNOWN_SENSOR_RECIPES_BY_BUILD, SENSORS):
+            self.assertEqual(supported_features(FAKE_BUILD), frozenset({'ship_readouts'}))
+
+    def test_historical_builds_without_radar_offset_report_no_radar(self):
+        for build_id, vtables in KNOWN_SINGLETON_VTABLES_BY_BUILD.items():
+            if 'RadarRenderSystem' in vtables and build_id not in RADAR_VISIBLE_OFFSET_BY_BUILD:
+                with self.subTest(build=build_id[:8]):
+                    self.assertNotIn('radar', supported_features(build_id))
+                    self.assertNotIn('contacts', supported_features(build_id))
+
+    def test_status_profile_set_to_none_fails_closed(self):
+        with patch.dict(KNOWN_STATUS_PROFILES_BY_BUILD, {FAKE_BUILD: None}), \
+                patch.dict(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD, SHIP_POOLS):
+            self.assertEqual(supported_features(FAKE_BUILD), frozenset())
 
     def test_live_status_needs_status_profile_and_ship_pools(self):
         # native/ship_state/hub.py reads live status only for builds in both tables.
@@ -229,7 +250,13 @@ class MenuRetryCadenceTests(unittest.TestCase):
             self.assertTrue(prov.stop().complete)
 
     def test_unported_menus_retry_at_cockpit_cadence(self):
-        self.assertGreaterEqual(self._attempts_in(FAKE_BUILD, 0.8), 2)
+        # Docking, collision and live status work, so the cockpit monitors need the loop.
+        with _partial():
+            self.assertGreaterEqual(self._attempts_in(FAKE_BUILD, 0.8), 2)
+
+    def test_fully_unsupported_build_keeps_five_second_backoff(self):
+        # Nothing works on a brand-new build, so there is no monitor to keep running.
+        self.assertEqual(self._attempts_in(FAKE_BUILD, 0.8), 1)
 
     def test_supported_build_mismatch_keeps_five_second_backoff(self):
         self.assertEqual(self._attempts_in(BUILD_ID, 0.8), 1)

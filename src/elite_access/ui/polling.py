@@ -446,10 +446,13 @@ class PollingMixin:
                     if 'scaleform_ui_handler_identity_mismatch' in err_text:
                         reason = 'ui_build_unsupported'
                         # A build without menu offsets fails this check before any memory
-                        # read, on every try. Retry at the cockpit cadence so the radar and
-                        # collision monitors at the top of the loop are not held for 5 s.
-                        menus_ok = 'menus' in supported_features(getattr(self._context, 'build_id', None))
-                        retry_delay = 5.0 if menus_ok else self.ABSENT_POLL_SECONDS
+                        # read, on every try. When another memory feature works on the build,
+                        # retry at the cockpit cadence so the docking, radar and collision
+                        # monitors at the top of the loop are not held for 5 s. With nothing
+                        # to monitor, keep the quiet 5 s back-off.
+                        supported = supported_features(getattr(self._context, 'build_id', None))
+                        cockpit_only = 'menus' not in supported and bool(supported - {'live_data'})
+                        retry_delay = self.ABSENT_POLL_SECONDS if cockpit_only else 5.0
                     elif isinstance(error, PermissionError) or 'open_process_failed' in err_text:
                         reason = 'ui_access_denied'
                         retry_delay = 5.0

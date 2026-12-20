@@ -14,6 +14,7 @@ component pools (native/ship_state/hub.py).
 from __future__ import annotations
 
 from native.as3_catalog import BUILD_ID as MENU_BUILD_ID
+from native.radar_models import radar_visible_offset
 from native.data_flow import is_native_data_flow_build_supported
 from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
 from native.status_bridge import KNOWN_STATUS_PROFILES_BY_BUILD
@@ -38,11 +39,17 @@ def supported_features(build_id: str | None) -> frozenset[str]:
         return frozenset()
     menus = build_id == MENU_BUILD_ID
     live_status = (
-        build_id in KNOWN_STATUS_PROFILES_BY_BUILD
+        KNOWN_STATUS_PROFILES_BY_BUILD.get(build_id) is not None
         and bool(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD.get(build_id))
     )
     cockpit_known = menus or live_status
-    radar = cockpit_known and _has_vtables(build_id, 'RadarRenderSystem')
+    # Same checks as read_radar_snapshot (native/radar_bridge.py): the vtable and
+    # the verified visibility offset.
+    radar = (
+        cockpit_known
+        and _has_vtables(build_id, 'RadarRenderSystem')
+        and radar_visible_offset(build_id) is not None
+    )
     checks = {
         'menus': menus,
         'radar': radar,
