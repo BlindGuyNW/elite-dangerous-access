@@ -14,9 +14,7 @@ from native.scaleform.dom import (
 )
 from native.scaleform.focus_format import _clean_text_token
 from native.scaleform.memory import (
-    _read_field_fast,
     _read_fields_fast,
-    _read_number_field,
     _read_string_field_fast,
 )
 from native.scaleform.models import UISessionCache
@@ -24,7 +22,7 @@ from native.scaleform.screens._batch import _read_string_fields_fast
 from native.scaleform.screens.widgets import _read_numeric_stepper_texts
 
 
-_DEPOT_RAW_RATIO_RE = re.compile(r'^\d+(?:\.\d+)?\s*/\s*\d+(?:\.\d+)?$')
+_DEPOT_RAW_RATIO_RE = re.compile(r'^\d[\d,]*(?:\.\d+)?\s*/\s*\d[\d,]*(?:\.\d+)?$')
 
 
 def _fmt_depot_int(val: object) -> str | None:
@@ -37,22 +35,6 @@ def _as_depot_float(val: object) -> float | None:
     if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
         return None
     return float(val)
-
-
-def _read_depot_num(
-    graph: DiscoveryPacket,
-    obj: dict | None,
-    name: str,
-    cache: UISessionCache | None,
-) -> float | None:
-    if obj is None:
-        return None
-    val = _read_number_field(graph, obj, name, cache)
-    if val is None:
-        val = _read_field_fast(graph, obj, name, 'int32', cache)
-    if val is None:
-        val = _read_field_fast(graph, obj, name, 'uint32', cache)
-    return _as_depot_float(val)
 
 
 def _read_depot_nums_batch(
@@ -163,7 +145,7 @@ def _format_mission_depot_button(
     title = base_title or base_btn_lbl
     if not title:
         for t0 in texts:
-            if t0 and not t0.replace('/', '').replace('.', '').isdigit():
+            if t0 and any(ch.isalpha() for ch in t0):
                 title = t0
                 break
     out: list[str] = ([title] if title else []) + counts
@@ -193,7 +175,16 @@ def _peek_mission_depot_context(
     if (node.get('name') or '') == 'cancel':
         return True, texts, description
     st_obj, st_node = _read_ref_or_child_node(graph, mdb_obj, mdb_node, '_stepper', cache, max_depth=2)
-    step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
+    step_txts: tuple[str, ...] = ()
+    if st_obj is not None:
+        step_nums, _ = _read_depot_nums_batch(graph, st_obj, ('_currValue', '_maxValue'), cache)
+        curr_s = _fmt_depot_int(step_nums['_currValue'])
+        max_val = step_nums['_maxValue']
+        max_s = _fmt_depot_int(max_val) if (max_val is not None and max_val > 0) else None
+        if curr_s is not None:
+            step_txts = (f'{curr_s} / {max_s}' if max_s is not None else curr_s,)
+    if not step_txts and st_node is not None:
+        step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache)
     merged = [t0 for t0 in texts if not _DEPOT_RAW_RATIO_RE.match(t0.strip())] if step_txts else list(texts)
     if not merged and mdb_obj:
         base_title = _clean_text_token(_read_string_field_fast(graph, mdb_obj, '_baseTitle', cache))

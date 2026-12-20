@@ -6,8 +6,9 @@ import unittest
 
 from elite_access.i18n import use_language
 from native.scaleform.models import UISessionCache
-from native.scaleform.screens.mission_depot import _read_depot_num
+from native.scaleform.screens.mission_depot import _read_depot_nums_batch
 from native.scaleform.screens.missions_and_codex import _peek_mission_board_context
+from native.scaleform.screens.widgets import _read_numeric_stepper_texts
 
 
 class _FakeMenu:
@@ -176,14 +177,86 @@ class MissionDepotReadingTests(unittest.TestCase):
                 self.assertEqual(txts, dom)
                 self.assertEqual(desc, 'desc')
 
-    def test_read_depot_num_falls_back_to_uint32(self) -> None:
+    def test_read_depot_nums_batch_falls_back_to_uint32(self) -> None:
         class _KindGraph:
             def value(self, _item: dict, name: str, kind: str) -> object:
                 if name == '_itemsInDepot' and kind == 'uint32':
                     return 7
                 return None
 
-        self.assertEqual(_read_depot_num(_KindGraph(), {'address': 0x10}, '_itemsInDepot', None), 7.0)
+        nums, _ = _read_depot_nums_batch(_KindGraph(), {'address': 0x10}, ('_itemsInDepot',), None)
+        self.assertEqual(nums['_itemsInDepot'], 7.0)
+
+    def test_confirm_button_eliminates_stale_stepper_labelfield_ratio(self) -> None:
+        mdb = _node(0x10, 'mainButton')
+        confirm = _node(0x30, 'selectButton')
+        stepper_node = _node(0x20, '_stepper')
+        label_node = _node(0x21, 'labelField', kind='text')
+        graph = _FakeGraph(
+            objs={
+                0x10: {'address': 0x10, 'owner_slot': 1, 'name': 'mainButton'},
+                0x20: {'address': 0x20, 'owner_slot': 1, 'display': 0x20, 'name': '_stepper'},
+            },
+            refs={
+                (0x10, '_stepper'): {'address': 0x20, 'owner_slot': 1, 'display': 0x20, 'name': '_stepper'},
+            },
+            values={
+                (0x10, '_baseTitle'): 'Deliver Items',
+                (0x20, '_currValue'): 66.0,
+                (0x20, '_maxValue'): 744.0,
+            },
+            children_map={0x20: [label_node]},
+            text_map={0x21: '61.0/744.0'},
+        )
+        ancestors = ((mdb, 'components.NewMissionBoard.components::MissionDepotButton'),)
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                txts, _ = _peek_mission_board_context(
+                    graph, confirm, 'Button', ancestors, ('Confirm', '61.0/744.0'), None, None,
+                )
+                self.assertEqual(txts, ('Confirm', '66 / 744'))
+                self.assertNotIn('61.0/744.0', txts)
+
+                comma_txts, _ = _peek_mission_board_context(
+                    graph, confirm, 'Button', ancestors, ('Confirm', '1,000/2,000'), None, None,
+                )
+                self.assertEqual(comma_txts, ('Confirm', '66 / 744'))
+                self.assertNotIn('1,000/2,000', comma_txts)
+
+                # Direct stepper helper regression (including comma-grouped stale labelField)
+                st_txts = _read_numeric_stepper_texts(graph, stepper_node, graph._objs[0x20], None)
+                self.assertEqual(st_txts, ('66 / 744',))
+
+                graph.menu._texts[0x21] = '1,000.0/2,000.0'
+                self.assertEqual(_read_numeric_stepper_texts(graph, stepper_node, graph._objs[0x20], None), ('66 / 744',))
+
+                # Real text labelField must still be preserved
+                graph.menu._texts[0x21] = 'Volume'
+                self.assertEqual(_read_numeric_stepper_texts(graph, stepper_node, graph._objs[0x20], None), ('Volume', '66 / 744'))
+                graph.menu._texts[0x21] = '61.0/744.0'
+
+    def test_fallback_title_skips_spaced_ratio_and_bare_slash(self) -> None:
+        mdb = _node(0x10, 'mainButton')
+        graph = _FakeGraph(
+            objs={
+                0x10: {'address': 0x10, 'owner_slot': 1, 'name': 'mainButton'},
+                0x20: {'address': 0x20, 'owner_slot': 1, 'display': 0x20, 'name': '_stepper'},
+            },
+            refs={(0x10, '_stepper'): {'address': 0x20, 'owner_slot': 1, 'display': 0x20, 'name': '_stepper'}},
+            values={
+                (0x10, '_pickUp'): False,
+                (0x10, '_itemsInCargo'): 3.0,
+                (0x10, '_maxDeliveryItems'): 3.0,
+                (0x20, '_currValue'): 2.0,
+                (0x20, '_maxValue'): 3.0,
+            },
+        )
+        for lang, expected_title in (('en', 'Deliver Items'), ('ko', 'Deliver Items')):
+            with self.subTest(lang=lang), use_language(lang):
+                txts, _ = _peek_mission_board_context(
+                    graph, mdb, 'MissionDepotButton', (), ('2 / 3', '/', 'Deliver Items'), None, None,
+                )
+                self.assertEqual(txts[0], expected_title)
 
     def test_format_depot_button_batches_slot_reads_including_uint32_fallback(self) -> None:
         mem: dict[int, bytes] = {}
