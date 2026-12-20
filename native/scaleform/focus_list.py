@@ -12,11 +12,12 @@ from native.scaleform.labels import _short_class_name
 from native.scaleform.memory import (
     _cached_class_name,
     _display_node_with_name,
-    _io_read_many,
-    _read_field_fast,
-    _read_reference_fast,
+    _read_fields_fast,
+    _read_many_chunked,
+    _read_references_fast,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import _batch_from_display
 
 
 def _resolve_scrolling_list_index(
@@ -54,23 +55,40 @@ def _resolve_scrolling_list_index(
     first_vis = 0
     if list_obj is not None:
         if is_horizontal:
-            ci = _read_field_fast(graph, list_obj, '_currentIndex', 'int32', cache)
+            hvals = _read_fields_fast(
+                graph, list_obj,
+                (
+                    ('_currentIndex', 'int32'),
+                    ('components:HorizontalScrollingList::_firstVisibleColumn', 'int32'),
+                    ('_firstVisibleColumn', 'int32'),
+                ),
+                cache,
+            )
+            ci = hvals.get('_currentIndex')
             if type(ci) is int and ci >= 0:
                 return ci
             for fld in (
                 'components:HorizontalScrollingList::_firstVisibleColumn',
                 '_firstVisibleColumn',
             ):
-                fv = _read_field_fast(graph, list_obj, fld, 'int32', cache)
+                fv = hvals.get(fld)
                 if type(fv) is int and fv >= 0:
                     first_vis = fv
                     break
         else:
+            vvals = _read_fields_fast(
+                graph, list_obj,
+                (
+                    ('deprecated.elite.components:VerticleScrollingList::_firstVisibleRow', 'int32'),
+                    ('_firstVisibleRow', 'int32'),
+                ),
+                cache,
+            )
             for fld in (
                 'deprecated.elite.components:VerticleScrollingList::_firstVisibleRow',
                 '_firstVisibleRow',
             ):
-                fv = _read_field_fast(graph, list_obj, fld, 'int32', cache)
+                fv = vvals.get(fld)
                 if type(fv) is int and fv >= 0:
                     first_vis = fv
                     break
@@ -94,8 +112,11 @@ def _resolve_scrolling_list_index(
     if not any(ch.get('address') == target_addr for ch in sibs[:64]) and parent_node['address'] == list_node['address']:
         found_container: tuple[dict, list[dict]] | None = None
         if list_obj is not None:
+            crefs = _read_references_fast(
+                graph, list_obj, ('deprecated.core.components:List::_content', '_content'), cache,
+            )
             for cfld in ('deprecated.core.components:List::_content', '_content'):
-                cref = _read_reference_fast(graph, list_obj, cfld, cache)
+                cref = crefs.get(cfld)
                 cdisp = cref.get('display') if cref is not None else None
                 if cdisp and cdisp in graph.nodes:
                     cnode = _display_node_with_name(graph, cdisp, path=[])
@@ -115,19 +136,28 @@ def _resolve_scrolling_list_index(
             parent_node, sibs = found_container
 
     direct_under_list = parent_node['address'] == list_node['address']
-    vis_rows: list[tuple[int, dict]] = []
+    candidates: list[tuple[int, dict]] = []
     for orig_idx, ch in enumerate(sibs[:64]):
         if ch.get('kind') != 'container' or ch.get('own_visible') is False:
             continue
         ch_addr = ch['address']
-        if ch_addr == target_addr:
-            vis_rows.append((orig_idx, ch))
-            continue
-        ch_name = (ch.get('name') or '').lower()
-        if direct_under_list and ch_name in ('scrollbar', 'background', '_background', '_itemrendererpool'):
-            continue
-        if short_cls:
-            ch_obj = _safe_from_display(graph, ch)
+        if ch_addr != target_addr:
+            ch_name = (ch.get('name') or '').lower()
+            if direct_under_list and ch_name in ('scrollbar', 'background', '_background', '_itemrendererpool'):
+                continue
+        candidates.append((orig_idx, ch))
+
+    vis_rows: list[tuple[int, dict]] = []
+    if short_cls:
+        need_cls = [(idx, ch) for idx, ch in candidates if ch['address'] != target_addr]
+        resolved_objs = _batch_from_display(graph, [ch for _idx, ch in need_cls]) if need_cls else []
+        obj_by_addr = {ch['address']: obj for (_idx, ch), obj in zip(need_cls, resolved_objs)}
+        for orig_idx, ch in candidates:
+            ch_addr = ch['address']
+            if ch_addr == target_addr:
+                vis_rows.append((orig_idx, ch))
+                continue
+            ch_obj = obj_by_addr.get(ch_addr)
             if ch_obj is not None:
                 try:
                     ch_short = _short_class_name(_cached_class_name(graph, ch_obj, cache))
@@ -137,7 +167,9 @@ def _resolve_scrolling_list_index(
                     ch_short = ''
                 if ch_short and ch_short != short_cls:
                     continue
-        vis_rows.append((orig_idx, ch))
+            vis_rows.append((orig_idx, ch))
+    else:
+        vis_rows = candidates
 
     if not any(ch['address'] == target_addr for _, ch in vis_rows):
         return None
@@ -150,14 +182,14 @@ def _resolve_scrolling_list_index(
                 (ch['address'] + _DISPLAY_GEOM_PTR_OFFSET, 8, ch['owner_slot'], ch['address'], 0xe8)
                 for _, ch in vis_rows
             )
-            gptr_raws = _io_read_many(io, gptr_reqs)
+            gptr_raws = _read_many_chunked(io, gptr_reqs)
             gptrs = [struct.unpack('<Q', raw)[0] for raw in gptr_raws]
             if all(gp and not (gp & 7) for gp in gptrs):
                 xy_reqs = tuple(
                     (gp, 8, ch['address'] + _DISPLAY_GEOM_PTR_OFFSET, gp, 0x18)
                     for (_, ch), gp in zip(vis_rows, gptrs)
                 )
-                xy_raws = _io_read_many(io, xy_reqs)
+                xy_raws = _read_many_chunked(io, xy_reqs)
                 coords = [struct.unpack('<2i', raw) for raw in xy_raws]
                 axis_vals = {c[0] if is_horizontal else c[1] for c in coords}
                 if len(axis_vals) > 1:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import math
 import struct
-from typing import Callable
+from typing import Any, Callable, Sequence
 
 
 BUILD_ID = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
@@ -116,7 +116,8 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
                   instance_span: int = 65536, max_name_bytes: int = 256,
                   expected_instance_owner: int | None = None,
                   method_containers: set[int] | None = None,
-                  _slot_name_full_header_nodes: frozenset[int] | None = None) -> dict:
+                  _slot_name_full_header_nodes: frozenset[int] | None = None,
+                  read_many: Callable[[Sequence[tuple[int, int, int, int, int]]], Sequence[bytes]] | None = None) -> dict:
     """Enumerate verified slot-container links, optionally reading primitive fields.
 
     The caller must have verified I→S and S+0x88→D. A parent container pointer
@@ -140,6 +141,10 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
     if expected_instance_owner not in (instance, instance | 1):
         raise ValueError('catalog_owner_tag_invalid')
     owner_span = instance_span - (expected_instance_owner - instance)
+    if read_many is None:
+        read_many = getattr(read, 'read_many', None)
+    if not callable(read_many):
+        read_many = None
 
     def block(address, size, slot, owner, span):
         if size < 1 or size > 4096 or address < owner or address + size > owner + span:
@@ -148,6 +153,65 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
         if len(value) != size:
             raise ValueError('catalog_short_read')
         return value
+
+    def _resolve_batch_bytes_cap(fn) -> int:
+        explicit = getattr(fn, 'max_batch_bytes', None)
+        if type(explicit) is int and explicit > 0:
+            return min(explicit, 262144)
+        owner_obj = getattr(fn, '__self__', None)
+        if owner_obj is not None:
+            sess = getattr(owner_obj, 'session', owner_obj)
+            if hasattr(owner_obj, 'session') and hasattr(owner_obj, 'limits'):
+                cap = getattr(sess, 'max_read_batch_bytes', 32768)
+                return min(cap, 32768) if type(cap) is int and cap > 0 else 32768
+            eff = getattr(sess, 'effective_max_batch_bytes', None)
+            if type(eff) is int and eff > 0:
+                return min(eff, 262144)
+            cap = getattr(sess, 'max_read_batch_bytes', None)
+            if type(cap) is int and cap > 0:
+                return min(cap, 32768)
+        return 32768
+
+    max_batch_bytes = _resolve_batch_bytes_cap(read_many) if read_many is not None else 32768
+
+    def batch_blocks(keys: Sequence[tuple[int, int, int, int, int]]) -> tuple[bytes, ...]:
+        if not keys:
+            return ()
+        for address, size, _slot, owner, span in keys:
+            if size < 1 or size > 4096 or address < owner or address + size > owner + span:
+                raise ValueError('catalog_read_outside_owner')
+        if read_many is None or len(keys) == 1:
+            return tuple(block(*key) for key in keys)
+        out: list[bytes] = []
+        offset = 0
+        total_keys = len(keys)
+        while offset < total_keys:
+            group: list[tuple[int, int, int, int, int]] = []
+            total_bytes = 0
+            line_chars = 10  # len('read_batch')
+            idx = offset
+            while idx < total_keys and len(group) < 64:
+                key = keys[idx]
+                item_bytes = key[1]
+                token_len = 1 + len(f'{key[0]:#x}:{item_bytes}:{key[2]:#x}:{key[3]:#x}:{key[4]:#x}')
+                if group and (total_bytes + item_bytes > max_batch_bytes or line_chars + token_len > 3960):
+                    break
+                group.append(key)
+                total_bytes += item_bytes
+                line_chars += token_len
+                idx += 1
+            if len(group) == 1:
+                out.append(block(*group[0]))
+            else:
+                raws = read_many(tuple(group))
+                if len(raws) != len(group):
+                    raise ValueError('catalog_short_read')
+                for key, raw in zip(group, raws):
+                    if len(raw) != key[1]:
+                        raise ValueError('catalog_short_read')
+                    out.append(raw)
+            offset += len(group)
+        return tuple(out)
 
     def string(node, owner_slot, *, name_fields_only=False):
         if not node:
@@ -172,6 +236,64 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
         if rechecked != header:
             raise ValueError('catalog_string_header_changed')
         return value
+
+    def batch_strings(specs: list[tuple[int, int, bool]]) -> dict[tuple[int, int, bool], str | None]:
+        out_names: dict[tuple[int, int, bool], str | None] = {}
+        unique_specs: list[tuple[int, int, bool]] = []
+        seen_specs: set[tuple[int, int, bool]] = set()
+        for spec in specs:
+            node, _row_addr, _nfo = spec
+            if not node:
+                out_names[spec] = None
+                continue
+            if spec not in seen_specs:
+                seen_specs.add(spec)
+                unique_specs.append(spec)
+        if not unique_specs:
+            return out_names
+        hdr_keys: list[tuple[int, int, int, int, int]] = []
+        for node, owner_slot, name_fields_only in unique_specs:
+            if name_fields_only:
+                hdr_keys.append((node, 8, owner_slot, node, 40))
+                hdr_keys.append((node + 0x20, 4, owner_slot, node, 40))
+            else:
+                hdr_keys.append((node, 40, owner_slot, node, 40))
+        hdr_raws = batch_blocks(hdr_keys)
+        parsed: list[tuple[tuple[int, int, bool], int, int]] = []
+        pay_keys: list[tuple[int, int, int, int, int]] = []
+        seen_pay: set[tuple[int, int, int, int, int]] = set()
+        pos = 0
+        for spec in unique_specs:
+            node, _owner_slot, name_fields_only = spec
+            if name_fields_only:
+                pointer = struct.unpack('<Q', hdr_raws[pos])[0]
+                size = struct.unpack('<I', hdr_raws[pos + 1])[0]
+                pos += 2
+            else:
+                raw_hdr = hdr_raws[pos]
+                pointer = struct.unpack_from('<Q', raw_hdr)[0]
+                size = struct.unpack_from('<I', raw_hdr, 32)[0]
+                pos += 1
+            if size > max_name_bytes:
+                raise ValueError('catalog_string_exceeds_limit')
+            if size and not pointer:
+                raise ValueError('catalog_string_pointer_absent')
+            parsed.append((spec, pointer, size))
+            if size:
+                pkey = (pointer, size, node, pointer, size)
+                if pkey not in seen_pay:
+                    seen_pay.add(pkey)
+                    pay_keys.append(pkey)
+        pay_texts: dict[tuple[int, int, int, int, int], str] = {}
+        if pay_keys:
+            pay_raws = batch_blocks(pay_keys)
+            for pkey, raw_str in zip(pay_keys, pay_raws):
+                pay_texts[pkey] = raw_str.decode('utf-8', errors='strict')
+        if batch_blocks(hdr_keys) != hdr_raws:
+            raise ValueError('catalog_string_header_changed')
+        for spec, pointer, size in parsed:
+            out_names[spec] = '' if not size else pay_texts[(pointer, size, spec[0], pointer, size)]
+        return out_names
 
     def field_value(row):
         kind, offset = row['storage_kind'], row['offset_or_index']
@@ -227,29 +349,56 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
         total += count
 
         def read_rows():
-            return b''.join(block(rows_address + offset, min(4096, count * 64 - offset),
-                                  container + 16, rows_address, count * 64)
-                            for offset in range(0, count * 64, 4096))
+            if not count:
+                return b''
+            chunk_keys = tuple(
+                (rows_address + offset, min(4096, count * 64 - offset), container + 16, rows_address, count * 64)
+                for offset in range(0, count * 64, 4096)
+            )
+            return b''.join(batch_blocks(chunk_keys))
 
         raw_rows = read_rows()
         rows = decode_slot_rows(raw_rows, base_index)
+        retained_rows = [
+            row for row in rows
+            if not (row['storage_kind'] >= 11 and (not include_methods or
+                    (method_containers is not None and container not in method_containers)))
+        ]
         retained = []
-        for row in rows:
-            if row['storage_kind'] >= 11 and (not include_methods or
-                    (method_containers is not None and container not in method_containers)):
-                continue
-            row_address = rows_address + row['relative_index'] * 64
-            row['row_address'] = hex(row_address)
-            node = row['name_node']
-            row['name'] = string(node, row_address, name_fields_only=(
-                _slot_name_full_header_nodes is not None and not any(
-                    node < method_node + 28 and method_node + 24 < node + 40
-                    for method_node in _slot_name_full_header_nodes)))
-            row['name_node'] = hex(row['name_node'])
-            row['namespace_pointer'] = hex(row['namespace_pointer'])
-            if read_values:
-                row['value'] = field_value(row)
-            retained.append(row)
+        if read_many is not None and retained_rows:
+            row_specs: list[tuple[int, int, bool]] = []
+            for row in retained_rows:
+                row_address = rows_address + row['relative_index'] * 64
+                node = row['name_node']
+                name_fields_only = (
+                    _slot_name_full_header_nodes is not None and not any(
+                        node < method_node + 28 and method_node + 24 < node + 40
+                        for method_node in _slot_name_full_header_nodes)
+                )
+                row_specs.append((node, row_address, name_fields_only))
+            names_map = batch_strings(row_specs)
+            for row, spec in zip(retained_rows, row_specs):
+                row['row_address'] = hex(spec[1])
+                row['name'] = names_map[spec]
+                row['name_node'] = hex(row['name_node'])
+                row['namespace_pointer'] = hex(row['namespace_pointer'])
+                if read_values:
+                    row['value'] = field_value(row)
+                retained.append(row)
+        else:
+            for row in retained_rows:
+                row_address = rows_address + row['relative_index'] * 64
+                row['row_address'] = hex(row_address)
+                node = row['name_node']
+                row['name'] = string(node, row_address, name_fields_only=(
+                    _slot_name_full_header_nodes is not None and not any(
+                        node < method_node + 28 and method_node + 24 < node + 40
+                        for method_node in _slot_name_full_header_nodes)))
+                row['name_node'] = hex(row['name_node'])
+                row['namespace_pointer'] = hex(row['namespace_pointer'])
+                if read_values:
+                    row['value'] = field_value(row)
+                retained.append(row)
         if read_rows() != raw_rows:
             raise ValueError('slot_array_changed')
         containers.append({'address': hex(container), 'base_index': base_index,
@@ -258,9 +407,11 @@ def catalog_slots(read: Reader, *, build_id: str, instance: int, instance_owner_
                            'raw_rows_sha256': hashlib.sha256(raw_rows).hexdigest(), 'slots': retained})
         checks.append((container, 32, anchor, owner, span, header))
         anchor, owner, span, container = container + 8, parent, 32, parent
-    for address, size, slot, owner, span, expected in checks:
-        if block(address, size, slot, owner, span) != expected:
-            raise ValueError('slot_container_changed')
+    if checks:
+        check_raws = batch_blocks(tuple(entry[:5] for entry in checks))
+        for raw, entry in zip(check_raws, checks):
+            if raw != entry[5]:
+                raise ValueError('slot_container_changed')
     if block(instance + 0x28, 8, instance_owner_slot, expected_instance_owner, owner_span) != trait_pointer:
         raise ValueError('instance_traits_changed')
     return {'schema': 1, 'build_id': build_id, 'source': 'native_research',

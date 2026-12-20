@@ -345,12 +345,18 @@ class ColliderSoundscapeEngine:
             and self._gui_focus in (None, 0)
         )
 
-    def _has_active_audio_locked(self) -> bool:
-        if self._pending_oneshots:
+    def _is_fresh_locked(self, now_ns: int | None = None) -> bool:
+        if self._last_update_ns is None:
+            return False
+        ts = time.monotonic_ns() if now_ns is None else now_ns
+        return (ts - self._last_update_ns) <= STALE_COLLIDER_TIMEOUT_NS
+
+    def _has_active_audio_locked(self, now_ns: int | None = None) -> bool:
+        if self._pending_oneshots and self._context_allows_locked():
             return True
-        if self._context_allows_locked() and bool(self._target_colliders):
+        if self._context_allows_locked() and bool(self._target_colliders) and self._is_fresh_locked(now_ns):
             return True
-        return any(s['gain'] > 0.005 for s in self._slot_state)
+        return any(s['gain'] > 0.0 for s in self._slot_state)
 
     def _should_tick_locked(self) -> bool:
         if self._closed or self._stop.is_set() or self._backend_error is not None:
@@ -374,13 +380,17 @@ class ColliderSoundscapeEngine:
         with self._cond:
             if self._closed:
                 return False
+            was_ticking = self._should_tick_locked()
+            was_enabled = self._enabled
             self._enabled = want
             if not want:
                 self._target_colliders = ()
                 self._pending_oneshots.clear()
             elif self._has_active_audio_locked():
                 self._ensure_thread_locked()
-            self._cond.notify_all()
+            now_ticking = self._should_tick_locked()
+            if (was_ticking != now_ticking) or (was_enabled != want and now_ticking):
+                self._cond.notify_all()
             return self._enabled
 
     def update_context(
@@ -392,6 +402,8 @@ class ColliderSoundscapeEngine:
         foreground: bool | None = None,
     ) -> None:
         with self._cond:
+            was_ticking = self._should_tick_locked()
+            prev = (self._docked, self._gui_focus, self._dashboard_open, self._foreground)
             if docked is not None:
                 self._docked = bool(docked)
             if gui_focus is not _UNSET:
@@ -400,19 +412,31 @@ class ColliderSoundscapeEngine:
                 self._dashboard_open = bool(dashboard_open)
             if foreground is not None:
                 self._foreground = bool(foreground)
-            if not self._context_allows_locked():
+            cleared_oneshots = False
+            if not self._context_allows_locked() and self._pending_oneshots:
                 self._pending_oneshots.clear()
-            self._cond.notify_all()
+                cleared_oneshots = True
+            changed = (self._docked, self._gui_focus, self._dashboard_open, self._foreground) != prev
+            now_ticking = self._should_tick_locked()
+            if now_ticking:
+                self._ensure_thread_locked()
+            if (was_ticking != now_ticking) or ((changed or cleared_oneshots) and now_ticking):
+                self._cond.notify_all()
 
     def update_colliders(self, colliders: tuple[ColliderPoint, ...] | list[ColliderPoint]) -> None:
         with self._cond:
             if self._closed:
                 return
-            self._target_colliders = tuple(colliders[:self._max_emitters])
+            was_ticking = self._should_tick_locked()
+            new_colliders = tuple(colliders[:self._max_emitters])
+            changed = new_colliders != self._target_colliders
+            self._target_colliders = new_colliders
             self._last_update_ns = time.monotonic_ns()
-            if self._should_tick_locked():
+            now_ticking = self._should_tick_locked()
+            if now_ticking:
                 self._ensure_thread_locked()
-            self._cond.notify_all()
+            if (was_ticking != now_ticking) or (changed and self._context_allows_locked()):
+                self._cond.notify_all()
 
     def play_path_clear_chime(self) -> None:
         with self._cond:

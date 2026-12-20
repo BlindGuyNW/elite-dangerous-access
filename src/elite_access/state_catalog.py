@@ -644,8 +644,14 @@ class StateCatalog:
             return None
         return 'conflict' if e.reason == 'context_conflict' else e.value
 
-    def _read_state(self, state_id: str, context: str | None, *,
-                    now: datetime, current_context: str | None) -> StateEntry:
+    def _evaluate_state(
+        self,
+        state_id: str,
+        context: str | None,
+        *,
+        now: datetime,
+        current_context: str | None,
+    ) -> tuple[StateDefinition, str, Any, StateEvidence | None, str | None, list[StateEvidence], tuple[StateEvidence, ...]]:
         definition = DEFINITIONS[state_id]
         contextual = definition.contexts not in {('general',), ('menu',)}
         evidence = tuple(self._values.get(state_id, {}).values())
@@ -674,10 +680,12 @@ class StateCatalog:
             if reason == 'not_applicable' and self._current(primary, now=now):
                 status = 'not_applicable'
         if state_id == 'location.station':
-            docking = self._read_state('vehicle.docked', None, now=now, current_context=current_context)
-            if docking.status == 'conflict' and status == 'current':
+            _d_def, d_status, d_value, _d_pri, _d_reason, _d_cur, _d_ev = self._evaluate_state(
+                'vehicle.docked', None, now=now, current_context=current_context,
+            )
+            if d_status == 'conflict' and status == 'current':
                 status, value, reason = 'conflict', None, 'docking_sources_disagree'
-            elif docking.status == 'current' and docking.value is False:
+            elif d_status == 'current' and d_value is False:
                 status, value, reason = 'not_applicable', None, 'undocked'
         if contextual and current_context == 'conflict':
             status, value, reason = 'conflict', None, 'context_conflict'
@@ -688,11 +696,41 @@ class StateCatalog:
             status, value, reason = 'unknown', None, 'native_expired'
         if context is not None and 'general' not in definition.contexts and context not in definition.contexts:
             status, value, reason = 'not_applicable', None, 'outside_requested_context'
+        return definition, status, value, primary, reason, current, evidence
+
+    def _read_state(self, state_id: str, context: str | None, *,
+                    now: datetime, current_context: str | None) -> StateEntry:
+        definition, status, value, primary, reason, current, evidence = self._evaluate_state(
+            state_id, context, now=now, current_context=current_context,
+        )
         expires = None if current and any(e.expires_at is None for e in current) else primary.expires_at if primary else None
         return StateEntry(state_id, definition.label, _safe_copy(value), definition.unit,
             definition.contexts, current_context, status, primary.source if primary else None,
             primary.source_timestamp if primary else None, primary.received_timestamp if primary else None,
             expires, _copy_evidence(evidence), reason, self.revision)
+
+    def read_valid_value(self, state_id: str, context: str | None = None) -> Any:
+        """Return valid (current or non-invalidated last_known) value without constructing StateEntry."""
+        if context is not None and context not in CONTEXTS:
+            raise ValueError('unknown_context')
+        if state_id not in DEFINITIONS:
+            raise KeyError(state_id)
+        now = self._now()
+        _definition, status, value, primary, _reason, _current, evidence = self._evaluate_state(
+            state_id, context, now=now, current_context=self._context(now),
+        )
+        if status == 'current':
+            return _safe_copy(value)
+        if status != 'last_known':
+            return None
+        primary_source = primary.source if primary is not None else None
+        if primary_source is not None:
+            checked = [ev for ev in evidence if ev.source == primary_source] or evidence
+        else:
+            checked = evidence
+        if any(ev.invalidated for ev in checked):
+            return None
+        return _safe_copy(value)
 
     def read_state(self, state_id: str, context: str | None = None) -> StateEntry:
         if context is not None and context not in CONTEXTS:

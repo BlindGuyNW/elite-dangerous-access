@@ -5,11 +5,15 @@ from collections.abc import Mapping
 import math
 import time
 
+from ..accessibility import AccessibilityEngine
 from ..combat_arbiter import detect_defense_modules, evaluate_combat_range, resolve_firing_cone_deg
 from ..combat_tactical_monitor import _parse_pct
 from ..proximity_beacon import ProximityAudioBeacon
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
+
+_ORIG_COMPANION_SNAPSHOT = AccessibilityEngine.companion_snapshot
+_ORIG_LOADOUT_MODULES = AccessibilityEngine.loadout_modules
 
 
 class TacticalMonitorsMixin:
@@ -429,6 +433,115 @@ class TacticalMonitorsMixin:
                 'combined_text': combined_text,
             })
 
+    def _resolve_tactical_loadout_and_cone(self, combat_snap, *, now_m: float):
+        engine = self.engine
+        eng_dict = getattr(engine, '__dict__', None)
+        is_real_engine = isinstance(engine, AccessibilityEngine)
+        mod_method_ok = (not is_real_engine) or (type(engine).companion_snapshot is _ORIG_COMPANION_SNAPSHOT)
+        lo_method_ok = (not is_real_engine) or (type(engine).loadout_modules is _ORIG_LOADOUT_MODULES)
+        use_direct_mod = (
+            mod_method_ok
+            and isinstance(eng_dict, dict)
+            and isinstance(eng_dict.get('_companion_snapshots'), Mapping)
+            and 'companion_snapshot' not in eng_dict
+        )
+        use_direct_lo = (
+            lo_method_ok
+            and isinstance(eng_dict, dict)
+            and isinstance(eng_dict.get('_loadout_modules'), (list, tuple))
+            and 'loadout_modules' not in eng_dict
+        )
+        hp_sig = (
+            tuple(
+                (
+                    getattr(wp, 'name', None),
+                    bool(getattr(wp, 'tracking', False)),
+                    getattr(wp, 'status_code', None) == 19,
+                )
+                for wp in (getattr(combat_snap, 'hardpoints', None) or ())
+            )
+            if combat_snap is not None
+            else ()
+        )
+        cache = getattr(self, '_tactical_loadout_cache', None)
+        if use_direct_mod and use_direct_lo:
+            mod_snap = eng_dict['_companion_snapshots'].get('ModulesInfo')
+            mod_payload = mod_snap if isinstance(mod_snap, Mapping) else getattr(mod_snap, 'payload', None)
+            mod_list = mod_payload.get('Modules') if isinstance(mod_payload, Mapping) else None
+            mod_sig = (
+                id(mod_snap) if mod_snap is not None else 0,
+                len(mod_list) if isinstance(mod_list, (list, tuple)) else -1,
+            )
+            lo_raw = eng_dict['_loadout_modules']
+            lo_sig = (id(lo_raw), len(lo_raw), tuple(id(m) for m in lo_raw))
+            if (
+                isinstance(cache, tuple)
+                and len(cache) == 6
+                and cache[0] is engine
+                and cache[1] == 'direct'
+                and cache[2] == mod_sig
+                and cache[3] == lo_sig
+            ):
+                cached_defense = cache[4]
+                cached_cone_sig, cached_cone = cache[5]
+                if cached_cone_sig == hp_sig:
+                    return cached_cone, cached_defense[0], cached_defense[1]
+                cone = resolve_firing_cone_deg(
+                    combat_snap,
+                    modules_info=mod_payload,
+                    loadout_modules=lo_raw,
+                )
+                self._tactical_loadout_cache = (
+                    engine, 'direct', mod_sig, lo_sig, cached_defense, (hp_sig, cone),
+                )
+                return cone, cached_defense[0], cached_defense[1]
+            defense = detect_defense_modules(mod_payload, loadout_modules=lo_raw)
+            cone = resolve_firing_cone_deg(
+                combat_snap,
+                modules_info=mod_payload,
+                loadout_modules=lo_raw,
+            )
+            self._tactical_loadout_cache = (
+                engine, 'direct', mod_sig, lo_sig, defense, (hp_sig, cone),
+            )
+            return cone, defense[0], defense[1]
+
+        if (
+            isinstance(cache, tuple)
+            and len(cache) == 6
+            and cache[0] is engine
+            and cache[1] == 'getter'
+            and (now_m - cache[2]) < 0.5
+        ):
+            mod_payload, lo_mods = cache[3]
+            cached_defense = cache[4]
+            cached_cone_sig, cached_cone = cache[5]
+            if cached_cone_sig == hp_sig:
+                return cached_cone, cached_defense[0], cached_defense[1]
+            cone = resolve_firing_cone_deg(
+                combat_snap,
+                modules_info=mod_payload,
+                loadout_modules=lo_mods,
+            )
+            self._tactical_loadout_cache = (
+                engine, 'getter', cache[2], (mod_payload, lo_mods), cached_defense, (hp_sig, cone),
+            )
+            return cone, cached_defense[0], cached_defense[1]
+
+        mod_snap = engine.companion_snapshot('ModulesInfo') if hasattr(engine, 'companion_snapshot') else None
+        mod_payload = mod_snap if isinstance(mod_snap, Mapping) else getattr(mod_snap, 'payload', None)
+        lo_mods = engine.loadout_modules() if callable(getattr(engine, 'loadout_modules', None)) else None
+        defense = detect_defense_modules(mod_payload, loadout_modules=lo_mods)
+        cone = resolve_firing_cone_deg(
+            combat_snap,
+            modules_info=mod_payload,
+            loadout_modules=lo_mods,
+        )
+        self._tactical_loadout_cache = (
+            engine, 'getter', now_m, (mod_payload, lo_mods), defense, (hp_sig, cone),
+        )
+        return cone, defense[0], defense[1]
+
     def _poll_combat_tactical_monitor(self) -> None:
         """Evaluate Phase 2A tactical combat cues, firing range/cone cache, and instant SFX."""
         mon = getattr(self, 'combat_tactical_monitor', None)
@@ -446,6 +559,7 @@ class TacticalMonitorsMixin:
         dash_open_now = bool(self.dashboard_gate is not None and self.dashboard_gate.is_open)
         if docked_now or landed_now or supercruise_now:
             mon.reset()
+            self._tactical_loadout_cache = None
             flags = getattr(self, '_cached_flight_flags', None)
             if isinstance(flags, dict):
                 flags['combat_in_range'] = False
@@ -485,21 +599,9 @@ class TacticalMonitorsMixin:
             was_in_range=was_in_range,
         )
 
-        mod_snap = self.engine.companion_snapshot('ModulesInfo') if hasattr(self.engine, 'companion_snapshot') else None
-        mod_payload = mod_snap if isinstance(mod_snap, Mapping) else getattr(mod_snap, 'payload', None)
-        loadout_mods = (
-            self.engine.loadout_modules()
-            if callable(getattr(self.engine, 'loadout_modules', None))
-            else None
-        )
-        cone = resolve_firing_cone_deg(
+        cone, has_scb, has_heatsink = self._resolve_tactical_loadout_and_cone(
             combat_snap,
-            modules_info=mod_payload,
-            loadout_modules=loadout_mods,
-        )
-        has_scb, has_heatsink = detect_defense_modules(
-            mod_payload,
-            loadout_modules=loadout_mods,
+            now_m=now_m,
         )
 
         flags['combat_in_range'] = in_range

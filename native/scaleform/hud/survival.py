@@ -17,6 +17,12 @@ from native.scaleform.dom import (
     _read_text_ref,
     _safe_from_display,
 )
+from native.scaleform.hud._fast_root import (
+    _batch_fields,
+    _batch_refs,
+    capture_hud_fast_entry,
+    validate_hud_roots_fast,
+)
 from native.scaleform.memory import (
     _cached_class_name,
     _read_field_fast,
@@ -79,10 +85,14 @@ def _read_interdiction_app(
     ring = _read_reference_fast(graph, root, 'interdictionRing', cache)
     if ring is None or ring.get('own_visible') is not True:
         return False, None, None
-    p0 = _read_number_field(graph, ring, '_progress0', cache)
-    p1 = _read_number_field(graph, ring, '_progress1', cache)
-    escape = round(p0, 4) if p0 is not None else None
-    tether = round(p1, 4) if p1 is not None else None
+    pvals = _batch_fields(
+        graph, ring, (('_progress0', 'number'), ('_progress1', 'number')), cache,
+        single_fn=_read_field_fast, number_fn=_read_number_field,
+    )
+    p0 = pvals.get('_progress0')
+    p1 = pvals.get('_progress1')
+    escape = round(float(p0), 4) if isinstance(p0, (int, float)) and math.isfinite(p0) else None
+    tether = round(float(p1), 4) if isinstance(p1, (int, float)) and math.isfinite(p1) else None
     return True, escape, tether
 
 
@@ -94,11 +104,8 @@ def _read_fuel_scoop_gauge_app(
     """Read CockpitFuelScoopGaugeApp.content active state, rate, heat, and pace."""
     if root.get('own_visible') is False:
         return False, None, None, None, None, None
-    content = None
-    for fld in ('content', '_content'):
-        content = _read_reference_fast(graph, root, fld, cache)
-        if content is not None:
-            break
+    crefs = _batch_refs(graph, root, ('content', '_content'), cache, single_fn=_read_reference_fast)
+    content = crefs.get('content') or crefs.get('_content')
     if content is None or content.get('own_visible') is False:
         return False, None, None, None, None, None
 
@@ -130,18 +137,18 @@ def _read_notifications_app(
     """Read active ToastNotification items from NotificationsApp.content (notificationContainer / _pool)."""
     if root.get('own_visible') is False:
         return ()
-    content = None
-    for fld in ('content', '_content'):
-        content = _read_reference_fast(graph, root, fld, cache)
-        if content is not None:
-            break
+    crefs = _batch_refs(graph, root, ('content', '_content'), cache, single_fn=_read_reference_fast)
+    content = crefs.get('content') or crefs.get('_content')
     if content is None or content.get('own_visible') is False:
         return ()
 
     items: list[ToastNotification] = []
     seen_addrs: set[int] = set()
+    pool_refs = _batch_refs(
+        graph, content, ('notificationContainer', '_pool'), cache, single_fn=_read_reference_fast,
+    )
     for cont_fld in ('notificationContainer', '_pool'):
-        cont_ref = _read_reference_fast(graph, content, cont_fld, cache)
+        cont_ref = pool_refs.get(cont_fld)
         if cont_ref is None or cont_ref.get('own_visible') is False:
             continue
         cont_node = _display_node_for_ref(graph, cont_ref)
@@ -169,10 +176,14 @@ def _read_notifications_app(
                 desc = _read_text_ref(graph, nobj, 'description', cache)
             if lbl is None and desc is None:
                 continue
-            col_raw = _read_field_fast(graph, nobj, '_colour', 'int32', cache)
+            nvals = _batch_fields(
+                graph, nobj, (('_colour', 'int32'), ('_showLegalIcon', 'boolean')),
+                cache, single_fn=_read_field_fast, number_fn=_read_number_field,
+            )
+            col_raw = nvals.get('_colour')
             colour = int(col_raw) if type(col_raw) is int else None
             colour_name = _NOTIFICATION_COLOURS.get(colour) if colour is not None else None
-            show_legal = _read_field_fast(graph, nobj, '_showLegalIcon', 'boolean', cache) is True
+            show_legal = nvals.get('_showLegalIcon') is True
             items.append(ToastNotification(
                 label=lbl,
                 description=desc,
@@ -299,100 +310,138 @@ def read_survival_hud(
     packet_end = None
     failed = False
 
+    def _apply_survival_root(cls_t: str, graph_t: DiscoveryPacket, root_t: dict) -> bool:
+        nonlocal found_interdiction, found_scoop, found_notifs, found_info
+        nonlocal interdiction_active, interdiction_escape_progress, interdiction_tether_progress
+        nonlocal fuel_scoop_active, fuel_scoop_active_text, fuel_scoop_rate_text
+        nonlocal fuel_scoop_heat_text, fuel_scoop_heat_value, fuel_scoop_pace
+        nonlocal notifications, hyperspace_info
+
+        if cls_t == 'InterdictionApp' and not found_interdiction:
+            found_interdiction = True
+            (
+                interdiction_active,
+                interdiction_escape_progress,
+                interdiction_tether_progress,
+            ) = _read_interdiction_app(graph_t, root_t, cache)
+            return True
+        if cls_t == 'CockpitFuelScoopGaugeApp' and not found_scoop:
+            found_scoop = True
+            (
+                fuel_scoop_active,
+                fuel_scoop_active_text,
+                fuel_scoop_rate_text,
+                fuel_scoop_heat_text,
+                fuel_scoop_heat_value,
+                fuel_scoop_pace,
+            ) = _read_fuel_scoop_gauge_app(graph_t, root_t, cache)
+            return True
+        if cls_t == 'NotificationsApp' and not found_notifs:
+            found_notifs = True
+            notifications = _read_notifications_app(graph_t, root_t, cache)
+            return True
+        if cls_t == 'CockpitInfoPanelApp' and not found_info:
+            found_info = True
+            crefs = _batch_refs(graph_t, root_t, ('content', '_content'), cache, single_fn=_read_reference_fast)
+            content = crefs.get('content') or crefs.get('_content')
+            if content is not None and content.get('own_visible') is not False:
+                hyperspace_info = _read_hyperspace_timer_info(graph_t, content, cache)
+            return True
+        return False
+
     try:
-        registry = read_ui_scheduler_components(
-            io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
-            recheck=False,
+        fast_hit = validate_hud_roots_fast(
+            io, session.module_base, cache, 'survival',
+            read_chain_fn=_read_resource_chain_fast,
+            class_name_fn=_cached_class_name,
+            packet_cls=DiscoveryPacket,
         )
-        seen: set[int] = set()
-        comps = registry['components']
-        order = list(range(len(comps)))
-        if (cache is not None and cache.survival_component_index is not None
-                and 0 <= cache.survival_component_index < len(comps)):
-            idx0 = cache.survival_component_index
-            order = [idx0] + [i for i in order if i != idx0]
-        for comp_idx in order:
-            if found_interdiction and found_scoop and found_notifs and found_info:
-                break
-            comp = comps[comp_idx]
-            group = _read_registered_resources_fast(io, session.module_base, comp)
-            if not group['settled']:
-                continue
-            mgr = number(group['manager'])
-            verified_holders = _validate_group_non_target_holders(
-                io, cache, group['resources'], _SURVIVAL_HUD_APP_CLASSES, seen,
+        if fast_hit is not None:
+            for tgt in fast_hit['targets']:
+                _apply_survival_root(tgt['cls'], tgt['graph'], tgt['root'])
+        else:
+            registry = read_ui_scheduler_components(
+                io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
+                recheck=False,
             )
-            for row in _sort_resources_for_classes(group['resources'], cache, _SURVIVAL_HUD_APP_CLASSES):
+            seen: set[int] = set()
+            all_settled = True
+            scan_clean = True
+            fast_targets: list[dict[str, Any]] = []
+            try:
+                io._button_group_meta = {}
+            except Exception:
+                pass
+            comps = registry['components']
+            order = list(range(len(comps)))
+            if (cache is not None and cache.survival_component_index is not None
+                    and 0 <= cache.survival_component_index < len(comps)):
+                idx0 = cache.survival_component_index
+                order = [idx0] + [i for i in order if i != idx0]
+            for comp_idx in order:
                 if found_interdiction and found_scoop and found_notifs and found_info:
                     break
-                res = number(row['resource'])
-                if res in seen:
+                comp = comps[comp_idx]
+                group = _read_registered_resources_fast(io, session.module_base, comp)
+                if not group['settled']:
+                    all_settled = False
                     continue
-                seen.add(res)
-                if cache is not None and verified_holders and res in verified_holders:
-                    pre_cls = cache.get_resource_class(res)
-                    if pre_cls is not None and pre_cls not in _SURVIVAL_HUD_APP_CLASSES:
+                mgr = number(group['manager'])
+                verified_holders = _validate_group_non_target_holders(
+                    io, cache, group['resources'], _SURVIVAL_HUD_APP_CLASSES, seen,
+                )
+                for row in _sort_resources_for_classes(group['resources'], cache, _SURVIVAL_HUD_APP_CLASSES):
+                    if found_interdiction and found_scoop and found_notifs and found_info:
+                        break
+                    res = number(row['resource'])
+                    if res in seen:
                         continue
-                graph = DiscoveryPacket(io, session.module_base)
-                try:
-                    chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
-                    root_addr = number(chain['root'])
-                    holder_addr = number(chain['holder']) if 'holder' in chain else None
-                    if cache is not None:
-                        prev_root = cache.resource_roots.get(res)
-                        prev_holder = cache.resource_holders.get(res)
-                        if ((prev_root is not None and prev_root != root_addr)
-                                or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
-                            cache.invalidate_resource(res, clear_traits=True)
-                        cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
-                        if cached_cls is not None and cached_cls not in _SURVIVAL_HUD_APP_CLASSES:
+                    seen.add(res)
+                    if cache is not None and verified_holders and res in verified_holders:
+                        pre_cls = cache.get_resource_class(res)
+                        if pre_cls is not None and pre_cls not in _SURVIVAL_HUD_APP_CLASSES:
                             continue
-                    root = graph.from_display(root_addr, number(chain['root_owner_slot']))
-                    cls = _cached_class_name(graph, root, cache)
-                    if cache is not None:
-                        cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
-                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                    raise
-                except Exception:
-                    continue
+                    graph = DiscoveryPacket(io, session.module_base)
+                    try:
+                        chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
+                        root_addr = number(chain['root'])
+                        holder_addr = number(chain['holder']) if 'holder' in chain else None
+                        if cache is not None:
+                            prev_root = cache.resource_roots.get(res)
+                            prev_holder = cache.resource_holders.get(res)
+                            if ((prev_root is not None and prev_root != root_addr)
+                                    or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
+                                cache.invalidate_resource(res, clear_traits=True)
+                            cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
+                            if cached_cls is not None and cached_cls not in _SURVIVAL_HUD_APP_CLASSES:
+                                continue
+                        root = graph.from_display(root_addr, number(chain['root_owner_slot']))
+                        cls = _cached_class_name(graph, root, cache)
+                        if cache is not None:
+                            cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
+                    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                        raise
+                    except Exception:
+                        scan_clean = False
+                        continue
 
-                if cls == 'InterdictionApp' and not found_interdiction:
-                    found_interdiction = True
-                    if cache is not None and cache.survival_component_index is None:
-                        cache.survival_component_index = comp_idx
-                    (
-                        interdiction_active,
-                        interdiction_escape_progress,
-                        interdiction_tether_progress,
-                    ) = _read_interdiction_app(graph, root, cache)
-                elif cls == 'CockpitFuelScoopGaugeApp' and not found_scoop:
-                    found_scoop = True
-                    if cache is not None and cache.survival_component_index is None:
-                        cache.survival_component_index = comp_idx
-                    (
-                        fuel_scoop_active,
-                        fuel_scoop_active_text,
-                        fuel_scoop_rate_text,
-                        fuel_scoop_heat_text,
-                        fuel_scoop_heat_value,
-                        fuel_scoop_pace,
-                    ) = _read_fuel_scoop_gauge_app(graph, root, cache)
-                elif cls == 'NotificationsApp' and not found_notifs:
-                    found_notifs = True
-                    if cache is not None and cache.survival_component_index is None:
-                        cache.survival_component_index = comp_idx
-                    notifications = _read_notifications_app(graph, root, cache)
-                elif cls == 'CockpitInfoPanelApp' and not found_info:
-                    found_info = True
-                    if cache is not None:
-                        cache.survival_component_index = comp_idx
-                    content = None
-                    for fld in ('content', '_content'):
-                        content = _read_reference_fast(graph, root, fld, cache)
-                        if content is not None:
-                            break
-                    if content is not None and content.get('own_visible') is not False:
-                        hyperspace_info = _read_hyperspace_timer_info(graph, content, cache)
+                    if _apply_survival_root(cls, graph, root):
+                        fast_targets.append({
+                            'comp_idx': comp_idx, 'res': res, 'node_addr': number(row['node']),
+                            'mgr': mgr, 'expected_root': root_addr, 'expected_holder': holder_addr,
+                            'expected_cls': cls,
+                        })
+                        if cache is not None:
+                            if cls == 'CockpitInfoPanelApp' or cache.survival_component_index is None:
+                                cache.survival_component_index = comp_idx
+            if cache is not None and all_settled and scan_clean and fast_targets:
+                missing_opt = not (found_interdiction and found_scoop and found_notifs and found_info)
+                entry = capture_hud_fast_entry(
+                    io, session.module_base, registry, fast_targets,
+                    all_settled=all_settled, missing_optional=missing_opt,
+                )
+                if entry is not None:
+                    cache.hud_roots_fast['survival'] = entry
     except BaseException:
         failed = True
         raise

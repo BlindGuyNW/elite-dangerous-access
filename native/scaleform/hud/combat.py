@@ -15,6 +15,12 @@ from native.scaleform.dom import (
     _read_text_ref,
     _safe_from_display,
 )
+from native.scaleform.hud._fast_root import (
+    _batch_fields,
+    _batch_refs,
+    capture_hud_fast_entry,
+    validate_hud_roots_fast,
+)
 from native.scaleform.memory import (
     _cached_class_name,
     _read_field_fast,
@@ -102,15 +108,33 @@ def _read_weapon_slot_item(
     cache: UISessionCache | None,
 ) -> WeaponSlotSnapshot | None:
     """Extract a WeaponSlotSnapshot from a CockpitHUDRingApp Hardpoint or UtilityHardpoint."""
-    for h_fld in ('_hiding', 'components:UtilityItem::_hiding'):
-        if _read_field_fast(graph, slot_obj, h_fld, 'boolean', cache) is True:
-            return None
+    hide_vals = _batch_fields(
+        graph, slot_obj,
+        (('_hiding', 'boolean'), ('components:UtilityItem::_hiding', 'boolean')),
+        cache, single_fn=_read_field_fast,
+    )
+    if hide_vals.get('_hiding') is True or hide_vals.get('components:UtilityItem::_hiding') is True:
+        return None
+
+    slot_specs: list[tuple[str, str]] = [
+        ('_activeSide', 'int32'),
+        ('components:ArcItem::_activeSide', 'int32'),
+        ('components:UtilityItem::_activeSide', 'int32'),
+        ('_currentStatus', 'int32'),
+        ('components:UtilityItem::_currentStatus', 'int32'),
+        ('_blockedByUIMode', 'boolean'),
+        ('_analysisMode', 'boolean'),
+        ('components:ArcItem::_analysisMode', 'boolean'),
+    ]
+    if is_utility:
+        slot_specs.append(('_initialised', 'boolean'))
+    svals = _batch_fields(graph, slot_obj, tuple(slot_specs), cache, single_fn=_read_field_fast)
 
     # Active side: 0=COMP_SIDE_LEFT, 1=COMP_SIDE_RIGHT
     side: str | None = None
     side_raw: int | None = None
     for s_fld in ('_activeSide', 'components:ArcItem::_activeSide', 'components:UtilityItem::_activeSide'):
-        sv = _read_field_fast(graph, slot_obj, s_fld, 'int32', cache)
+        sv = svals.get(s_fld)
         if type(sv) is int:
             side_raw = sv
             if sv == 0:
@@ -124,7 +148,7 @@ def _read_weapon_slot_item(
     # status=0, no status string) are skipped before expensive wrapper/text walks.
     status_code: int | None = None
     for c_fld in ('_currentStatus', 'components:UtilityItem::_currentStatus'):
-        cv = _read_field_fast(graph, slot_obj, c_fld, 'int32', cache)
+        cv = svals.get(c_fld)
         if type(cv) is int:
             status_code = cv
             break
@@ -136,12 +160,13 @@ def _read_weapon_slot_item(
         and side_raw not in (0, 1)
         and status_code in (None, 0)
         and status_text is None
-        and _read_field_fast(graph, slot_obj, '_initialised', 'boolean', cache) is False
+        and svals.get('_initialised') is False
     ):
         return None
 
-    lhs_ref = _read_reference_fast(graph, slot_obj, 'lhs', cache)
-    rhs_ref = _read_reference_fast(graph, slot_obj, 'rhs', cache)
+    side_map = _batch_refs(graph, slot_obj, ('lhs', 'rhs'), cache, single_fn=_read_reference_fast)
+    lhs_ref = side_map.get('lhs')
+    rhs_ref = side_map.get('rhs')
     if side is None:
         if lhs_ref is not None and lhs_ref.get('own_visible') is True:
             side = 'left'
@@ -189,12 +214,12 @@ def _read_weapon_slot_item(
         status_text = _read_text_ref(graph, slot_obj, 'statusWrapper', cache)
 
     # UI-mode blocking & analysis mode
-    blocked_raw = _read_field_fast(graph, slot_obj, '_blockedByUIMode', 'boolean', cache)
+    blocked_raw = svals.get('_blockedByUIMode')
     blocked_by_ui_mode = blocked_raw if isinstance(blocked_raw, bool) else root_firegroup_warning
 
     slot_analysis: bool | None = None
     for a_fld in ('_analysisMode', 'components:ArcItem::_analysisMode'):
-        av = _read_field_fast(graph, slot_obj, a_fld, 'boolean', cache)
+        av = svals.get(a_fld)
         if isinstance(av, bool):
             slot_analysis = av
             break
@@ -240,9 +265,13 @@ def _read_cockpit_hud_ring(
     hardpoints: list[WeaponSlotSnapshot] = []
     utilities: list[WeaponSlotSnapshot] = []
 
-    am_val = _read_field_fast(graph, root, '_analysisMode', 'boolean', cache)
+    rvals = _batch_fields(
+        graph, root, (('_analysisMode', 'boolean'), ('_showFiregroupWarning', 'boolean')),
+        cache, single_fn=_read_field_fast,
+    )
+    am_val = rvals.get('_analysisMode')
     analysis_mode = am_val if isinstance(am_val, bool) else None
-    fg_warn = _read_field_fast(graph, root, '_showFiregroupWarning', 'boolean', cache) is True
+    fg_warn = rvals.get('_showFiregroupWarning') is True
     fg_lhs = _read_text_ref(graph, root, 'firegroupLhs', cache)
     fg_rhs = _read_text_ref(graph, root, 'firegroupRhs', cache)
 
@@ -292,7 +321,8 @@ def _read_cockpit_hud_ring(
                 if slot is not None:
                     hardpoints.append(slot)
 
-    arc_ref = _read_reference_fast(graph, root, '_arc', cache)
+    cont_refs = _batch_refs(graph, root, ('_arc', '_utilityContainer'), cache, single_fn=_read_reference_fast)
+    arc_ref = cont_refs.get('_arc')
     if arc_ref is not None and analysis_mode is None:
         arc_am = _read_field_fast(graph, arc_ref, '_analysisMode', 'boolean', cache)
         if isinstance(arc_am, bool):
@@ -302,7 +332,7 @@ def _read_cockpit_hud_ring(
         cont_ref = _read_reference_fast(graph, root, 'container', cache)
         _scan_container(cont_ref, expect_utility=False)
 
-    util_ref = _read_reference_fast(graph, root, '_utilityContainer', cache)
+    util_ref = cont_refs.get('_utilityContainer')
     _scan_container(util_ref, expect_utility=True)
 
     return hardpoints, utilities, analysis_mode, fg_warn, fg_lhs, fg_rhs
@@ -323,8 +353,12 @@ def _read_target_sights(
     missile_locked = False
 
     seen_addrs: set[int] = set()
+    ind_conts = _batch_refs(
+        graph, root, ('_largeIndicators', '_mediumIndicators', '_smallIndicators'),
+        cache, single_fn=_read_reference_fast,
+    )
     for cont_fld in ('_largeIndicators', '_mediumIndicators', '_smallIndicators'):
-        cont_ref = _read_reference_fast(graph, root, cont_fld, cache)
+        cont_ref = ind_conts.get(cont_fld)
         if cont_ref is None or cont_ref.get('own_visible') is False:
             continue
         cont_node = _display_node_for_ref(graph, cont_ref)
@@ -360,14 +394,29 @@ def _read_target_sights(
             if not is_gunsight:
                 continue
 
-            st_val = _read_field_fast(graph, ind_obj, '_state', 'int32', cache)
+            ivars = _batch_fields(
+                graph, ind_obj, (('_state', 'int32'), ('_firing', 'boolean')),
+                cache, single_fn=_read_field_fast,
+            )
+            st_val = ivars.get('_state')
             if type(st_val) is int:
                 if gunsight_state is None or (gunsight_state == 0 and st_val != 0):
                     gunsight_state = st_val
-            if _read_field_fast(graph, ind_obj, '_firing', 'boolean', cache) is True:
+            if ivars.get('_firing') is True:
                 gunsight_firing = True
 
-            cur_ref = _read_reference_fast(graph, ind_obj, '_current', cache)
+            if is_missile:
+                irefs = _batch_refs(
+                    graph, ind_obj, ('_current', 'locking', 'locked'),
+                    cache, single_fn=_read_reference_fast,
+                )
+                cur_ref = irefs.get('_current')
+                locking_ref = irefs.get('locking')
+                locked_ref = irefs.get('locked')
+            else:
+                cur_ref = _read_reference_fast(graph, ind_obj, '_current', cache)
+                locking_ref = None
+                locked_ref = None
             if gunsight_lock_text is None:
                 if cur_ref is not None and cur_ref.get('own_visible') is not False:
                     gunsight_lock_text = _read_text_ref(graph, cur_ref, 'lockText', cache)
@@ -375,8 +424,6 @@ def _read_target_sights(
                     gunsight_lock_text = _read_text_ref(graph, ind_obj, 'lockText', cache)
 
             if is_missile:
-                locking_ref = _read_reference_fast(graph, ind_obj, 'locking', cache)
-                locked_ref = _read_reference_fast(graph, ind_obj, 'locked', cache)
                 if locking_ref is not None and locking_ref.get('own_visible') is True:
                     missile_locking = True
                     if gunsight_lock_text is None:
@@ -446,67 +493,19 @@ def read_combat_hud(
     failed = False
 
     try:
-        registry = read_ui_scheduler_components(
-            io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
-            recheck=False,
+        hud_key = 'combat_all' if include_target_sights else 'combat_ring'
+        fast_hit = validate_hud_roots_fast(
+            io, session.module_base, cache, hud_key,
+            read_chain_fn=_read_resource_chain_fast,
+            class_name_fn=_cached_class_name,
+            packet_cls=DiscoveryPacket,
         )
-        seen: set[int] = set()
-        comps = registry['components']
-        order = list(range(len(comps)))
-        if (cache is not None and cache.combat_component_index is not None
-                and 0 <= cache.combat_component_index < len(comps)):
-            idx0 = cache.combat_component_index
-            order = [idx0] + [i for i in order if i != idx0]
-        for comp_idx in order:
-            if found_ring and (found_sights or not include_target_sights):
-                break
-            comp = comps[comp_idx]
-            group = _read_registered_resources_fast(io, session.module_base, comp)
-            if not group['settled']:
-                continue
-            mgr = number(group['manager'])
-            verified_holders = _validate_group_non_target_holders(
-                io, cache, group['resources'], target_classes, seen,
-            )
-            for row in _sort_resources_for_classes(group['resources'], cache, target_classes):
-                if found_ring and (found_sights or not include_target_sights):
-                    break
-                res = number(row['resource'])
-                if res in seen:
-                    continue
-                seen.add(res)
-                if cache is not None and verified_holders and res in verified_holders:
-                    pre_cls = cache.get_resource_class(res)
-                    if pre_cls is not None and pre_cls not in target_classes:
-                        continue
-                graph = DiscoveryPacket(io, session.module_base)
-                try:
-                    chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
-                    root_addr = number(chain['root'])
-                    holder_addr = number(chain['holder']) if 'holder' in chain else None
-                    if cache is not None:
-                        prev_root = cache.resource_roots.get(res)
-                        prev_holder = cache.resource_holders.get(res)
-                        if ((prev_root is not None and prev_root != root_addr)
-                                or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
-                            cache.invalidate_resource(res, clear_traits=True)
-                        cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
-                        if cached_cls is not None and cached_cls not in target_classes:
-                            continue
-                    root = graph.from_display(root_addr, number(chain['root_owner_slot']))
-                    cls = _cached_class_name(graph, root, cache)
-                    if cache is not None:
-                        cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
-                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                    raise
-                except Exception:
-                    continue
-
-                if cls == 'CockpitHUDRingApp' and not found_ring:
+        if fast_hit is not None:
+            for tgt in fast_hit['targets']:
+                cls_t, graph_t, root_t = tgt['cls'], tgt['graph'], tgt['root']
+                if cls_t == 'CockpitHUDRingApp' and not found_ring:
                     found_ring = True
-                    if cache is not None:
-                        cache.combat_component_index = comp_idx
-                    if root.get('own_visible') is not False:
+                    if root_t.get('own_visible') is not False:
                         (
                             hardpoints,
                             utilities,
@@ -514,13 +513,114 @@ def read_combat_hud(
                             show_firegroup_warning,
                             firegroup_lhs,
                             firegroup_rhs,
-                        ) = _read_cockpit_hud_ring(graph, root, cache)
-                elif include_target_sights and cls == 'TargetSightsApp' and not found_sights:
+                        ) = _read_cockpit_hud_ring(graph_t, root_t, cache)
+                elif include_target_sights and cls_t == 'TargetSightsApp' and not found_sights:
                     found_sights = True
-                    if cache is not None and cache.combat_component_index is None:
-                        cache.combat_component_index = comp_idx
-                    if root.get('own_visible') is not False:
-                        target_sights = _read_target_sights(graph, root, cache)
+                    if root_t.get('own_visible') is not False:
+                        target_sights = _read_target_sights(graph_t, root_t, cache)
+        else:
+            registry = read_ui_scheduler_components(
+                io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
+                recheck=False,
+            )
+            seen: set[int] = set()
+            all_settled = True
+            scan_clean = True
+            fast_targets: list[dict[str, Any]] = []
+            try:
+                io._button_group_meta = {}
+            except Exception:
+                pass
+            comps = registry['components']
+            order = list(range(len(comps)))
+            if (cache is not None and cache.combat_component_index is not None
+                    and 0 <= cache.combat_component_index < len(comps)):
+                idx0 = cache.combat_component_index
+                order = [idx0] + [i for i in order if i != idx0]
+            for comp_idx in order:
+                if found_ring and (found_sights or not include_target_sights):
+                    break
+                comp = comps[comp_idx]
+                group = _read_registered_resources_fast(io, session.module_base, comp)
+                if not group['settled']:
+                    all_settled = False
+                    continue
+                mgr = number(group['manager'])
+                verified_holders = _validate_group_non_target_holders(
+                    io, cache, group['resources'], target_classes, seen,
+                )
+                for row in _sort_resources_for_classes(group['resources'], cache, target_classes):
+                    if found_ring and (found_sights or not include_target_sights):
+                        break
+                    res = number(row['resource'])
+                    if res in seen:
+                        continue
+                    seen.add(res)
+                    if cache is not None and verified_holders and res in verified_holders:
+                        pre_cls = cache.get_resource_class(res)
+                        if pre_cls is not None and pre_cls not in target_classes:
+                            continue
+                    graph = DiscoveryPacket(io, session.module_base)
+                    try:
+                        chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
+                        root_addr = number(chain['root'])
+                        holder_addr = number(chain['holder']) if 'holder' in chain else None
+                        if cache is not None:
+                            prev_root = cache.resource_roots.get(res)
+                            prev_holder = cache.resource_holders.get(res)
+                            if ((prev_root is not None and prev_root != root_addr)
+                                    or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
+                                cache.invalidate_resource(res, clear_traits=True)
+                            cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
+                            if cached_cls is not None and cached_cls not in target_classes:
+                                continue
+                        root = graph.from_display(root_addr, number(chain['root_owner_slot']))
+                        cls = _cached_class_name(graph, root, cache)
+                        if cache is not None:
+                            cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
+                    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                        raise
+                    except Exception:
+                        scan_clean = False
+                        continue
+
+                    if cls == 'CockpitHUDRingApp' and not found_ring:
+                        found_ring = True
+                        fast_targets.append({
+                            'comp_idx': comp_idx, 'res': res, 'node_addr': number(row['node']),
+                            'mgr': mgr, 'expected_root': root_addr, 'expected_holder': holder_addr,
+                            'expected_cls': cls,
+                        })
+                        if cache is not None:
+                            cache.combat_component_index = comp_idx
+                        if root.get('own_visible') is not False:
+                            (
+                                hardpoints,
+                                utilities,
+                                analysis_mode,
+                                show_firegroup_warning,
+                                firegroup_lhs,
+                                firegroup_rhs,
+                            ) = _read_cockpit_hud_ring(graph, root, cache)
+                    elif include_target_sights and cls == 'TargetSightsApp' and not found_sights:
+                        found_sights = True
+                        fast_targets.append({
+                            'comp_idx': comp_idx, 'res': res, 'node_addr': number(row['node']),
+                            'mgr': mgr, 'expected_root': root_addr, 'expected_holder': holder_addr,
+                            'expected_cls': cls,
+                        })
+                        if cache is not None and cache.combat_component_index is None:
+                            cache.combat_component_index = comp_idx
+                        if root.get('own_visible') is not False:
+                            target_sights = _read_target_sights(graph, root, cache)
+            if cache is not None and all_settled and scan_clean and fast_targets:
+                missing_opt = not (found_ring and (found_sights or not include_target_sights))
+                entry = capture_hud_fast_entry(
+                    io, session.module_base, registry, fast_targets,
+                    all_settled=all_settled, missing_optional=missing_opt,
+                )
+                if entry is not None:
+                    cache.hud_roots_fast[hud_key] = entry
     except BaseException:
         failed = True
         raise

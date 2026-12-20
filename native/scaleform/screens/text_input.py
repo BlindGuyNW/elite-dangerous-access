@@ -23,6 +23,10 @@ from native.scaleform.memory import (
     _read_string_field_fast,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import (
+    _read_refs_or_child_texts_batch,
+    _read_string_fields_fast,
+)
 
 
 _TEXT_INPUT_NODE_NAMES = frozenset({
@@ -54,8 +58,11 @@ def _is_text_input_control(
     if low_name in _TEXT_INPUT_NODE_NAMES:
         return True
     if obj is not None:
-        if short_cls == 'TextArea' and _read_field_fast(graph, obj, '_editable', 'boolean', cache) is True:
-            return True
+        if short_cls == 'TextArea':
+            tv = _read_fields_fast(graph, obj, (('_editable', 'boolean'), ('_editing', 'boolean')), cache)
+            if tv.get('_editable') is True or tv.get('_editing') is True:
+                return True
+            return False
         if _read_field_fast(graph, obj, '_editing', 'boolean', cache) is True:
             return True
     return False
@@ -138,13 +145,21 @@ def _extract_text_input_context(
     settings_item = _find_ancestor(ancestors, classes=('SettingsItemInputField',))
     if settings_item is None and short_cls == 'SettingsItemInputField':
         settings_item = (node, cls)
+    si_obj: dict | None = None
     if settings_item is not None:
         si_obj = _safe_from_display(graph, settings_item[0])
         if si_obj is not None:
             if _read_field_fast(graph, si_obj, '_displayAsPassword', 'boolean', cache) is True:
                 is_password = True
+            si_strs = _read_string_fields_fast(
+                graph, si_obj, ('_defaultText', '_labelText', '_settingDescription'), cache,
+            )
             if not slot_default:
-                slot_default = _clean_text_token(_read_string_field_fast(graph, si_obj, '_defaultText', cache))
+                slot_default = _clean_text_token(si_strs['_defaultText'])
+        else:
+            si_strs = {}
+    else:
+        si_strs = {}
 
     # 2. Walk the text input's own display subtree, separating live textField from placeholder/warnings/limits.
     typed_direct: str | None = None
@@ -154,17 +169,17 @@ def _extract_text_input_context(
     limit_texts: list[str] = []
 
     if target_obj is not None:
-        for rfld in ('textField', '_inputField'):
-            tf_txt = _read_text_ref(graph, target_obj, rfld, cache)
-            if tf_txt is not None:
-                typed_direct = tf_txt
-                break
-        for wfld in ('warningMessage',):
-            w_txt = _read_text_ref(graph, target_obj, wfld, cache)
-            if w_txt and w_txt not in warning_texts:
-                warning_texts.append(w_txt)
+        t_txts = _read_refs_or_child_texts_batch(
+            graph, target_obj, None,
+            ('textField', '_inputField', 'warningMessage', 'maxCharTextField', 'charLimit'),
+            cache,
+        )
+        typed_direct = t_txts['textField'] if t_txts['textField'] is not None else t_txts['_inputField']
+        w_txt = t_txts['warningMessage']
+        if w_txt and w_txt not in warning_texts:
+            warning_texts.append(w_txt)
         for lfld in ('maxCharTextField', 'charLimit'):
-            l_txt = _read_text_ref(graph, target_obj, lfld, cache)
+            l_txt = t_txts[lfld]
             if l_txt and l_txt not in limit_texts:
                 limit_texts.append(l_txt)
 
@@ -241,15 +256,17 @@ def _extract_text_input_context(
 
     if settings_item is not None:
         si_node, _ = settings_item
-        si_obj = _safe_from_display(graph, si_node)
-        prompt = _read_ref_or_child_text(graph, si_obj, si_node, 'label', cache, max_depth=2)
+        si_txts = _read_refs_or_child_texts_batch(
+            graph, si_obj, si_node, ('label', 'remaingCharacters'), cache, max_depth=2,
+        )
+        prompt = si_txts['label']
         if not prompt and si_obj is not None:
-            prompt = _clean_text_token(_read_string_field_fast(graph, si_obj, '_labelText', cache))
-        rem = _read_ref_or_child_text(graph, si_obj, si_node, 'remaingCharacters', cache, max_depth=2)
+            prompt = _clean_text_token(si_strs.get('_labelText'))
+        rem = si_txts['remaingCharacters']
         if rem and rem not in limit_texts:
             limit_texts.append(rem)
         if si_obj is not None:
-            sdesc = _clean_text_token(_read_string_field_fast(graph, si_obj, '_settingDescription', cache))
+            sdesc = _clean_text_token(si_strs.get('_settingDescription'))
             if sdesc:
                 desc_parts.append(sdesc)
 
@@ -257,16 +274,20 @@ def _extract_text_input_context(
     if cn is not None:
         cn_node, _ = cn
         cn_obj = _safe_from_display(graph, cn_node)
+        cn_flds: list[str] = ['header', 'description']
         if not prompt:
             if node_name == 'shipNameInput':
-                prompt = _read_ref_or_child_text(graph, cn_obj, cn_node, 'nameLabel', cache, max_depth=2)
+                cn_flds.append('nameLabel')
             elif node_name == 'shipIDInput':
-                prompt = (
-                    _read_ref_or_child_text(graph, cn_obj, cn_node, 'idLabel', cache, max_depth=2)
-                    or _read_ref_or_child_text(graph, cn_obj, cn_node, 'carrierIDLabel', cache, max_depth=2)
-                )
+                cn_flds.extend(('idLabel', 'carrierIDLabel'))
+        cn_txts = _read_refs_or_child_texts_batch(graph, cn_obj, cn_node, cn_flds, cache, max_depth=2)
+        if not prompt:
+            if node_name == 'shipNameInput':
+                prompt = cn_txts['nameLabel']
+            elif node_name == 'shipIDInput':
+                prompt = cn_txts['idLabel'] or cn_txts['carrierIDLabel']
         for cfld in ('header', 'description'):
-            ct = _read_ref_or_child_text(graph, cn_obj, cn_node, cfld, cache, max_depth=2)
+            ct = cn_txts[cfld]
             if ct and ct not in desc_parts:
                 desc_parts.append(ct)
 

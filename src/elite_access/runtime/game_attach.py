@@ -10,6 +10,46 @@ from ..i18n import pick, t
 from ..process_control import OwnedProcessHandle, same_identity
 from ..windows import processes
 
+_ORIG_VERIFY_EXECUTABLE = common.verify_executable
+_ORIG_SHA256 = common.sha256
+
+
+def _verify_session_executable(
+    worker: object,
+    path: Path,
+    build_id: str,
+    expected: dict | None = None,
+) -> dict:
+    """Verify executable build ID, reusing stat-validated session cache when unpatched."""
+    if common.verify_executable is not _ORIG_VERIFY_EXECUTABLE or common.sha256 is not _ORIG_SHA256:
+        if expected is None:
+            return common.verify_executable(path, build_id)
+        return common.verify_executable(path, build_id, expected)
+    sig = common.executable_signature(path)
+    if expected is not None and sig != expected:
+        raise RuntimeError(pick(
+            '시험 전후 게임 파일이 변경되었습니다.',
+            'The game executable changed during verification.',
+        ))
+    path_key = str(path)
+    cached = getattr(worker, '_verified_executable_cache', None)
+    if (
+        isinstance(cached, tuple)
+        and len(cached) == 3
+        and cached[0] == path_key
+        and cached[1] == build_id
+        and cached[2] == sig
+    ):
+        return dict(sig)
+    verified_sig = (
+        common.verify_executable(path, build_id)
+        if expected is None
+        else common.verify_executable(path, build_id, expected)
+    )
+    if isinstance(verified_sig, dict):
+        worker._verified_executable_cache = (path_key, build_id, dict(verified_sig))
+    return verified_sig
+
 
 class GameAttachMixin:
     def retained_game(self) -> dict:
@@ -128,7 +168,7 @@ class GameAttachMixin:
                 'Multiple game processes detected; could not select a target to attach to.',
             ))
         game = candidates[0]
-        common.verify_executable(Path(self.install['executable']), self.install['build_id'], self.signature)
+        _verify_session_executable(self, Path(self.install['executable']), self.install['build_id'], self.signature)
         self.owned_handle = OwnedProcessHandle.attach_readonly(
             game, expected_executable=self.install['executable'],
         )

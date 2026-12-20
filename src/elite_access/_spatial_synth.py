@@ -1,0 +1,123 @@
+"""Pure math and PCM16 WAV synthesis helpers for the 3D spatial compass beacon."""
+from __future__ import annotations
+
+import io
+import math
+import struct
+import wave
+
+
+SAMPLE_RATE = 44100
+DEFAULT_BASE_HZ = 155
+DEFAULT_UPPER_AIR = 0.012
+
+
+def _enhance_near_center_vector(vec: tuple[float, float, float], in_front: bool) -> tuple[float, float, float]:
+    """Gently magnify small front-hemisphere angles so 8-15 deg off-center is unmistakable."""
+    vx, vy, vz = vec
+    if not in_front:
+        return (vx, vy, vz)
+    lat = math.hypot(vx, vz)
+    if lat < 1e-4:
+        return (0.0, 1.0, 0.0)
+    ang = math.acos(max(-1.0, min(1.0, vy)))  # 0 .. pi/2
+    norm = min(1.0, ang / (math.pi * 0.5))
+    boosted_ang = (norm ** 0.72) * (math.pi * 0.5)
+    scale = math.sin(boosted_ang) / lat
+    return (vx * scale, math.cos(boosted_ang), vz * scale)
+
+
+def _elevation_pitch_bend(el_deg: float) -> float:
+    """Non-linear pitch curve (+-38%) so slight up/down angles are immediately distinguishable."""
+    clamped = max(-90.0, min(90.0, float(el_deg)))
+    if abs(clamped) < 0.5:
+        return 1.0
+    sign = 1.0 if clamped > 0.0 else -1.0
+    mag = (abs(clamped) / 90.0) ** 0.72
+    return max(0.68, min(1.42, 1.0 + sign * mag * 0.38))
+
+
+def _encode_wav_mono(samples: list[float], *, sample_rate: int = SAMPLE_RATE, peak_target: float = 0.78) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, 'wb') as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        peak = max((abs(s) for s in samples), default=1.0) or 1.0
+        scale = peak_target / peak
+        pcm = bytearray(len(samples) * 2)
+        pack_into = struct.pack_into
+        for idx, s in enumerate(samples):
+            v = max(-1.0, min(1.0, s * scale))
+            pack_into('<h', pcm, idx * 2, int(v * 32767))
+        wf.writeframes(bytes(pcm))
+    return bytes(buf.getvalue())
+
+
+def synth_thick_solid_tone(
+    base_hz: int = DEFAULT_BASE_HZ,
+    *,
+    upper_air: float = DEFAULT_UPPER_AIR,
+    sample_rate: int = SAMPLE_RATE,
+) -> bytes:
+    """Synthesize a seamless 1.0s exact-period thick, rounded harmonic solid tone (A-option)."""
+    n = sample_rate  # 1.0s exact -> every integer frequency completes whole cycles (zero loop seam).
+    two_pi = 2.0 * math.pi
+    harmonics = (
+        (1, 0.70),
+        (2, 0.42),
+        (3, 0.22),
+        (4, 0.11),
+        (5, 0.055),
+        (6, 0.032),
+        (8, upper_air * 1.4),
+        (11, upper_air * 1.0),
+        (15, upper_air * 0.65),
+        (20, upper_air * 0.40),
+    )
+    samples = [0.0] * n
+    f_det1 = base_hz + 1
+    f_det2 = base_hz * 2 - 1
+    for i in range(n):
+        t = i / sample_rate
+        v = 0.22 * math.sin(two_pi * f_det1 * t) + 0.14 * math.sin(two_pi * f_det2 * t)
+        for mult, amp in harmonics:
+            v += amp * math.sin(two_pi * (base_hz * mult) * t)
+        samples[i] = v
+    return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.72)
+
+
+def synth_ascending_two_tone(*, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Synthesize a gentle, low-fatigue warm harmonic alignment chime (G4 -> D5).
+
+    Distinct from the 262 Hz docking triad and 330 Hz horizon beacon, using
+    raised-cosine soft attack/release and rapidly damped upper partials so
+    repeated target locks never cause listening fatigue.
+    """
+    dur = 0.42
+    n = int(sample_rate * dur)
+    samples = [0.0] * n
+    two_pi = 2.0 * math.pi
+    notes = ((0.0, 392.00, 0.19), (0.115, 587.33, 0.29))
+    for start_t, f0, ndur in notes:
+        s0 = int(start_t * sample_rate)
+        sn = int(ndur * sample_rate)
+        att = max(1, int(0.022 * sample_rate))
+        rel = max(1, int(0.095 * sample_rate))
+        for j in range(sn):
+            idx = s0 + j
+            if idx >= n:
+                break
+            t = j / sample_rate
+            env = math.exp(-4.2 * t)
+            if j < att:
+                env *= 0.5 * (1.0 - math.cos(math.pi * j / att))
+            elif j > sn - rel:
+                env *= 0.5 * (1.0 - math.cos(math.pi * (sn - j) / rel))
+            v = (
+                0.86 * math.sin(two_pi * f0 * t)
+                + 0.11 * math.exp(-8.0 * t) * math.sin(two_pi * f0 * 2.0 * t)
+                + 0.025 * math.exp(-14.0 * t) * math.sin(two_pi * f0 * 3.0 * t)
+            )
+            samples[idx] += v * env
+    return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.62)

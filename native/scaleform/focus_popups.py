@@ -20,36 +20,38 @@ from native.scaleform.labels import POPUP_LABELS, _short_class_name
 from native.scaleform.memory import (
     _bulk_cache_catalog,
     _cached_class_name,
+    _display_node_with_name,
     _read_field_fast,
     _read_fields_fast,
     _read_plain_ref_ptr,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import _batch_from_display, _read_refs_or_child_texts_batch
 from native.scaleform.screens.cockpit_panels import _read_fire_group_column_labels
 
 
-def _read_hud_popup_focused_as3(
+def _read_hud_popup_focused_ref(
     graph: DiscoveryPacket,
     popup_obj: dict,
     cache: UISessionCache | None,
     *,
     handler_field: str = 'inputHandler',
-) -> int | None:
-    """Resolve inputHandler/_focusInputHandler._focusedItem AS3 pointer (ListLinearFocusInputHandler)."""
+) -> tuple[int | None, int | None]:
+    """Resolve (focused_as3, owner_slot) from inputHandler/_focusInputHandler._focusedItem."""
     if not hasattr(graph, 'ensure_catalog'):
         try:
             ih = graph.reference(popup_obj, handler_field)
             fi = graph.reference(ih, '_focusedItem')
-            return fi.get('as3') if isinstance(fi, dict) else None
+            return (fi.get('as3') if isinstance(fi, dict) else None), None
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
             raise
         except Exception:
-            return None
+            return None, None
     ih_res = _read_plain_ref_ptr(
         graph, popup_obj['as3'], popup_obj['owner_slot'], popup_obj['traits'], handler_field, cache,
     )
     if ih_res is None:
-        return None
+        return None, None
     ih_ptr, ih_slot = ih_res
     try:
         from native.as3_catalog import catalog_slots
@@ -61,10 +63,12 @@ def _read_hud_popup_focused_as3(
         elif cache is not None and ih_traits in cache.cataloged_traits:
             fi_off = None
         else:
+            read_many_fn = getattr(graph.io, 'read_many', None)
             cat = catalog_slots(
                 graph.io.read, build_id=BUILD_ID, instance=ih_ptr,
                 instance_owner_slot=ih_slot, traits=ih_traits,
                 max_depth=12, max_slots=256, read_values=False,
+                read_many=read_many_fn if callable(read_many_fn) else None,
             )
             if cache is not None:
                 _bulk_cache_catalog(ih_traits, cat, cache)
@@ -78,14 +82,28 @@ def _read_hud_popup_focused_as3(
                     if fi_off is not None:
                         break
         if fi_off is None:
-            return None
+            return None, None
         raw = graph.io.read(ih_ptr + fi_off, 8, ih_slot, ih_ptr, fi_off + 8)
         fi_ptr = struct.unpack('<Q', raw)[0] & ~3
-        return fi_ptr if fi_ptr else None
+        return (fi_ptr, ih_ptr + fi_off) if fi_ptr else (None, None)
     except (NativeReadError, UIReadAborted, PacketAnchorChanged):
         raise
     except Exception:
-        return None
+        return None, None
+
+
+def _read_hud_popup_focused_as3(
+    graph: DiscoveryPacket,
+    popup_obj: dict,
+    cache: UISessionCache | None,
+    *,
+    handler_field: str = 'inputHandler',
+) -> int | None:
+    """Resolve inputHandler/_focusInputHandler._focusedItem AS3 pointer (ListLinearFocusInputHandler)."""
+    fi_ptr, _slot = _read_hud_popup_focused_ref(
+        graph, popup_obj, cache, handler_field=handler_field,
+    )
+    return fi_ptr
 
 
 
@@ -105,11 +123,113 @@ def _read_module_management_popup_title(
     cache: UISessionCache | None,
 ) -> str | None:
     """Read ModuleManagementPopup moduleLabel + moduleSubLabel as a concise popup title."""
-    mlbl = _read_ref_or_child_text(graph, popup_obj, node, 'moduleLabel', cache, max_depth=2)
-    mslbl = _read_ref_or_child_text(graph, popup_obj, node, 'moduleSubLabel', cache, max_depth=2)
+    vals = _read_refs_or_child_texts_batch(
+        graph, popup_obj, node, ('moduleLabel', 'moduleSubLabel'), cache, max_depth=2,
+    )
+    mlbl = vals['moduleLabel']
+    mslbl = vals['moduleSubLabel']
     if mlbl and mslbl and mslbl.casefold() != mlbl.casefold():
         return f'{mlbl}, {mslbl}'
     return mlbl or mslbl
+
+
+def _resolve_popup_focused_entry_o1(
+    graph: DiscoveryPacket,
+    node: dict,
+    *,
+    focused_as3: int,
+    fi_slot: int,
+    root_anc: tuple[tuple[dict, str | None], ...],
+    cache: UISessionCache | None,
+) -> tuple[int | None, dict, dict, str | None, tuple[tuple[dict, str | None], ...]] | None:
+    """O(1) jump from ListLinearFocusInputHandler._focusedItem directly to its display node under popup."""
+    if not hasattr(graph, 'instance'):
+        return None
+    try:
+        iobj = graph.instance(focused_as3, fi_slot)
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        return None
+    if not isinstance(iobj, dict) or iobj.get('own_visible') is False:
+        return None
+    disp = iobj.get('display')
+    if type(disp) is not int or disp <= 0 or disp == node['address']:
+        return None
+
+    path_nodes: list[dict] = []
+    cur_addr = disp
+    seen_up: set[int] = set()
+    reached = False
+    while cur_addr and len(path_nodes) < 8:
+        if cur_addr == node['address']:
+            reached = True
+            break
+        if cur_addr in seen_up or (cur_addr & 7):
+            break
+        seen_up.add(cur_addr)
+        if cur_addr in graph.nodes:
+            cnode = _display_node_with_name(graph, cur_addr, path=[])
+        elif path_nodes and hasattr(graph, 'display'):
+            try:
+                cnode = graph.display(cur_addr, path_nodes[-1]['address'] + 0x38)
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                break
+            if 'name' not in cnode:
+                cnode = _display_node_with_name(graph, cur_addr, path=[])
+        else:
+            break
+        if cnode.get('own_visible') is False or cnode.get('kind') != 'container':
+            break
+        path_nodes.append(cnode)
+        cur_addr = cnode.get('parent') or 0
+
+    if not reached or not path_nodes:
+        return None
+
+    inode = path_nodes[0]
+    try:
+        icls = _cached_class_name(graph, iobj, cache)
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        icls = None
+
+    inter = list(reversed(path_nodes[1:]))
+    inter_ancs: list[tuple[dict, str | None]] = []
+    if inter:
+        inter_objs = _batch_from_display(graph, inter)
+        for mnode, mobj in zip(inter, inter_objs):
+            mcls: str | None = None
+            if mobj is not None:
+                try:
+                    mcls = _cached_class_name(graph, mobj, cache)
+                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                    raise
+                except Exception:
+                    mcls = None
+            inter_ancs.append((mnode, mcls))
+    ianc = root_anc + tuple(inter_ancs)
+
+    peer_idx: int | None = None
+    parent_node = inter[-1] if inter else node
+    try:
+        sibs = graph.menu.children(parent_node)[:32]
+        vis_cont_idx = 0
+        for ch in sibs:
+            if ch.get('own_visible') is False or ch.get('kind') != 'container':
+                continue
+            if ch['address'] == inode['address']:
+                peer_idx = vis_cont_idx
+                break
+            vis_cont_idx += 1
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        peer_idx = None
+    return peer_idx, inode, iobj, icls, ianc
 
 
 def _check_hud_popup_focus(
@@ -136,7 +256,7 @@ def _check_hud_popup_focus(
     ModuleManagementPopup (_inputHandler), RefineryBinsPanel (_focusInputHandler), and
     HorizontalScrollingList (_ListLinearFocusInputHandler).
     """
-    focused_as3 = _read_hud_popup_focused_as3(
+    focused_as3, focused_slot = _read_hud_popup_focused_ref(
         graph, popup_obj, cache, handler_field=handler_field,
     )
 
@@ -149,53 +269,78 @@ def _check_hud_popup_focus(
             if mm_title:
                 next_popup_label = mm_title
         elif short_cls == 'PopUp':
-            p_title = (
-                _read_ref_or_child_text(graph, popup_obj, node, 'title', cache, max_depth=2)
-                or _read_ref_or_child_text(graph, popup_obj, node, 'category', cache, max_depth=2)
+            p_vals = _read_refs_or_child_texts_batch(
+                graph, popup_obj, node, ('title', 'category'), cache, max_depth=2,
             )
+            p_title = p_vals['title'] or p_vals['category']
             if p_title:
                 next_popup_label = p_title
 
         node_cls = _cached_class_name(graph, popup_obj, cache)
         root_anc = ancestors + ((node, node_cls),)
-        queue: list[tuple[dict, tuple[tuple[dict, str | None], ...], int | None]] = [(node, ancestors, None)]
-        seen: set[int] = set()
         matched_entry: tuple[int | None, dict, dict, str | None, tuple[tuple[dict, str | None], ...]] | None = None
-        while queue and len(seen) < 160:
-            cur, cur_anc, peer_idx = queue.pop(0)
-            addr = cur['address']
-            if addr in seen or cur.get('own_visible') is False:
-                continue
-            seen.add(addr)
-            cur_cls: str | None = node_cls if addr == node['address'] else None
-            if addr != node['address'] and cur.get('kind') == 'container':
-                try:
-                    co = graph.from_display(addr, cur['owner_slot'])
-                    cur_cls = _cached_class_name(graph, co, cache)
-                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                    raise
-                except Exception:
-                    co, cur_cls = None, None
-                if co is not None and co.get('as3') == focused_as3:
-                    matched_entry = (peer_idx, cur, co, cur_cls, cur_anc)
-                    break
-            if cur.get('kind') == 'container':
-                next_anc = root_anc if addr == node['address'] else (cur_anc + ((cur, cur_cls),))
-                try:
-                    children = graph.menu.children(cur)[:32]
-                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                    raise
-                except Exception:
-                    children = ()
-                vis_cont_idx = 0
-                for ch in children:
-                    if ch['address'] in seen or ch.get('own_visible') is False:
+        if focused_slot is not None:
+            matched_entry = _resolve_popup_focused_entry_o1(
+                graph, node, focused_as3=focused_as3, fi_slot=focused_slot,
+                root_anc=root_anc, cache=cache,
+            )
+        if matched_entry is None:
+            queue: list[tuple[dict, tuple[tuple[dict, str | None], ...], int | None]] = [(node, ancestors, None)]
+            seen: set[int] = set()
+            while queue and len(seen) < 160:
+                frontier: list[tuple[dict, tuple[tuple[dict, str | None], ...], int | None]] = []
+                while queue and len(seen) < 160:
+                    cur, cur_anc, peer_idx = queue.pop(0)
+                    addr = cur['address']
+                    if addr in seen or cur.get('own_visible') is False:
                         continue
-                    ch_idx: int | None = None
-                    if ch.get('kind') == 'container':
-                        ch_idx = vis_cont_idx
-                        vis_cont_idx += 1
-                    queue.append((ch, next_anc, ch_idx))
+                    seen.add(addr)
+                    frontier.append((cur, cur_anc, peer_idx))
+                if not frontier:
+                    break
+                cont_targets = [
+                    (idx, cur) for idx, (cur, _anc, _p) in enumerate(frontier)
+                    if cur['address'] != node['address'] and cur.get('kind') == 'container'
+                ]
+                batch_objs: dict[int, dict | None] = {}
+                if cont_targets:
+                    resolved_objs = _batch_from_display(graph, [cur for _i, cur in cont_targets])
+                    for (idx, _cur), co in zip(cont_targets, resolved_objs):
+                        batch_objs[idx] = co
+                for idx, (cur, cur_anc, peer_idx) in enumerate(frontier):
+                    addr = cur['address']
+                    cur_cls: str | None = node_cls if addr == node['address'] else None
+                    if idx in batch_objs:
+                        co = batch_objs[idx]
+                        if co is not None:
+                            try:
+                                cur_cls = _cached_class_name(graph, co, cache)
+                            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                                raise
+                            except Exception:
+                                cur_cls = None
+                        if co is not None and co.get('as3') == focused_as3:
+                            matched_entry = (peer_idx, cur, co, cur_cls, cur_anc)
+                            break
+                    if cur.get('kind') == 'container':
+                        next_anc = root_anc if addr == node['address'] else (cur_anc + ((cur, cur_cls),))
+                        try:
+                            children = graph.menu.children(cur)[:32]
+                        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                            raise
+                        except Exception:
+                            children = ()
+                        vis_cont_idx = 0
+                        for ch in children:
+                            if ch['address'] in seen or ch.get('own_visible') is False:
+                                continue
+                            ch_idx: int | None = None
+                            if ch.get('kind') == 'container':
+                                ch_idx = vis_cont_idx
+                                vis_cont_idx += 1
+                            queue.append((ch, next_anc, ch_idx))
+                if matched_entry is not None:
+                    break
 
         if matched_entry is None:
             return None
@@ -279,38 +424,56 @@ def _check_hud_popup_focus(
     seen_hp: set[int] = set()
     title_label = POPUP_LABELS['HUDPopup'] if (popup_label is None or is_generic_popup) else popup_label
     while queue_hp and len(seen_hp) < 160:
-        cur = queue_hp.pop(0)
-        addr = cur['address']
-        if addr in seen_hp or cur.get('own_visible') is False:
-            continue
-        seen_hp.add(addr)
-        if addr != node['address']:
-            if cur.get('name') == 'title':
-                t_texts, _ = _order_and_clean_texts(_collect_named_texts(graph, cur, max_nodes=8))
-                if t_texts:
-                    title_label = t_texts[0]
+        frontier_hp: list[dict] = []
+        while queue_hp and len(seen_hp) < 160:
+            cur = queue_hp.pop(0)
+            addr = cur['address']
+            if addr in seen_hp or cur.get('own_visible') is False:
+                continue
+            seen_hp.add(addr)
+            frontier_hp.append(cur)
+        if not frontier_hp:
+            break
+        hp_targets = [
+            (idx, cur) for idx, cur in enumerate(frontier_hp)
+            if cur['address'] != node['address'] and cur.get('kind') == 'container'
+        ]
+        hp_objs: dict[int, dict | None] = {}
+        if hp_targets:
+            resolved_hp = _batch_from_display(graph, [cur for _i, cur in hp_targets])
+            for (idx, _cur), co in zip(hp_targets, resolved_hp):
+                hp_objs[idx] = co
+        for idx, cur in enumerate(frontier_hp):
+            addr = cur['address']
+            if addr != node['address']:
+                if cur.get('name') == 'title':
+                    t_texts, _ = _order_and_clean_texts(_collect_named_texts(graph, cur, max_nodes=8))
+                    if t_texts:
+                        title_label = t_texts[0]
+                if idx in hp_objs:
+                    co = hp_objs[idx]
+                    ccls: str | None = None
+                    if co is not None:
+                        try:
+                            ccls = _cached_class_name(graph, co, cache)
+                        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                            raise
+                        except Exception:
+                            ccls = None
+                    if co is not None and _short_class_name(ccls) in ('HUDPopupRadioButton', 'HUDPopupButtonBase', 'HUDPopupButtonLarge'):
+                        items.append((cur, co, ccls or ''))
+                        continue
+                    if co is not None and focused_as3 is not None and co.get('as3') == focused_as3 and direct_focused_match is None:
+                        direct_focused_match = (cur, co, ccls or '')
             if cur.get('kind') == 'container':
                 try:
-                    co = graph.from_display(addr, cur['owner_slot'])
-                    ccls = _cached_class_name(graph, co, cache)
+                    for ch in graph.menu.children(cur)[:32]:
+                        if ch['address'] not in seen_hp:
+                            queue_hp.append(ch)
                 except (NativeReadError, UIReadAborted, PacketAnchorChanged):
                     raise
                 except Exception:
-                    co, ccls = None, None
-                if co is not None and _short_class_name(ccls) in ('HUDPopupRadioButton', 'HUDPopupButtonBase', 'HUDPopupButtonLarge'):
-                    items.append((cur, co, ccls))
-                    continue
-                if co is not None and focused_as3 is not None and co.get('as3') == focused_as3 and direct_focused_match is None:
-                    direct_focused_match = (cur, co, ccls or '')
-        if cur.get('kind') == 'container':
-            try:
-                for ch in graph.menu.children(cur)[:32]:
-                    if ch['address'] not in seen_hp:
-                        queue_hp.append(ch)
-            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                raise
-            except Exception:
-                pass
+                    pass
 
     def _build_hp_hit(idx: int | None, inode: dict, icls: str) -> dict[str, Any] | None:
         texts, description = _order_and_clean_texts(_collect_named_texts(graph, inode, max_nodes=24))
@@ -390,12 +553,16 @@ def _check_fire_group_row_focus(
         raise
     except Exception:
         return None
+    cand_children = [
+        ch for ch in children[:24]
+        if ch.get('own_visible') is not False and ch.get('kind') == 'container'
+    ]
+    c_objs = _batch_from_display(graph, cand_children) if cand_children else []
     selectors: list[dict] = []
-    for ch in children[:24]:
-        if ch.get('own_visible') is False or ch.get('kind') != 'container':
+    for ch, cobj in zip(cand_children, c_objs):
+        if cobj is None:
             continue
         try:
-            cobj = graph.from_display(ch['address'], ch['owner_slot'])
             ccls = _short_class_name(_cached_class_name(graph, cobj, cache))
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
             raise

@@ -13,7 +13,6 @@ from native.scaleform.dom import (
     _find_ancestor,
     _read_ref_or_child_node,
     _read_ref_or_child_text,
-    _read_text_ref,
     _safe_from_display,
 )
 from native.scaleform.focus_format import _clean_text_token
@@ -21,10 +20,14 @@ from native.scaleform.labels import _short_class_name
 from native.scaleform.memory import (
     _display_node_with_name,
     _read_fields_fast,
-    _read_reference_fast,
-    _read_string_field_fast,
+    _read_references_fast,
 )
 from native.scaleform.models import UIReadAborted, UISessionCache
+from native.scaleform.screens._batch import (
+    _read_refs_or_child_nodes_batch,
+    _read_refs_or_child_texts_batch,
+    _read_string_fields_fast,
+)
 from native.scaleform.screens.outfitting_helpers import (
     _clean_outfitting_transfer_time,
     _outfitting_panel_matches_focus,
@@ -74,17 +77,24 @@ def _peek_slots_screen_state(
             equip_grp = s_flds.get('_equipGroupID')
 
         if need_item_title:
-            cur_obj, cur_node = _read_ref_or_child_node(graph, s_obj, s_node, 'itemDetails', cache, max_depth=4)
-            if cur_obj is not None or cur_node is not None:
-                cur_vis = (cur_obj.get('own_visible') if cur_obj is not None else None)
-                if cur_vis is None and cur_node is not None:
-                    cur_vis = cur_node.get('own_visible')
-                if cur_vis is not False:
-                    state['current_item_title'] = _read_ref_or_child_text(
-                        graph, cur_obj, cur_node, 'itemTitle', cache, max_depth=3,
-                    )
+            det_nodes = _read_refs_or_child_nodes_batch(
+                graph, s_obj, s_node, ('itemDetails', 'equipItemDetails'), cache, max_depth=4,
+            )
+            cur_obj, cur_node = det_nodes['itemDetails']
+            eq_obj, eq_node = det_nodes['equipItemDetails']
+        else:
+            cur_obj, cur_node = None, None
+            eq_obj, eq_node = _read_ref_or_child_node(graph, s_obj, s_node, 'equipItemDetails', cache, max_depth=4)
 
-        eq_obj, eq_node = _read_ref_or_child_node(graph, s_obj, s_node, 'equipItemDetails', cache, max_depth=4)
+        if cur_obj is not None or cur_node is not None:
+            cur_vis = (cur_obj.get('own_visible') if cur_obj is not None else None)
+            if cur_vis is None and cur_node is not None:
+                cur_vis = cur_node.get('own_visible')
+            if cur_vis is not False:
+                state['current_item_title'] = _read_ref_or_child_text(
+                    graph, cur_obj, cur_node, 'itemTitle', cache, max_depth=3,
+                )
+
         eq_visible = False
         if eq_obj is not None or eq_node is not None:
             eq_vis = (eq_obj.get('own_visible') if eq_obj is not None else None)
@@ -92,15 +102,17 @@ def _peek_slots_screen_state(
                 eq_vis = eq_node.get('own_visible')
             if eq_vis is not False:
                 eq_visible = True
-                state['equip_item_title'] = _read_ref_or_child_text(
-                    graph, eq_obj, eq_node, 'itemTitle', cache, max_depth=3,
-                )
                 if need_equip_actions:
-                    state['equip_action_text'] = _read_ref_or_child_text(
-                        graph, eq_obj, eq_node, 'actionLabel', cache, max_depth=3,
+                    eq_txts = _read_refs_or_child_texts_batch(
+                        graph, eq_obj, eq_node, ('itemTitle', 'actionLabel', 'actionDisabledLabel'),
+                        cache, max_depth=3,
                     )
-                    state['equip_disabled_text'] = _read_ref_or_child_text(
-                        graph, eq_obj, eq_node, 'actionDisabledLabel', cache, max_depth=3,
+                    state['equip_item_title'] = eq_txts['itemTitle']
+                    state['equip_action_text'] = eq_txts['actionLabel']
+                    state['equip_disabled_text'] = eq_txts['actionDisabledLabel']
+                else:
+                    state['equip_item_title'] = _read_ref_or_child_text(
+                        graph, eq_obj, eq_node, 'itemTitle', cache, max_depth=3,
                     )
 
         # Avoid walking titleLabel in normal mode when SlotsScreen already proved _equipCategoryID < 0
@@ -272,15 +284,18 @@ def _peek_shop_item_details(
                     detail_fields: tuple[str, ...] = (only_panel,)
                 else:
                     detail_fields = ('itemDetails', 'equipItemDetails', 'infoBox') if anchor_is_slots_screen else ('infoBox', 'itemDetails')
+                want_slot_ref = include_slot_info and not anchor_is_slots_screen
+                batch_fields = detail_fields + (('selectedSlotInfo',) if want_slot_ref else ())
+                sbs_refs = _read_references_fast(graph, sbs_obj, batch_fields, cache)
                 for dfld in detail_fields:
-                    ref_ib = _read_reference_fast(graph, sbs_obj, dfld, cache)
+                    ref_ib = sbs_refs.get(dfld)
                     if ref_ib and ref_ib.get('own_visible') is not False:
                         ib_obj = ref_ib
                         if ref_ib.get('display') in graph.nodes:
                             ib_node = _display_node_with_name(graph, ref_ib['display'], path=[])
                         break
-                if include_slot_info and not anchor_is_slots_screen:
-                    ref_slot = _read_reference_fast(graph, sbs_obj, 'selectedSlotInfo', cache)
+                if want_slot_ref:
+                    ref_slot = sbs_refs.get('selectedSlotInfo')
                     if ref_slot is not None and ref_slot.get('own_visible') is False:
                         slot_ref_hidden = True
                     elif ref_slot:
@@ -301,8 +316,13 @@ def _peek_shop_item_details(
                 target_detail_names = ('itemDetails', 'equipItemDetails', 'infoBox') if anchor_is_slots_screen else ('infoBox', 'itemDetails')
             max_bfs_depth = 8 if anchor_is_screen else 5
             queue = [(anchor, 0)]
-            while queue and (info_box is None or (include_slot_info and not anchor_is_slots_screen and slot_node is None)):
+            seen_bfs: set[int] = set()
+            while queue and len(seen_bfs) < 96 and (info_box is None or (include_slot_info and not anchor_is_slots_screen and slot_node is None)):
                 cur, cur_d = queue.pop(0)
+                caddr = cur['address']
+                if caddr in seen_bfs or cur.get('own_visible') is False:
+                    continue
+                seen_bfs.add(caddr)
                 cname = cur.get('name') or ''
                 if cname in target_detail_names and info_box is None:
                     info_box = cur
@@ -310,12 +330,12 @@ def _peek_shop_item_details(
                 if include_slot_info and not anchor_is_slots_screen and cname == 'selectedSlotInfo' and slot_node is None:
                     slot_node = cur
                     continue
-                if cur_d >= max_bfs_depth or cname in ('itemMenu', 'itemStatsScrollPane', 'loadoutStats', 'itemSlotMenu'):
+                if cur_d >= max_bfs_depth or cur.get('kind') != 'container' or cname in ('itemMenu', 'itemStatsScrollPane', 'loadoutStats', 'itemSlotMenu'):
                     continue
                 chs = graph.menu.children(cur)[:8]
                 # Visit trailing children first so right-hand VBox / infoBox / itemDetails / selectedSlotInfo come first.
                 for ch in reversed(chs):
-                    if ch.get('own_visible') is not False:
+                    if ch['address'] not in seen_bfs and ch.get('own_visible') is not False:
                         queue.append((ch, cur_d + 1))
             if ib_obj is None and info_box is not None:
                 ib_node = info_box
@@ -333,17 +353,15 @@ def _peek_shop_item_details(
             raw_credits = None
             if slot_obj is not None:
                 try:
-                    raw_slot = _read_text_ref(graph, slot_obj, 'slotSizeLabel', cache)
+                    slot_txts = _read_refs_or_child_texts_batch(
+                        graph, slot_obj, None, ('slotSizeLabel', 'creditsValue'), cache,
+                    )
+                    raw_slot = slot_txts['slotSizeLabel']
+                    raw_credits = slot_txts['creditsValue']
                 except (NativeReadError, UIReadAborted, PacketAnchorChanged):
                     raise
                 except Exception:
-                    raw_slot = None
-                try:
-                    raw_credits = _read_text_ref(graph, slot_obj, 'creditsValue', cache)
-                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                    raise
-                except Exception:
-                    raw_credits = None
+                    raw_slot = raw_credits = None
             if (raw_slot is None or raw_credits is None) and slot_node is not None:
                 try:
                     q_sl = [(slot_node, '', 0)]
@@ -396,11 +414,21 @@ def _peek_shop_item_details(
             except Exception:
                 pass
 
+        # Batch top-level sibling panel refs on ib_obj (itemCost, itemStatsScrollPane/itemStats,
+        # and when not SlotsScreen: slotAvailability, storageStatus).
+        ib_ref_fields: list[str] = ['itemCost', 'itemStatsScrollPane', 'itemStats']
+        if not anchor_is_slots_screen:
+            ib_ref_fields.extend(('slotAvailability', 'storageStatus'))
+        ib_refs = _read_references_fast(graph, ib_obj, ib_ref_fields, cache)
+
         try:
-            item_cost = _read_reference_fast(graph, ib_obj, 'itemCost', cache)
+            item_cost = ib_refs.get('itemCost')
             if item_cost is not None and item_cost.get('own_visible') is not False:
-                result['cost'] = _read_text_ref(graph, item_cost, 'costLabel', cache)
-                result['cost_desc'] = _read_text_ref(graph, item_cost, 'descriptionLabel', cache)
+                cost_txts = _read_refs_or_child_texts_batch(
+                    graph, item_cost, None, ('costLabel', 'descriptionLabel'), cache,
+                )
+                result['cost'] = cost_txts['costLabel']
+                result['cost_desc'] = cost_txts['descriptionLabel']
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
             raise
         except Exception:
@@ -408,21 +436,32 @@ def _peek_shop_item_details(
 
         if not anchor_is_slots_screen:
             try:
-                sa_obj, sa_node = _read_ref_or_child_node(
-                    graph, ib_obj, ib_node, 'slotAvailability', cache, max_depth=3,
-                )
-                if sa_obj is not None or sa_node is not None:
-                    unavail = _read_ref_or_child_text(
-                        graph, sa_obj, sa_node, 'unavailableLabel', cache, max_depth=2,
+                sa_obj = ib_refs.get('slotAvailability')
+                sa_node: dict | None = None
+                if sa_obj is not None:
+                    if sa_obj.get('own_visible') is False:
+                        sa_obj = None
+                    elif sa_obj.get('display') in graph.nodes:
+                        sa_node = _display_node_with_name(graph, sa_obj['display'], path=[])
+                        if sa_node.get('own_visible') is False:
+                            sa_obj, sa_node = None, None
+                elif ib_node is not None:
+                    sa_obj, sa_node = _read_ref_or_child_node(
+                        graph, None, ib_node, 'slotAvailability', cache, max_depth=3,
                     )
+                if sa_obj is not None or sa_node is not None:
+                    sa_txts = _read_refs_or_child_texts_batch(
+                        graph, sa_obj, sa_node,
+                        ('unavailableLabel', 'availableSlotCountLabel', 'emptySlotCountLabel'),
+                        cache, max_depth=2,
+                    )
+                    unavail = sa_txts['unavailableLabel']
                     if unavail:
                         result['slot_unavailable'] = unavail
                     else:
                         avail_parts: list[str] = []
                         for sfld in ('availableSlotCountLabel', 'emptySlotCountLabel'):
-                            sv = _read_ref_or_child_text(
-                                graph, sa_obj, sa_node, sfld, cache, max_depth=2,
-                            )
+                            sv = sa_txts[sfld]
                             if sv and sv not in avail_parts:
                                 avail_parts.append(sv)
                         if avail_parts:
@@ -433,14 +472,27 @@ def _peek_shop_item_details(
                 pass
 
             try:
-                ss_obj, ss_node = _read_ref_or_child_node(
-                    graph, ib_obj, ib_node, 'storageStatus', cache, max_depth=3,
-                )
+                ss_obj = ib_refs.get('storageStatus')
+                ss_node: dict | None = None
+                if ss_obj is not None:
+                    if ss_obj.get('own_visible') is False:
+                        ss_obj = None
+                    elif ss_obj.get('display') in graph.nodes:
+                        ss_node = _display_node_with_name(graph, ss_obj['display'], path=[])
+                        if ss_node.get('own_visible') is False:
+                            ss_obj, ss_node = None, None
+                elif ib_node is not None:
+                    ss_obj, ss_node = _read_ref_or_child_node(
+                        graph, None, ib_node, 'storageStatus', cache, max_depth=3,
+                    )
                 if ss_obj is not None or ss_node is not None:
                     if ss_obj is not None:
-                        st_sys = _clean_text_token(_read_string_field_fast(graph, ss_obj, '_storageSystem', cache))
+                        ss_strs = _read_string_fields_fast(
+                            graph, ss_obj, ('_storageSystem', '_transferTime'), cache,
+                        )
+                        st_sys = _clean_text_token(ss_strs['_storageSystem'])
                         tr_time = _clean_outfitting_transfer_time(
-                            _clean_text_token(_read_string_field_fast(graph, ss_obj, '_transferTime', cache)),
+                            _clean_text_token(ss_strs['_transferTime']),
                         )
                         if st_sys:
                             result['storage_system'] = st_sys
@@ -464,23 +516,20 @@ def _peek_shop_item_details(
                 pass
 
         try:
-            extra_parts: list[str] = []
             fallback_node = ib_node if anchor_is_slots_screen else None
+            detail_txts = _read_refs_or_child_texts_batch(
+                graph, ib_obj, fallback_node,
+                ('additionalInfo', 'effectName', 'effectDescription', 'actionDisabledLabel', 'itemDescription'),
+                cache, max_depth=2,
+            )
+            extra_parts: list[str] = []
             for efld in ('additionalInfo', 'effectName', 'effectDescription', 'actionDisabledLabel'):
-                val = _read_ref_or_child_text(graph, ib_obj, fallback_node, efld, cache, max_depth=2)
+                val = detail_txts[efld]
                 if val and val not in extra_parts:
                     extra_parts.append(val)
             if extra_parts:
                 result['extra'] = ', '.join(extra_parts)
-        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-            raise
-        except Exception:
-            pass
-
-        try:
-            result['item_desc'] = _read_ref_or_child_text(
-                graph, ib_obj, ib_node if anchor_is_slots_screen else None, 'itemDescription', cache, max_depth=2,
-            )
+            result['item_desc'] = detail_txts['itemDescription']
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
             raise
         except Exception:
@@ -489,29 +538,31 @@ def _peek_shop_item_details(
         # Read module specs from itemStatsScrollPane (ShopBrowserScreen) or itemStats (SlotsScreen).
         stats_node: dict | None = None
         for st_fld in ('itemStatsScrollPane', 'itemStats'):
-            try:
-                stats_ref = _read_reference_fast(graph, ib_obj, st_fld, cache)
-                if stats_ref is not None and stats_ref.get('own_visible') is not False and stats_ref.get('display') in graph.nodes:
-                    stats_node = _display_node_with_name(graph, stats_ref['display'], path=[])
+            stats_ref = ib_refs.get(st_fld)
+            if stats_ref is not None and stats_ref.get('own_visible') is not False and stats_ref.get('display') in graph.nodes:
+                stats_node = _display_node_with_name(graph, stats_ref['display'], path=[])
+                if stats_node.get('own_visible') is False:
+                    stats_node = None
+                else:
                     break
-            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                raise
-            except Exception:
-                stats_node = None
 
         if stats_node is None and ib_node is not None:
             try:
                 q_st = [(ib_node, 0)]
-                while q_st and stats_node is None:
+                seen_st: set[int] = set()
+                while q_st and len(seen_st) < 48 and stats_node is None:
                     scur, sd = q_st.pop(0)
+                    saddr = scur['address']
+                    if saddr in seen_st or scur.get('own_visible') is False:
+                        continue
+                    seen_st.add(saddr)
                     if scur.get('name') in ('itemStatsScrollPane', 'itemStats'):
-                        if scur.get('own_visible') is not False:
-                            stats_node = scur
+                        stats_node = scur
                         break
                     if sd >= 6 or scur.get('kind') != 'container':
                         continue
                     for sch in graph.menu.children(scur)[:12]:
-                        if sch.get('own_visible') is not False:
+                        if sch['address'] not in seen_st and sch.get('own_visible') is not False:
                             q_st.append((sch, sd + 1))
             except (NativeReadError, UIReadAborted, PacketAnchorChanged):
                 raise

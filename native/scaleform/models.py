@@ -123,70 +123,139 @@ class UISessionCache:
         self.focus_managers: dict[int, dict[str, Any] | None] = {}
         # Cached verified parent display chains keyed by (holder, parent_display) (re-verified live).
         self.ancestor_chains: dict[tuple[int, int], dict[str, Any]] = {}
+        # Fast-path cached HUD/overlay root metadata keyed by hud_key (validated in hud/_fast_root.py).
+        self.hud_roots_fast: dict[str, dict[str, Any]] = {}
+        # Scoped trait-ownership tracking: root_display -> holder, traits -> {holders}, pending traits -> root.
+        self._root_to_holder: dict[int, int] = {}
+        self._trait_holders: dict[int, set[int]] = {}
+        self._pending_trait_roots: dict[int, set[int]] = {}
+        self._pending_invalidated_holders: set[int] = set()
+        self._pending_unscoped_invalidation: bool = False
 
-    def get_resource_class(
-        self,
-        resource: int,
-        root_addr: int | None = None,
-        holder_addr: int | None = None,
-    ) -> str | None:
-        cls = self.resource_classes.get(resource)
-        if cls is None:
-            return None
-        if root_addr is not None:
-            cached_root = self.resource_roots.get(resource)
-            if cached_root is not None and cached_root != root_addr:
-                return None
+    def bind_trait_owner(self, traits: int, *, holder_addr: int | None = None, root_addr: int | None = None) -> None:
         if holder_addr is not None:
-            cached_holder = self.resource_holders.get(resource)
-            if cached_holder is not None and cached_holder != holder_addr:
-                return None
+            self._trait_holders.setdefault(traits, set()).add(holder_addr)
+        elif root_addr is not None:
+            mapped = self._root_to_holder.get(root_addr)
+            if mapped is not None:
+                self._trait_holders.setdefault(traits, set()).add(mapped)
+            elif traits in self._pending_trait_roots or len(self._pending_trait_roots) < 512:
+                roots = self._pending_trait_roots.setdefault(traits, set())
+                if len(roots) < 64:
+                    roots.add(root_addr)
+
+    def _discard_pending_root(self, target_root: int, bind_holder: int | None = None) -> None:
+        for tr, roots in list(self._pending_trait_roots.items()):
+            if target_root in roots:
+                roots.discard(target_root)
+                if bind_holder is not None:
+                    self._trait_holders.setdefault(tr, set()).add(bind_holder)
+                if not roots:
+                    self._pending_trait_roots.pop(tr, None)
+
+    def _cleanup_unused_root(self, old_root: int | None) -> None:
+        if old_root is not None and old_root not in self.resource_roots.values():
+            self._root_to_holder.pop(old_root, None)
+            self._discard_pending_root(old_root)
+
+    def _drop_hud_roots_for(self, *, resource: int | None = None, holder: int | None = None) -> None:
+        for k in [
+            key for key, entry in self.hud_roots_fast.items()
+            if (resource is not None and resource in entry.get('resources', ()))
+            or (holder is not None and holder in entry.get('holders', ()))
+        ]:
+            self.hud_roots_fast.pop(k, None)
+
+    def _drop_holder_caches(self, holder: int) -> None:
+        self.focus_managers.pop(holder, None)
+        for key in [k for k in self.ancestor_chains if k[0] == holder]:
+            self.ancestor_chains.pop(key, None)
+        self._drop_hud_roots_for(holder=holder)
+
+    def get_resource_class(self, resource: int, root_addr: int | None = None, holder_addr: int | None = None) -> str | None:
+        cls = self.resource_classes.get(resource)
+        if cls is None or (root_addr is not None and self.resource_roots.get(resource) not in (None, root_addr)):
+            return None
+        if holder_addr is not None and self.resource_holders.get(resource) not in (None, holder_addr):
+            return None
         return cls
 
-    def set_resource_class(
-        self,
-        resource: int,
-        cls: str,
-        root_addr: int | None = None,
-        holder_addr: int | None = None,
-    ) -> None:
+    def set_resource_class(self, resource: int, cls: str, root_addr: int | None = None, holder_addr: int | None = None) -> None:
         if not cls:
             return
         if resource not in self.resource_classes and len(self.resource_classes) >= self.MAX_RESOURCE_CLASSES:
-            oldest = next(iter(self.resource_classes))
-            self.resource_classes.pop(oldest, None)
-            self.resource_roots.pop(oldest, None)
-            self.resource_holders.pop(oldest, None)
+            self._evict_resource(next(iter(self.resource_classes)), track_invalidation=False)
+        prev_root, prev_holder = self.resource_roots.get(resource), self.resource_holders.get(resource)
+        if prev_holder is not None and holder_addr != prev_holder:
+            self._drop_holder_caches(prev_holder)
+            self._pending_invalidated_holders.add(prev_holder)
+            self.active_root_fast = None
+            self._drop_hud_roots_for(resource=resource)
+        elif prev_root is not None and root_addr != prev_root:
+            if prev_holder is not None:
+                self._drop_holder_caches(prev_holder)
+                self._pending_invalidated_holders.add(prev_holder)
+            else:
+                self._pending_unscoped_invalidation = True
+            self.active_root_fast = None
+            self._drop_hud_roots_for(resource=resource, holder=prev_holder)
         self.resource_classes[resource] = cls
-        if root_addr is not None:
-            self.resource_roots[resource] = root_addr
-        else:
-            self.resource_roots.pop(resource, None)
-        if holder_addr is not None:
-            self.resource_holders[resource] = holder_addr
-        else:
-            self.resource_holders.pop(resource, None)
+        for col, val in ((self.resource_roots, root_addr), (self.resource_holders, holder_addr)):
+            col.pop(resource, None) if val is None else col.__setitem__(resource, val)
+        if prev_root is not None and prev_root != root_addr:
+            self._cleanup_unused_root(prev_root)
+        if root_addr is not None and holder_addr is not None:
+            self._root_to_holder[root_addr] = holder_addr
+            self._discard_pending_root(root_addr, bind_holder=holder_addr)
+        elif root_addr is not None:
+            self._root_to_holder.pop(root_addr, None)
 
-    def invalidate_traits(self) -> None:
-        """Clear InstanceTraits-keyed caches after SWF unload/reload or LFH recycling."""
-        self.class_names.clear()
-        self.unqualified_traits.clear()
-        self.field_offsets.clear()
-        self.cataloged_traits.clear()
+    def _evict_resource(self, resource: int, *, track_invalidation: bool = True) -> None:
+        old_cls = self.resource_classes.pop(resource, None)
+        old_root, old_holder = self.resource_roots.pop(resource, None), self.resource_holders.pop(resource, None)
+        self._drop_hud_roots_for(resource=resource)
+        if old_holder is not None:
+            if track_invalidation:
+                self._pending_invalidated_holders.add(old_holder)
+            self._drop_holder_caches(old_holder)
+        elif track_invalidation and (old_cls is not None or old_root is not None):
+            self._pending_unscoped_invalidation = True
+        self._cleanup_unused_root(old_root)
+
+    def invalidate_traits(self, holders: set[int] | frozenset[int] | tuple[int, ...] | list[int] | None = None) -> None:
+        """Clear InstanceTraits-keyed caches, scoped to evicted holders when known."""
         self.active_root_fast = None
-        self.focus_managers.clear()
-        self.ancestor_chains.clear()
+        if holders is not None:
+            target_holders = set(holders)
+        else:
+            pending_holders = self._pending_invalidated_holders
+            unscoped = self._pending_unscoped_invalidation
+            self._pending_invalidated_holders, self._pending_unscoped_invalidation = set(), False
+            if unscoped or not pending_holders:
+                self.hud_roots_fast.clear()
+                for col in (self.class_names, self.unqualified_traits, self.field_offsets, self.cataloged_traits,
+                            self.focus_managers, self.ancestor_chains, self._trait_holders, self._pending_trait_roots):
+                    col.clear()
+                return
+            target_holders = pending_holders
+        for h in target_holders:
+            self._drop_holder_caches(h)
+        for k in [key for key, entry in self.hud_roots_fast.items() if not entry.get('holders')]:
+            self.hud_roots_fast.pop(k, None)
+        all_tr = (set(self.class_names) | self.unqualified_traits | self.cataloged_traits
+                  | set(self._trait_holders) | {k[0] for k in self.field_offsets})
+        evicted = {tr for tr in all_tr if not (o := self._trait_holders.get(tr)) or (o & target_holders)}
+        for tr in evicted:
+            self.class_names.pop(tr, None)
+            self.unqualified_traits.discard(tr)
+            self.cataloged_traits.discard(tr)
+            self._trait_holders.pop(tr, None)
+        for k in [k for k in self.field_offsets if k[0] in evicted]:
+            self.field_offsets.pop(k, None)
 
     def invalidate_resource(self, resource: int, *, clear_traits: bool = False) -> None:
-        old_holder = self.resource_holders.get(resource)
-        self.resource_classes.pop(resource, None)
-        self.resource_roots.pop(resource, None)
-        self.resource_holders.pop(resource, None)
+        self._evict_resource(resource)
         self.active_root_fast = None
-        if old_holder is not None:
-            self.focus_managers.pop(old_holder, None)
-            for key in [k for k in self.ancestor_chains if k[0] == old_holder]:
-                self.ancestor_chains.pop(key, None)
         if clear_traits:
             self.invalidate_traits()
 
@@ -194,40 +263,25 @@ class UISessionCache:
         """Remove cached entries for resources no longer registered; return True if any removed."""
         stale = [res for res in self.resource_classes if res not in live_resources]
         for res in stale:
-            old_holder = self.resource_holders.get(res)
-            self.resource_classes.pop(res, None)
-            self.resource_roots.pop(res, None)
-            self.resource_holders.pop(res, None)
-            if old_holder is not None:
-                self.focus_managers.pop(old_holder, None)
-                for key in [k for k in self.ancestor_chains if k[0] == old_holder]:
-                    self.ancestor_chains.pop(key, None)
-        for companion in (self.resource_roots, self.resource_holders):
-            for res in [r for r in companion if r not in live_resources]:
-                companion.pop(res, None)
+            self._evict_resource(res)
+        for res in [r for r in (set(self.resource_roots) | set(self.resource_holders)) if r not in live_resources]:
+            self._evict_resource(res)
         if stale:
             self.active_root_fast = None
+            self.hud_roots_fast.clear()
         return bool(stale)
 
     def clear(self, module_base: int = 0) -> None:
         self.module_base = module_base
-        self.class_names.clear()
-        self.unqualified_traits.clear()
-        self.field_offsets.clear()
-        self.cataloged_traits.clear()
-        self.resource_classes.clear()
-        self.resource_roots.clear()
-        self.resource_holders.clear()
-        self.gauge_component_index = None
-        self.info_component_index = None
-        self.orbital_component_index = None
-        self.combat_component_index = None
-        self.survival_component_index = None
-        self.galaxy_map_labels_component_index = None
-        self.last_active_root_class = None
-        self.active_root_fast = None
-        self.focus_managers.clear()
-        self.ancestor_chains.clear()
+        self._pending_invalidated_holders.clear()
+        self._pending_unscoped_invalidation = False
+        self.hud_roots_fast.clear()
+        self.invalidate_traits()
+        for col in (self.resource_classes, self.resource_roots, self.resource_holders, self._root_to_holder):
+            col.clear()
+        self.gauge_component_index = self.info_component_index = self.orbital_component_index = None
+        self.combat_component_index = self.survival_component_index = None
+        self.galaxy_map_labels_component_index = self.last_active_root_class = None
 
 
 @dataclass(frozen=True)

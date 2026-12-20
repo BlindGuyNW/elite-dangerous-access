@@ -20,6 +20,12 @@ from native.scaleform.dom import (
     _safe_from_display,
 )
 from native.scaleform.focus_format import _clean_text_token, _order_and_clean_texts
+from native.scaleform.hud._fast_root import (
+    _batch_fields,
+    _batch_refs,
+    capture_hud_fast_entry,
+    validate_hud_roots_fast,
+)
 from native.scaleform.labels import POPUP_LABELS, SECTION_LABELS, _short_class_name
 from native.scaleform.memory import (
     _cached_class_name,
@@ -287,17 +293,26 @@ def _read_galaxy_map_item_details(
     item_ui_obj: dict,
     field_name: str,
     cache: UISessionCache | None,
+    *,
+    det_ref: dict | None = None,
 ) -> dict[str, Any] | None:
-    """Read one components::ItemDetails slot (focusedItemDetails/selectedItemDetails/currentItemDetails)."""
-    det = _read_reference_fast(graph, item_ui_obj, field_name, cache)
+    """Read one components::ItemDetails slot (focusedItemDetails/selectedItemDetails)."""
+    det = det_ref if det_ref is not None else _read_reference_fast(graph, item_ui_obj, field_name, cache)
     if det is None:
         return None
-    vis_desired = _read_field_fast(graph, det, '_desiredVisiblity', 'boolean', cache)
+    dvals = _batch_fields(
+        graph,
+        det,
+        (('_desiredVisiblity', 'boolean'), ('_progressAmount', 'number')),
+        cache,
+        single_fn=_read_field_fast,
+    )
+    vis_desired = dvals.get('_desiredVisiblity')
     if vis_desired is False or (vis_desired is None and det.get('own_visible') is False):
         return None
     lbl = _clean_text_token(_read_string_field_fast(graph, det, '_label', cache))
     tip = _clean_text_token(_read_string_field_fast(graph, det, '_tooltipLabel', cache))
-    prog = _read_field_fast(graph, det, '_progressAmount', 'number', cache)
+    prog = dvals.get('_progressAmount')
     if (not lbl or not tip) and det.get('display') in graph.nodes:
         dnode = _display_node_with_name(graph, det['display'], path=[])
         if not lbl:
@@ -317,12 +332,45 @@ def _read_galaxy_map_item_details(
 _GALAXY_MAP_LABELS_CLASSES = frozenset({'GalaxyMapLabelsApp'})
 
 
+def _read_galaxy_map_labels_from_root(
+    graph: DiscoveryPacket,
+    root: dict,
+    cache: UISessionCache | None,
+) -> dict[str, Any] | None:
+    is_open = _read_field_fast(graph, root, '_isOpen', 'boolean', cache)
+    if is_open is False:
+        return None
+    item_ui = _read_reference_fast(graph, root, '_itemUI', cache)
+    if item_ui is None or item_ui.get('own_visible') is False:
+        return None
+    det_refs = _batch_refs(
+        graph, item_ui, ('focusedItemDetails', 'selectedItemDetails'), cache, single_fn=_read_reference_fast,
+    )
+    f_ref = det_refs.get('focusedItemDetails')
+    s_ref = det_refs.get('selectedItemDetails')
+    focused = _read_galaxy_map_item_details(graph, item_ui, 'focusedItemDetails', cache, det_ref=f_ref) if f_ref is not None else None
+    selected = _read_galaxy_map_item_details(graph, item_ui, 'selectedItemDetails', cache, det_ref=s_ref) if s_ref is not None else None
+    if focused is None and selected is None:
+        return None
+    return {'focused': focused, 'selected': selected, 'current': None}
+
+
 def _read_galaxy_map_labels_overlay(
     io,
     module_base: int,
     cache: UISessionCache | None,
 ) -> dict[str, Any] | None:
     """Read focused/selected 3D star/body cards from GalaxyMapLabelsApp._itemUI in the current packet."""
+    fast_hit = validate_hud_roots_fast(
+        io, module_base, cache, 'galaxy_map_labels',
+        read_chain_fn=_read_resource_chain_fast,
+        class_name_fn=_cached_class_name,
+        packet_cls=DiscoveryPacket,
+    )
+    if fast_hit is not None and fast_hit['targets']:
+        tgt = fast_hit['targets'][0]
+        return _read_galaxy_map_labels_from_root(tgt['graph'], tgt['root'], cache)
+
     try:
         registry = read_ui_scheduler_components(
             io.read, io.module_read, build_id=BUILD_ID, module_base=module_base,
@@ -343,6 +391,12 @@ def _read_galaxy_map_labels_overlay(
         order = [idx0] + [i for i in order if i != idx0]
 
     seen: set[int] = set()
+    all_settled = True
+    scan_clean = True
+    try:
+        io._button_group_meta = {}
+    except Exception:
+        pass
     for comp_idx in order:
         comp = comps[comp_idx]
         try:
@@ -350,8 +404,10 @@ def _read_galaxy_map_labels_overlay(
         except (NativeReadError, UIReadAborted, PacketAnchorChanged):
             raise
         except Exception:
+            all_settled = False
             continue
         if not group.get('settled'):
+            all_settled = False
             continue
         mgr = number(group['manager'])
         verified_holders = _validate_group_non_target_holders(
@@ -388,23 +444,29 @@ def _read_galaxy_map_labels_overlay(
             except (NativeReadError, UIReadAborted, PacketAnchorChanged):
                 raise
             except Exception:
+                scan_clean = False
                 continue
             if cls != 'GalaxyMapLabelsApp':
                 continue
             if cache is not None:
                 cache.galaxy_map_labels_component_index = comp_idx
-            is_open = _read_field_fast(graph, root, '_isOpen', 'boolean', cache)
-            if is_open is False:
-                return None
-            item_ui = _read_reference_fast(graph, root, '_itemUI', cache)
-            if item_ui is None or item_ui.get('own_visible') is False:
-                return None
-            focused = _read_galaxy_map_item_details(graph, item_ui, 'focusedItemDetails', cache)
-            selected = _read_galaxy_map_item_details(graph, item_ui, 'selectedItemDetails', cache)
-            current = _read_galaxy_map_item_details(graph, item_ui, 'currentItemDetails', cache)
-            if focused is None and selected is None and current is None:
-                return None
-            return {'focused': focused, 'selected': selected, 'current': current}
+                if all_settled and scan_clean:
+                    entry = capture_hud_fast_entry(
+                        io, module_base, registry,
+                        [{
+                            'comp_idx': comp_idx,
+                            'res': res,
+                            'node_addr': number(row['node']),
+                            'mgr': mgr,
+                            'expected_root': root_addr,
+                            'expected_holder': holder_addr,
+                            'expected_cls': cls,
+                        }],
+                        all_settled=all_settled,
+                    )
+                    if entry is not None:
+                        cache.hud_roots_fast['galaxy_map_labels'] = entry
+            return _read_galaxy_map_labels_from_root(graph, root, cache)
     return None
 
 

@@ -78,6 +78,7 @@ from native.radar_models import (
     radar_local_to_compass_vector,
 )
 from native.singleton_recipes import KNOWN_SINGLETON_VTABLES_BY_BUILD
+from native.sensor_transforms import _read_batch_chunked
 
 
 def _session_identity_matches(session: Any, game: dict[str, Any]) -> tuple[bool, str | None, int | None, str | None]:
@@ -177,15 +178,47 @@ def _parse_radar_inst(
 
     spheres: list[RadarSphere] = []
     small_spheres: list[RadarSphere] = []
+    blips: list[RadarBlip] = []
+    targeted_pos: tuple[float, float, float] | None = None
+
+    sphere_specs: list[tuple[int, str, bool, int, int, tuple[int, int, int, int, int]]] = []
     for off, stride, kind, is_hazard in SPHERE_BUCKETS:
         _cap, cnt, dptr = struct.unpack_from('<QQQ', raw, off)
         if cnt == 0 or cnt > _MAX_SPHERES_PER_BUCKET or not _is_plausible_user_ptr(dptr):
             continue
         n_bytes = int(cnt) * stride
-        bdata = session.read(dptr, n_bytes, radar_inst + off + 16, dptr, n_bytes)
-        if len(bdata) < n_bytes:
+        sphere_specs.append((int(cnt), kind, is_hazard, stride, len(sphere_specs), (dptr, n_bytes, radar_inst + off + 16, dptr, n_bytes)))
+
+    blip_specs: list[tuple[int, int, str, bool, bool, bool, tuple[int, int, int, int, int]]] = []
+    for off, stride, shape, hollow, hardpoints, targeted in BLIP_BUCKETS:
+        _cap, cnt, dptr = struct.unpack_from('<QQQ', raw, off)
+        if cnt == 0 or cnt > _MAX_BLIPS_PER_BUCKET or not _is_plausible_user_ptr(dptr):
             continue
-        for k in range(int(cnt)):
+        n_bytes = int(cnt) * stride
+        blip_specs.append((int(cnt), stride, shape, hollow, hardpoints, targeted, (dptr, n_bytes, radar_inst + off + 16, dptr, n_bytes)))
+
+    bracket_req: tuple[int, int, int, int, int] | None = None
+    _tcap, tcnt, tdptr = struct.unpack_from('<QQQ', raw, RADAR_TARGET_BRACKET_OFFSET)
+    if 0 < tcnt <= 4 and _is_plausible_user_ptr(tdptr):
+        t_bytes = int(tcnt) * RADAR_TARGET_BRACKET_STRIDE
+        bracket_req = (tdptr, t_bytes, radar_inst + RADAR_TARGET_BRACKET_OFFSET + 16, tdptr, t_bytes)
+
+    all_reqs: list[tuple[int, int, int, int, int]] = [item[5] for item in sphere_specs]
+    all_reqs.extend(item[6] for item in blip_specs)
+    if bracket_req is not None:
+        all_reqs.append(bracket_req)
+
+    all_blobs = _read_batch_chunked(session, all_reqs) if all_reqs else []
+    n_sp = len(sphere_specs)
+    n_bl = len(blip_specs)
+    sphere_blobs = all_blobs[:n_sp]
+    blip_blobs = all_blobs[n_sp:n_sp + n_bl]
+    bracket_blob = all_blobs[n_sp + n_bl] if bracket_req is not None else b''
+
+    for (cnt, kind, is_hazard, stride, _idx, req), bdata in zip(sphere_specs, sphere_blobs):
+        if len(bdata) < req[1]:
+            continue
+        for k in range(cnt):
             r, g, b, a, x, y, z, radius = struct.unpack_from('<8f', bdata, k * stride)
             if not (_finite_rgba(r, g, b, a) and _finite_coords(x, y, z, max_abs=_MAX_SPHERE_COORD_ABS)):
                 continue
@@ -213,16 +246,10 @@ def _parse_radar_inst(
             else:
                 spheres.append(entry)
 
-    blips: list[RadarBlip] = []
-    for off, stride, shape, hollow, hardpoints, targeted in BLIP_BUCKETS:
-        _cap, cnt, dptr = struct.unpack_from('<QQQ', raw, off)
-        if cnt == 0 or cnt > _MAX_BLIPS_PER_BUCKET or not _is_plausible_user_ptr(dptr):
+    for (cnt, stride, shape, hollow, hardpoints, targeted, req), bdata in zip(blip_specs, blip_blobs):
+        if len(bdata) < req[1]:
             continue
-        n_bytes = int(cnt) * stride
-        bdata = session.read(dptr, n_bytes, radar_inst + off + 16, dptr, n_bytes)
-        if len(bdata) < n_bytes:
-            continue
-        for k in range(int(cnt)):
+        for k in range(cnt):
             r, g, b, a, x, y, z = struct.unpack_from('<7f', bdata, k * stride)
             if not (_finite_rgba(r, g, b, a) and _finite_coords(x, y, z)):
                 continue
@@ -243,15 +270,10 @@ def _parse_radar_inst(
                 elevation=classify_radar_elevation(x, y, z),
             ))
 
-    targeted_pos: tuple[float, float, float] | None = None
-    _tcap, tcnt, tdptr = struct.unpack_from('<QQQ', raw, RADAR_TARGET_BRACKET_OFFSET)
-    if 0 < tcnt <= 4 and _is_plausible_user_ptr(tdptr):
-        t_bytes = int(tcnt) * RADAR_TARGET_BRACKET_STRIDE
-        tdata = session.read(tdptr, t_bytes, radar_inst + RADAR_TARGET_BRACKET_OFFSET + 16, tdptr, t_bytes)
-        if len(tdata) >= RADAR_TARGET_BRACKET_STRIDE:
-            tr, tg, tb, ta, tx, ty, tz, _tscale = struct.unpack_from('<8f', tdata, 0)
-            if _finite_rgba(tr, tg, tb, ta) and _finite_coords(tx, ty, tz):
-                targeted_pos = (float(tx), float(ty), float(tz))
+    if bracket_req is not None and len(bracket_blob) >= RADAR_TARGET_BRACKET_STRIDE:
+        tr, tg, tb, ta, tx, ty, tz, _tscale = struct.unpack_from('<8f', bracket_blob, 0)
+        if _finite_rgba(tr, tg, tb, ta) and _finite_coords(tx, ty, tz):
+            targeted_pos = (float(tx), float(ty), float(tz))
 
     if targeted_pos is not None and blips and not any(b.targeted for b in blips):
         tx, ty, tz = targeted_pos
@@ -308,6 +330,8 @@ def _read_radar_system(
     session,
     sys_addr: int,
     radar_vt: int,
+    *,
+    cache: RadarBridgeCache | None = None,
 ) -> RadarSnapshot | None:
     fields = session.object_fields(sys_addr, radar_vt, ((RADAR_VIEWS_OFFSET, 16),))
     view_count, views_arr = struct.unpack('<QQ', fields[(RADAR_VIEWS_OFFSET, 16)])
@@ -322,6 +346,150 @@ def _read_radar_system(
     vptrs_raw = session.read(views_arr, view_bytes, sys_addr + RADAR_VIEWS_OFFSET + 8, views_arr, view_bytes)
     if len(vptrs_raw) < view_bytes:
         return None
+
+    # Fast-path hint: validate cached (last_view_idx, last_pair_idx, last_rinst_addr) directly first.
+    if cache is not None:
+        hv = getattr(cache, 'last_view_idx', None)
+        hp = getattr(cache, 'last_pair_idx', None)
+        hr = getattr(cache, 'last_rinst_addr', None)
+        if (
+            isinstance(hv, int)
+            and isinstance(hp, int)
+            and 0 <= hv < n_views
+            and 0 <= hp < _MAX_PAIRS
+            and _is_plausible_user_ptr(hr)
+        ):
+            vptr = struct.unpack_from('<Q', vptrs_raw, hv * 8)[0]
+            if _is_plausible_user_ptr(vptr):
+                vhdr = session.read(vptr + VIEW_PAIRS_OFFSET, 16, views_arr + hv * 8, vptr, VIEW_PAIRS_OFFSET + 16)
+                if len(vhdr) >= 16:
+                    pair_count, pairs_arr = struct.unpack('<QQ', vhdr)
+                    n_pairs = min(int(pair_count), _MAX_PAIRS)
+                    if hp < n_pairs and _is_plausible_user_ptr(pairs_arr):
+                        pair_raw = session.read(
+                            pairs_arr + hp * 16,
+                            16,
+                            vptr + VIEW_PAIRS_OFFSET + 8,
+                            pairs_arr,
+                            (hp + 1) * 16,
+                        )
+                        if len(pair_raw) >= 16:
+                            robj, rinst = struct.unpack('<QQ', pair_raw)
+                            if rinst == hr and _is_plausible_user_ptr(rinst):
+                                inst_reads += 1
+                                raw = session.read(
+                                    rinst,
+                                    RADAR_INST_READ_SIZE,
+                                    pairs_arr + hp * 16 + 8,
+                                    rinst,
+                                    RADAR_INST_READ_SIZE,
+                                )
+                                if len(raw) >= RADAR_INST_READ_SIZE:
+                                    snap = _parse_radar_inst(
+                                        session,
+                                        rinst,
+                                        raw,
+                                        radar_sys_addr=sys_addr,
+                                        radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
+                                        view_count=int(view_count),
+                                        pair_count=int(pair_count),
+                                    )
+                                    if snap.visible:
+                                        return snap
+                                    fallback = snap
+        cache.last_view_idx = None
+        cache.last_pair_idx = None
+        cache.last_rinst_addr = None
+
+    use_batch = (
+        bool(getattr(session, 'supports_read_batch', False))
+        and callable(getattr(session, 'read_batch', None))
+    )
+
+    if use_batch:
+        valid_views: list[tuple[int, int]] = []
+        for i in range(n_views):
+            vptr = struct.unpack_from('<Q', vptrs_raw, i * 8)[0]
+            if _is_plausible_user_ptr(vptr):
+                valid_views.append((i, vptr))
+        if valid_views:
+            vhdr_blobs = _read_batch_chunked(
+                session,
+                [(vptr + VIEW_PAIRS_OFFSET, 16, views_arr + i * 8, vptr, VIEW_PAIRS_OFFSET + 16) for i, vptr in valid_views],
+            )
+            pair_views: list[tuple[int, int, int, int, int]] = []
+            for (i, vptr), vhdr in zip(valid_views, vhdr_blobs):
+                if len(vhdr) < 16:
+                    continue
+                pair_count, pairs_arr = struct.unpack('<QQ', vhdr)
+                if pair_count == 0 or not _is_plausible_user_ptr(pairs_arr):
+                    continue
+                last_pair_count = int(pair_count)
+                n_pairs = min(int(pair_count), _MAX_PAIRS)
+                pair_views.append((i, vptr, int(pair_count), n_pairs, pairs_arr))
+
+            if pair_views:
+                pair_blobs = _read_batch_chunked(
+                    session,
+                    [
+                        (pairs_arr, n_pairs * 16, vptr + VIEW_PAIRS_OFFSET + 8, pairs_arr, n_pairs * 16)
+                        for _i, vptr, _pc, n_pairs, pairs_arr in pair_views
+                    ],
+                )
+                for (i, _vptr, pair_count, n_pairs, pairs_arr), praw in zip(pair_views, pair_blobs):
+                    if inst_reads >= _MAX_RADAR_INST_READS:
+                        break
+                    if len(praw) < n_pairs * 16:
+                        continue
+                    view_inst_reqs: list[tuple[int, int, int, tuple[int, int, int, int, int]]] = []
+                    for j in range(n_pairs):
+                        if inst_reads >= _MAX_RADAR_INST_READS:
+                            break
+                        robj, rinst = struct.unpack_from('<QQ', praw, j * 16)
+                        if not _is_plausible_user_ptr(rinst):
+                            continue
+                        inst_reads += 1
+                        view_inst_reqs.append((
+                            j,
+                            robj,
+                            rinst,
+                            (rinst, RADAR_INST_READ_SIZE, pairs_arr + j * 16 + 8, rinst, RADAR_INST_READ_SIZE),
+                        ))
+                    if not view_inst_reqs:
+                        continue
+                    rinst_blobs = _read_batch_chunked(session, [item[3] for item in view_inst_reqs])
+                    for (j, robj, rinst, _req), raw in zip(view_inst_reqs, rinst_blobs):
+                        if len(raw) < RADAR_INST_READ_SIZE:
+                            continue
+                        snap = _parse_radar_inst(
+                            session,
+                            rinst,
+                            raw,
+                            radar_sys_addr=sys_addr,
+                            radar_obj_addr=robj if _is_plausible_user_ptr(robj) else 0,
+                            view_count=int(view_count),
+                            pair_count=pair_count,
+                        )
+                        if snap.visible:
+                            if cache is not None:
+                                cache.last_view_idx = i
+                                cache.last_pair_idx = j
+                                cache.last_rinst_addr = rinst
+                            return snap
+                        if fallback is None or (
+                            (fallback.raw_blip_count + fallback.raw_sphere_count + fallback.raw_bracket_count) == 0
+                            and (snap.raw_blip_count + snap.raw_sphere_count + snap.raw_bracket_count) > 0
+                        ):
+                            fallback = snap
+        if fallback is not None:
+            return fallback
+        return RadarSnapshot(
+            visible=False,
+            radar_sys_addr=sys_addr,
+            view_count=int(view_count),
+            pair_count=last_pair_count,
+        )
+
     for i in range(n_views):
         vptr = struct.unpack_from('<Q', vptrs_raw, i * 8)[0]
         if not _is_plausible_user_ptr(vptr):
@@ -358,6 +526,10 @@ def _read_radar_system(
                 pair_count=int(pair_count),
             )
             if snap.visible:
+                if cache is not None:
+                    cache.last_view_idx = i
+                    cache.last_pair_idx = j
+                    cache.last_rinst_addr = rinst
                 return snap
             if fallback is None or (
                 (fallback.raw_blip_count + fallback.raw_sphere_count + fallback.raw_bracket_count) == 0
@@ -380,6 +552,8 @@ def _probe_radar_candidate(
     session,
     cand: int,
     radar_vt: int,
+    *,
+    cache: RadarBridgeCache | None = None,
 ) -> RadarSnapshot | None:
     if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False):
         return None
@@ -389,7 +563,7 @@ def _probe_radar_candidate(
     try:
         session.begin(_PACKET_MAX_COMMANDS, 800, fast=True)
         packet_open = True
-        snap = _read_radar_system(session, cand, radar_vt)
+        snap = _read_radar_system(session, cand, radar_vt, cache=cache)
         if snap is None:
             return None
         validated = _end_packet(session)
@@ -413,6 +587,7 @@ def _scan_radar_candidates(
     *,
     skip_addr: int | None = None,
     visible_only: bool = False,
+    cache: RadarBridgeCache | None = None,
 ) -> tuple[int | None, RadarSnapshot | None]:
     if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False):
         return None, None
@@ -430,10 +605,15 @@ def _scan_radar_candidates(
     for cand in plausible:
         if skip_addr is not None and cand == skip_addr:
             continue
-        snap = _probe_radar_candidate(session, cand, radar_vt)
+        probe_cache = RadarBridgeCache() if cache is not None else None
+        snap = _probe_radar_candidate(session, cand, radar_vt, cache=probe_cache)
         if snap is None:
             continue
         if snap.visible:
+            if cache is not None and probe_cache is not None:
+                cache.last_view_idx = probe_cache.last_view_idx
+                cache.last_pair_idx = probe_cache.last_pair_idx
+                cache.last_rinst_addr = probe_cache.last_rinst_addr
             return cand, snap
         if not visible_only and (
             fallback_snap is None
@@ -495,7 +675,7 @@ def read_radar_snapshot(
         if (now - state.last_scan_mono) < state.scan_cooldown_s:
             return None
         state.last_scan_mono = now
-        cand, snap = _scan_radar_candidates(session, radar_vt)
+        cand, snap = _scan_radar_candidates(session, radar_vt, cache=state)
         if cand is not None and snap is not None:
             state.radar_sys_addr = cand
             return _maybe_enrich_with_sensors(session, snap, build_id=bid, cache=state)
@@ -507,7 +687,7 @@ def read_radar_snapshot(
     try:
         session.begin(_PACKET_MAX_COMMANDS, 800, fast=True)
         packet_open = True
-        snap = _read_radar_system(session, sys_addr, radar_vt)
+        snap = _read_radar_system(session, sys_addr, radar_vt, cache=state)
         validated = _end_packet(session)
         packet_open = False
         if not validated:
@@ -542,6 +722,7 @@ def read_radar_snapshot(
                 radar_vt,
                 skip_addr=sys_addr,
                 visible_only=True,
+                cache=state,
             )
             if better_cand is not None and better_snap is not None and better_snap.visible:
                 state.radar_sys_addr = better_cand

@@ -22,6 +22,7 @@ from .constants import (
     _HUD_LTS_PTR_OFF,
     _HUD_READ_SIZE,
     _HUD_SAFE_DISENGAGE_OFF,
+    _HUD_SUBSPANS,
     _HUD_TARGET_DIST_STR_OFF,
     _HUD_TARGET_NAME_OFF,
     _HUD_TARGET_SYSTEM_OFF,
@@ -30,6 +31,7 @@ from .constants import (
     _INFO_BRIDGE_RES_PTR_OFF,
     _INFO_BRIDGE_VT_BY_BUILD,
     _INFO_CTRL_READ_SIZE,
+    _INFO_CTRL_SUBSPANS,
     _INFO_DANGER_VISIBLE_OFF,
     _INFO_FLIGHT_ALERT_OFF,
     _INFO_HEAT_ALERT_OFF,
@@ -53,11 +55,14 @@ from .constants import (
     _LT_TYPE_OFF,
     _MAX_SLAB_SCAN_BYTES,
     _SUB_OFF,
+    _assemble_sparse_buffer,
     _clean_float,
     _clean_opt_float,
+    _decode_cobra_ref_string_raw,
     _parse_distance_token_m,
     _parse_system_name_token,
-    _read_cobra_ref_string,
+    _read_batch_chunked,
+    _read_cobra_ref_strings_batch,
     _rethrow_if_packet_dead,
     decode_cobra_xor_bool,
     decode_cobra_xor_float,
@@ -83,6 +88,8 @@ class CockpitTelemetryMixin:
         ship_entity: int,
         status_hint,
         now_mono: float | None = None,
+        prefetched: dict[str, tuple[int, bytes]] | None = None,
+        prefetched_dep: dict[str, list[bytes]] | None = None,
     ) -> tuple[ShipNavTargetView | None, ShipComputerView | None]:
         ship_computer_view: ShipComputerView | None = None
         # 7. LocationTargetingSystem + CockpitHUD (CockpitDataComponent) -> ShipNavTargetView
@@ -155,26 +162,51 @@ class CockpitTelemetryMixin:
 
         # Read CockpitHUD sub-object (vt=0x531fe28) & CockpitInfoPanelController (vt=0x5320db0)
         # inside CockpitDataComponent slab
+        use_batch = (
+            bool(getattr(session, 'supports_read_batch', False))
+            and callable(getattr(session, 'read_batch', None))
+        )
         hud_vt_rva = _COCKPIT_HUD_VT_BY_BUILD.get(str(build_id))
         info_vt_rva = _COCKPIT_INFO_CTRL_VT_BY_BUILD.get(str(build_id))
         info_bridge_vt_rva = _INFO_BRIDGE_VT_BY_BUILD.get(str(build_id))
         hud_va = 0
         hud_buf: bytes | None = None
         cd_buf_shared: bytes | None = None
+        pre_hud_va = 0
         if hud_vt_rva is not None and 'CockpitDataComponent' in resolved_slabs:
             cd_sp, cd_slab = resolved_slabs['CockpitDataComponent']
             expected_hud_vt = mb + hud_vt_rva
+            pre_hud = prefetched.get('CockpitHUD') if prefetched else None
+            if pre_hud is not None:
+                p_va, cand = pre_hud
+                if (
+                    len(cand) >= _HUD_READ_SIZE
+                    and struct.unpack_from('<Q', cand, 0)[0] == expected_hud_vt
+                    and (not lts_sub_va or struct.unpack_from('<Q', cand, _HUD_LTS_PTR_OFF)[0] == lts_sub_va)
+                ):
+                    hud_va = p_va
+                    hud_buf = cand
+                    pre_hud_va = p_va
             cached_hud = self._comp_slot_cache.get('CockpitHUD')
-            if cached_hud is not None and cached_hud[0] == cd_slab:
+            if hud_buf is None and cached_hud is not None and cached_hud[0] == cd_slab:
                 h_off = cached_hud[1]
                 try:
-                    cand = session.read(
-                        cd_slab + h_off,
-                        _HUD_READ_SIZE,
-                        mb + cd_sp.pool_rva + cd_sp.slab_offset,
-                        cd_slab,
-                        h_off + _HUD_READ_SIZE + 0x200,
-                    )
+                    if use_batch:
+                        span_lim = h_off + _HUD_READ_SIZE + 0x200
+                        owner_slot = mb + cd_sp.pool_rva + cd_sp.slab_offset
+                        chunks = _read_batch_chunked(
+                            session,
+                            [(cd_slab + h_off + off, sz, owner_slot, cd_slab, span_lim) for off, sz in _HUD_SUBSPANS],
+                        )
+                        cand = _assemble_sparse_buffer(_HUD_READ_SIZE, _HUD_SUBSPANS, chunks) or b''
+                    else:
+                        cand = session.read(
+                            cd_slab + h_off,
+                            _HUD_READ_SIZE,
+                            mb + cd_sp.pool_rva + cd_sp.slab_offset,
+                            cd_slab,
+                            h_off + _HUD_READ_SIZE + 0x200,
+                        )
                     if (
                         len(cand) >= _HUD_READ_SIZE
                         and struct.unpack_from('<Q', cand, 0)[0] == expected_hud_vt
@@ -222,17 +254,34 @@ class CockpitTelemetryMixin:
             expected_info_vt = mb + info_vt_rva
             info_va = 0
             info_buf: bytes | None = None
+            pre_info_va = 0
+            pre_info = prefetched.get('CockpitInfoPanelController') if prefetched else None
+            if pre_info is not None:
+                p_va, cand_i = pre_info
+                if len(cand_i) >= _INFO_CTRL_READ_SIZE and struct.unpack_from('<Q', cand_i, 0)[0] == expected_info_vt:
+                    info_va = p_va
+                    info_buf = cand_i
+                    pre_info_va = p_va
             cached_info = self._comp_slot_cache.get('CockpitInfoPanelController')
-            if cached_info is not None and cached_info[0] == cd_slab:
+            if info_buf is None and cached_info is not None and cached_info[0] == cd_slab:
                 i_off = cached_info[1]
                 try:
-                    cand_i = session.read(
-                        cd_slab + i_off,
-                        _INFO_CTRL_READ_SIZE,
-                        mb + cd_sp.pool_rva + cd_sp.slab_offset,
-                        cd_slab,
-                        i_off + _INFO_CTRL_READ_SIZE + 0x200,
-                    )
+                    if use_batch:
+                        span_lim = i_off + _INFO_CTRL_READ_SIZE + 0x200
+                        owner_slot = mb + cd_sp.pool_rva + cd_sp.slab_offset
+                        chunks_i = _read_batch_chunked(
+                            session,
+                            [(cd_slab + i_off + off, sz, owner_slot, cd_slab, span_lim) for off, sz in _INFO_CTRL_SUBSPANS],
+                        )
+                        cand_i = _assemble_sparse_buffer(_INFO_CTRL_READ_SIZE, _INFO_CTRL_SUBSPANS, chunks_i) or b''
+                    else:
+                        cand_i = session.read(
+                            cd_slab + i_off,
+                            _INFO_CTRL_READ_SIZE,
+                            mb + cd_sp.pool_rva + cd_sp.slab_offset,
+                            cd_slab,
+                            i_off + _INFO_CTRL_READ_SIZE + 0x200,
+                        )
                     if len(cand_i) >= _INFO_CTRL_READ_SIZE and struct.unpack_from('<Q', cand_i, 0)[0] == expected_info_vt:
                         info_va = cd_slab + i_off
                         info_buf = cand_i
@@ -303,17 +352,22 @@ class CockpitTelemetryMixin:
                 res_owner_slot = 0
                 bridge_ptr = struct.unpack_from('<Q', info_buf, _INFO_BRIDGE_PTR_OFF)[0]
                 if info_bridge_vt_rva is not None and _is_plausible_user_ptr(bridge_ptr):
-                    try:
-                        b_raw = session.read(bridge_ptr, 0x18, info_va + _INFO_BRIDGE_PTR_OFF, bridge_ptr, 0x40)
-                        if len(b_raw) >= 0x10:
-                            b_vt = struct.unpack_from('<Q', b_raw, 0)[0]
-                            if b_vt == mb + info_bridge_vt_rva:
-                                cand_res = struct.unpack_from('<Q', b_raw, _INFO_BRIDGE_RES_PTR_OFF)[0]
-                                if _is_plausible_user_ptr(cand_res):
-                                    res_addr = cand_res
-                                    res_owner_slot = bridge_ptr + _INFO_BRIDGE_RES_PTR_OFF
-                    except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
-                        _rethrow_if_packet_dead(session, exc)
+                    b_raw = b''
+                    if pre_info_va and info_va == pre_info_va and prefetched_dep and 'bridge_raw' in prefetched_dep:
+                        b_raw = prefetched_dep['bridge_raw'][0]
+                    if len(b_raw) < 0x10:
+                        try:
+                            b_raw = session.read(bridge_ptr, 0x18, info_va + _INFO_BRIDGE_PTR_OFF, bridge_ptr, 0x40)
+                        except (NativeReadError, PacketAnchorChanged, ValueError) as exc:
+                            _rethrow_if_packet_dead(session, exc)
+                            b_raw = b''
+                    if len(b_raw) >= 0x10:
+                        b_vt = struct.unpack_from('<Q', b_raw, 0)[0]
+                        if b_vt == mb + info_bridge_vt_rva:
+                            cand_res = struct.unpack_from('<Q', b_raw, _INFO_BRIDGE_RES_PTR_OFF)[0]
+                            if _is_plausible_user_ptr(cand_res):
+                                res_addr = cand_res
+                                res_owner_slot = bridge_ptr + _INFO_BRIDGE_RES_PTR_OFF
 
                 # Optional pending C++ message queue at +0x1C8 (empty in steady state: 0 extra reads)
                 pending_msgs: list[str] = []
@@ -336,15 +390,15 @@ class CockpitTelemetryMixin:
                     if len(nb) < 0x30:
                         break
                     nxt_node = struct.unpack_from('<Q', nb, 0)[0]
+                    str_reqs = [
+                        (cur_node + s_off, struct.unpack_from('<Q', nb, s_off)[0], 128)
+                        for s_off in (0x18, 0x20, 0x28)
+                    ]
                     parts_m: list[str] = []
-                    for s_off in (0x18, 0x20, 0x28):
-                        sp_ptr = struct.unpack_from('<Q', nb, s_off)[0]
-                        if _is_plausible_user_ptr(sp_ptr):
-                            s_val = _clean_ship_computer_msg(
-                                _read_cobra_ref_string(session, cur_node + s_off, sp_ptr, max_len=128)
-                            )
-                            if s_val and s_val not in parts_m:
-                                parts_m.append(s_val)
+                    for raw_s in _read_cobra_ref_strings_batch(session, str_reqs):
+                        s_val = _clean_ship_computer_msg(raw_s)
+                        if s_val and s_val not in parts_m:
+                            parts_m.append(s_val)
                     if parts_m:
                         pending_msgs.append(' - '.join(parts_m))
                     cur_owner = cur_node
@@ -430,13 +484,28 @@ class CockpitTelemetryMixin:
                 sys_ptr = struct.unpack_from('<Q', hud_buf, _HUD_TARGET_SYSTEM_OFF)[0]
                 dist_ptr = struct.unpack_from('<Q', hud_buf, _HUD_TARGET_DIST_STR_OFF)[0]
                 tok_ptr = struct.unpack_from('<Q', hud_buf, _HUD_TARGET_TYPE_TOKEN_OFF)[0]
-                target_name = _read_cobra_ref_string(session, hud_va + _HUD_TARGET_NAME_OFF, name_ptr, max_len=108)
-                target_system = _parse_system_name_token(
-                    _read_cobra_ref_string(session, hud_va + _HUD_TARGET_SYSTEM_OFF, sys_ptr, max_len=108)
-                )
-                dist_raw = _read_cobra_ref_string(session, hud_va + _HUD_TARGET_DIST_STR_OFF, dist_ptr, max_len=108)
+                if (
+                    pre_hud_va
+                    and hud_va == pre_hud_va
+                    and prefetched_dep
+                    and any(k in prefetched_dep for k in ('hud_name', 'hud_sys', 'hud_dist', 'hud_tok'))
+                ):
+                    target_name = _decode_cobra_ref_string_raw(prefetched_dep['hud_name'][0], 108) if 'hud_name' in prefetched_dep else ''
+                    raw_sys = _decode_cobra_ref_string_raw(prefetched_dep['hud_sys'][0], 108) if 'hud_sys' in prefetched_dep else ''
+                    dist_raw = _decode_cobra_ref_string_raw(prefetched_dep['hud_dist'][0], 108) if 'hud_dist' in prefetched_dep else ''
+                    target_type_token = _decode_cobra_ref_string_raw(prefetched_dep['hud_tok'][0], 108) if 'hud_tok' in prefetched_dep else ''
+                else:
+                    target_name, raw_sys, dist_raw, target_type_token = _read_cobra_ref_strings_batch(
+                        session,
+                        [
+                            (hud_va + _HUD_TARGET_NAME_OFF, name_ptr, 108),
+                            (hud_va + _HUD_TARGET_SYSTEM_OFF, sys_ptr, 108),
+                            (hud_va + _HUD_TARGET_DIST_STR_OFF, dist_ptr, 108),
+                            (hud_va + _HUD_TARGET_TYPE_TOKEN_OFF, tok_ptr, 108),
+                        ],
+                    )
+                target_system = _parse_system_name_token(raw_sys)
                 distance_m = _parse_distance_token_m(dist_raw)
-                target_type_token = _read_cobra_ref_string(session, hud_va + _HUD_TARGET_TYPE_TOKEN_OFF, tok_ptr, max_len=108)
 
                 cruise_approach = bool(decode_cobra_xor_bool(hud_buf, _HUD_CRUISE_APPROACH_OFF))
                 target_closing = bool(decode_cobra_xor_bool(hud_buf, _HUD_SAFE_DISENGAGE_OFF))

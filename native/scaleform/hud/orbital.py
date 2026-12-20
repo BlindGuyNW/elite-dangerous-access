@@ -12,13 +12,18 @@ from native.menu_watch_probe import PacketAnchorChanged
 from native.module_watch import ModuleWatchReads
 from native.scaleform._i18n import _format_degrees, _is_korean, _pick, _t
 from native.scaleform.dom import _display_node_for_ref, _read_text_ref
+from native.scaleform.hud._fast_root import (
+    _batch_fields,
+    _batch_refs,
+    capture_hud_fast_entry,
+    validate_hud_roots_fast,
+)
 from native.scaleform.hud.compass_math import _DISPLAY_GEOM_PTR_OFFSET
 from native.scaleform.labels import _short_class_name
 from native.scaleform.memory import (
     _cached_class_name,
     _io_read_many,
     _read_field_fast,
-    _read_fields_fast,
     _read_number_field,
     _read_reference_fast,
 )
@@ -275,206 +280,273 @@ def read_orbital_hud(
     packet_end = None
     failed = False
 
-    try:
-        registry = read_ui_scheduler_components(
-            io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
-            recheck=False,
+    def _read_orbital_root(graph: DiscoveryPacket, root: dict, root_addr: int) -> None:
+        nonlocal active, pitch_deg, roll_deg, raw_rot_deg, heading_deg
+        nonlocal pitch_sweet_min, pitch_sweet_max, pitch_danger_min, pitch_danger_max
+        nonlocal altitude_text, altitude_ratio, marker_low_text, marker_high_text, gravity_g
+        nonlocal landing_guide_shown, landing_guide_state, suitable_terrain, landing_locked
+        nonlocal pitch_lock_ratio, roll_lock_ratio, landing_feedback
+        nonlocal rate_of_descent_shown, rate_of_descent_danger
+
+        root_node = graph.nodes.get(root_addr, {})
+        is_open = _read_field_fast(graph, root, 'isOpen', 'boolean', cache)
+        if root_node.get('own_visible') is False or is_open is False:
+            active = False
+            return
+
+        ref_names: tuple[str, ...] = (
+            ('attitudeGauge', 'attitudeContainer', 'topGauge')
+            if fast_attitude
+            else ('attitudeGauge', 'attitudeContainer', 'topGauge', 'altimeter', 'landingGuide', 'rateOfDescentGauge')
         )
-        seen: set[int] = set()
-        comps = registry['components']
-        order = list(range(len(comps)))
-        if (cache is not None and cache.orbital_component_index is not None
-                and 0 <= cache.orbital_component_index < len(comps)):
-            idx0 = cache.orbital_component_index
-            order = [idx0] + [i for i in order if i != idx0]
-        for comp_idx in order:
-            comp = comps[comp_idx]
-            if found_orbital:
-                break
-            group = _read_registered_resources_fast(io, session.module_base, comp)
-            if not group['settled']:
-                continue
-            mgr = number(group['manager'])
-            verified_holders = _validate_group_non_target_holders(
-                io, cache, group['resources'], _ORBITAL_HUD_APP_CLASSES, seen,
+        root_refs = _batch_refs(graph, root, ref_names, cache, single_fn=_read_reference_fast)
+
+        # 1. Pitch ladder (attitudeGauge)
+        att_shown = False
+        att_ref = root_refs.get('attitudeGauge')
+        if att_ref is not None and att_ref.get('own_visible') is not False:
+            att_specs: tuple[tuple[str, str], ...] = (
+                (('_shown', 'boolean'), ('_degrees', 'number'))
+                if fast_attitude
+                else (
+                    ('_shown', 'boolean'),
+                    ('_degrees', 'number'),
+                    ('sweetSpotMin', 'int32'),
+                    ('sweetSpotMax', 'int32'),
+                    ('dangerZoneMin', 'int32'),
+                    ('dangerZoneMax', 'int32'),
+                )
             )
-            for row in _sort_resources_for_class(group['resources'], cache, 'OrbitalHudApp'):
-                res = number(row['resource'])
-                if res in seen:
-                    continue
-                seen.add(res)
-                if cache is not None and verified_holders and res in verified_holders:
-                    pre_cls = cache.get_resource_class(res)
-                    if pre_cls is not None and pre_cls != 'OrbitalHudApp':
-                        continue
-                graph = DiscoveryPacket(io, session.module_base)
-                try:
-                    chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
-                    root_addr = number(chain['root'])
-                    holder_addr = number(chain['holder']) if 'holder' in chain else None
-                    if cache is not None:
-                        prev_root = cache.resource_roots.get(res)
-                        prev_holder = cache.resource_holders.get(res)
-                        if ((prev_root is not None and prev_root != root_addr)
-                                or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
-                            cache.invalidate_resource(res, clear_traits=True)
-                        cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
-                        if cached_cls is not None and cached_cls != 'OrbitalHudApp':
-                            continue
-                    root = graph.from_display(root_addr, number(chain['root_owner_slot']))
-                    cls = _cached_class_name(graph, root, cache)
-                    if cache is not None:
-                        cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
-                except (NativeReadError, UIReadAborted, PacketAnchorChanged):
-                    raise
-                except Exception:
-                    continue
-
-                if cls != 'OrbitalHudApp':
-                    continue
-
-                found_orbital = True
-                if cache is not None:
-                    cache.orbital_component_index = comp_idx
-
-                root_node = graph.nodes.get(root_addr, {})
-                is_open = _read_field_fast(graph, root, 'isOpen', 'boolean', cache)
-                if root_node.get('own_visible') is False or is_open is False:
-                    active = False
-                    break
-
-                # 1. Pitch ladder (attitudeGauge)
-                att_shown = False
-                att_ref = _read_reference_fast(graph, root, 'attitudeGauge', cache)
-                if att_ref is not None and att_ref.get('own_visible') is not False:
-                    shown_v = _read_field_fast(graph, att_ref, '_shown', 'boolean', cache)
-                    att_shown = (shown_v is not False)
-                    if att_shown:
-                        raw_pitch = _read_number_field(graph, att_ref, '_degrees', cache)
-                        if raw_pitch is not None and -95.0 <= raw_pitch <= 95.0:
-                            pitch_deg = round(max(-90.0, min(90.0, raw_pitch)), 2)
-                        if not fast_attitude:
-                            att_zones = _read_fields_fast(
-                                graph,
-                                att_ref,
-                                (
-                                    ('sweetSpotMin', 'int32'),
-                                    ('sweetSpotMax', 'int32'),
-                                    ('dangerZoneMin', 'int32'),
-                                    ('dangerZoneMax', 'int32'),
-                                ),
-                                cache,
-                            )
-                            smin = att_zones.get('sweetSpotMin')
-                            smax = att_zones.get('sweetSpotMax')
-                            dmin = att_zones.get('dangerZoneMin')
-                            dmax = att_zones.get('dangerZoneMax')
-                            if type(smin) is int and type(smax) is int and (smin != 0 or smax != 0):
-                                pitch_sweet_min, pitch_sweet_max = smin, smax
-                            if type(dmin) is int and type(dmax) is int and (dmin != 0 or dmax != 0):
-                                pitch_danger_min, pitch_danger_max = dmin, dmax
-
-                # 2. Roll angle (attitudeContainer pGeomData + 0x18)
-                # Artificial horizon rotates opposite to ship bank in Flash (+CW):
-                # ship banked right (+roll) rotates horizon CCW (-rot), so ship_roll = -rot.
-                if att_shown:
-                    att_cont = _read_reference_fast(graph, root, 'attitudeContainer', cache)
-                    if att_cont is not None and att_cont.get('own_visible') is not False:
-                        disp = att_cont.get('display')
-                        as3_addr = att_cont.get('as3')
-                        if isinstance(disp, int) and disp and isinstance(as3_addr, int) and as3_addr:
-                            raw_rot = _read_display_rotation_deg(io, disp, as3_addr)
-                            if raw_rot is not None:
-                                raw_rot_deg = round(normalize_angle_180(raw_rot), 2)
-                                roll_deg = round(normalize_angle_180(-raw_rot), 2)
-
-                # 3. Heading gauge (topGauge)
-                hdg_shown = False
-                top_ref = _read_reference_fast(graph, root, 'topGauge', cache)
-                if top_ref is not None and top_ref.get('own_visible') is not False:
-                    shown_v = _read_field_fast(graph, top_ref, '_shown', 'boolean', cache)
-                    hdg_shown = (shown_v is not False)
-                    if hdg_shown:
-                        raw_hdg = _read_number_field(graph, top_ref, '_degrees', cache)
-                        if raw_hdg is not None:
-                            heading_deg = round((-raw_hdg) % 360.0, 2)
-                            if heading_deg >= 360.0:
-                                heading_deg = 0.0
-
-                alt_shown = False
+            att_vals = _batch_fields(
+                graph, att_ref, att_specs, cache,
+                single_fn=_read_field_fast, number_fn=_read_number_field,
+            )
+            att_shown = (att_vals.get('_shown') is not False)
+            if att_shown:
+                raw_pitch = att_vals.get('_degrees')
+                if isinstance(raw_pitch, (int, float)) and math.isfinite(raw_pitch) and -95.0 <= raw_pitch <= 95.0:
+                    pitch_deg = round(max(-90.0, min(90.0, float(raw_pitch))), 2)
                 if not fast_attitude:
-                    # 4. Altimeter & surface gravity
-                    alt_ref = _read_reference_fast(graph, root, 'altimeter', cache)
-                    if alt_ref is not None and alt_ref.get('own_visible') is not False:
-                        shown_v = _read_field_fast(graph, alt_ref, '_shown', 'boolean', cache)
-                        alt_shown = (shown_v is not False)
-                        if alt_shown:
-                            alt_r = _read_number_field(graph, alt_ref, '_altitude', cache)
-                            if alt_r is not None:
-                                altitude_ratio = round(alt_r, 4)
-                            ind = _read_reference_fast(graph, alt_ref, 'indicator', cache)
-                            if ind is not None and ind.get('own_visible') is not False:
-                                altitude_text = _read_text_ref(graph, ind, 'labelField', cache)
-                            ind0 = _read_reference_fast(graph, alt_ref, 'indicatorMinor0', cache)
-                            if ind0 is not None and ind0.get('own_visible') is not False:
-                                marker_low_text = _read_text_ref(graph, ind0, 'labelField', cache)
-                            ind1 = _read_reference_fast(graph, alt_ref, 'indicatorMinor1', cache)
-                            if ind1 is not None and ind1.get('own_visible') is not False:
-                                marker_high_text = _read_text_ref(graph, ind1, 'labelField', cache)
-                            loc_info = _read_reference_fast(graph, alt_ref, 'locationInfo', cache)
-                            if loc_info is not None and loc_info.get('own_visible') is not False:
-                                loc_tf = _read_text_ref(graph, loc_info, 'tf', cache)
-                                gravity_g = parse_gravity_g(loc_tf)
+                    smin = att_vals.get('sweetSpotMin')
+                    smax = att_vals.get('sweetSpotMax')
+                    dmin = att_vals.get('dangerZoneMin')
+                    dmax = att_vals.get('dangerZoneMax')
+                    if type(smin) is int and type(smax) is int and (smin != 0 or smax != 0):
+                        pitch_sweet_min, pitch_sweet_max = smin, smax
+                    if type(dmin) is int and type(dmax) is int and (dmin != 0 or dmax != 0):
+                        pitch_danger_min, pitch_danger_max = dmin, dmax
 
-                    # 5. Surface landing guide (landingGuide)
-                    lg_ref = _read_reference_fast(graph, root, 'landingGuide', cache)
-                    if lg_ref is not None and lg_ref.get('own_visible') is not False:
-                        lg_shown_v = _read_field_fast(graph, lg_ref, '_shown', 'boolean', cache)
-                        landing_guide_shown = (lg_shown_v is True)
-                        if landing_guide_shown:
-                            lg_vals = _read_fields_fast(
-                                graph,
-                                lg_ref,
-                                (
-                                    ('_state', 'int32'),
-                                    ('_isShipOverSuitableTerrain', 'boolean'),
-                                    ('_isLocked', 'boolean'),
-                                    ('pitchLockRatio', 'number'),
-                                    ('rollLockRatio', 'number'),
-                                ),
-                                cache,
+        # 2. Roll angle (attitudeContainer pGeomData + 0x18)
+        if att_shown:
+            att_cont = root_refs.get('attitudeContainer')
+            if att_cont is not None and att_cont.get('own_visible') is not False:
+                disp = att_cont.get('display')
+                as3_addr = att_cont.get('as3')
+                if isinstance(disp, int) and disp and isinstance(as3_addr, int) and as3_addr:
+                    raw_rot = _read_display_rotation_deg(io, disp, as3_addr)
+                    if raw_rot is not None:
+                        raw_rot_deg = round(normalize_angle_180(raw_rot), 2)
+                        roll_deg = round(normalize_angle_180(-raw_rot), 2)
+
+        # 3. Heading gauge (topGauge)
+        hdg_shown = False
+        top_ref = root_refs.get('topGauge')
+        if top_ref is not None and top_ref.get('own_visible') is not False:
+            top_vals = _batch_fields(
+                graph, top_ref, (('_shown', 'boolean'), ('_degrees', 'number')), cache,
+                single_fn=_read_field_fast, number_fn=_read_number_field,
+            )
+            hdg_shown = (top_vals.get('_shown') is not False)
+            if hdg_shown:
+                raw_hdg = top_vals.get('_degrees')
+                if isinstance(raw_hdg, (int, float)) and math.isfinite(raw_hdg):
+                    heading_deg = round((-float(raw_hdg)) % 360.0, 2)
+                    if heading_deg >= 360.0:
+                        heading_deg = 0.0
+
+        alt_shown = False
+        if not fast_attitude:
+            # 4. Altimeter & surface gravity
+            alt_ref = root_refs.get('altimeter')
+            if alt_ref is not None and alt_ref.get('own_visible') is not False:
+                alt_vals = _batch_fields(
+                    graph, alt_ref, (('_shown', 'boolean'), ('_altitude', 'number')), cache,
+                    single_fn=_read_field_fast, number_fn=_read_number_field,
+                )
+                alt_shown = (alt_vals.get('_shown') is not False)
+                if alt_shown:
+                    alt_r = alt_vals.get('_altitude')
+                    if isinstance(alt_r, (int, float)) and math.isfinite(alt_r):
+                        altitude_ratio = round(float(alt_r), 4)
+                    alt_refs = _batch_refs(
+                        graph, alt_ref,
+                        ('indicator', 'indicatorMinor0', 'indicatorMinor1', 'locationInfo'),
+                        cache, single_fn=_read_reference_fast,
+                    )
+                    ind = alt_refs.get('indicator')
+                    if ind is not None and ind.get('own_visible') is not False:
+                        altitude_text = _read_text_ref(graph, ind, 'labelField', cache)
+                    ind0 = alt_refs.get('indicatorMinor0')
+                    if ind0 is not None and ind0.get('own_visible') is not False:
+                        marker_low_text = _read_text_ref(graph, ind0, 'labelField', cache)
+                    ind1 = alt_refs.get('indicatorMinor1')
+                    if ind1 is not None and ind1.get('own_visible') is not False:
+                        marker_high_text = _read_text_ref(graph, ind1, 'labelField', cache)
+                    loc_info = alt_refs.get('locationInfo')
+                    if loc_info is not None and loc_info.get('own_visible') is not False:
+                        loc_tf = _read_text_ref(graph, loc_info, 'tf', cache)
+                        gravity_g = parse_gravity_g(loc_tf)
+
+            # 5. Surface landing guide (landingGuide)
+            lg_ref = root_refs.get('landingGuide')
+            if lg_ref is not None and lg_ref.get('own_visible') is not False:
+                lg_shown_v = _read_field_fast(graph, lg_ref, '_shown', 'boolean', cache)
+                landing_guide_shown = (lg_shown_v is True)
+                if landing_guide_shown:
+                    lg_vals = _batch_fields(
+                        graph,
+                        lg_ref,
+                        (
+                            ('_state', 'int32'),
+                            ('_isShipOverSuitableTerrain', 'boolean'),
+                            ('_isLocked', 'boolean'),
+                            ('pitchLockRatio', 'number'),
+                            ('rollLockRatio', 'number'),
+                        ),
+                        cache,
+                        single_fn=_read_field_fast,
+                        number_fn=_read_number_field,
+                    )
+                    st_v = lg_vals.get('_state')
+                    if type(st_v) is int and 0 <= st_v <= 5:
+                        landing_guide_state = st_v
+                    suitable_terrain = lg_vals.get('_isShipOverSuitableTerrain') is True
+                    landing_locked = lg_vals.get('_isLocked') is True
+                    plr = lg_vals.get('pitchLockRatio')
+                    rlr = lg_vals.get('rollLockRatio')
+                    if isinstance(plr, (int, float)) and math.isfinite(plr):
+                        pitch_lock_ratio = round(float(plr), 3)
+                    if isinstance(rlr, (int, float)) and math.isfinite(rlr):
+                        roll_lock_ratio = round(float(rlr), 3)
+                    fb_refs = _batch_refs(
+                        graph, lg_ref, ('feedbackField', 'feedbackSuccessField'),
+                        cache, single_fn=_read_reference_fast,
+                    )
+                    fb_ref = fb_refs.get('feedbackField')
+                    if fb_ref is not None and fb_ref.get('own_visible') is True:
+                        landing_feedback = _read_text_ref(graph, fb_ref, 'tf', cache)
+                    if not landing_feedback:
+                        fbs_ref = fb_refs.get('feedbackSuccessField')
+                        if fbs_ref is not None and fbs_ref.get('own_visible') is True:
+                            landing_feedback = _read_text_ref(graph, fbs_ref, 'tf', cache)
+
+            # 6. Rate of descent gauge (rateOfDescentGauge)
+            rod_ref = root_refs.get('rateOfDescentGauge')
+            if rod_ref is not None and rod_ref.get('own_visible') is not False:
+                rod_shown_v = _read_field_fast(graph, rod_ref, '_shown', 'boolean', cache)
+                rate_of_descent_shown = (rod_shown_v is True)
+                if rate_of_descent_shown:
+                    pip_ref = _read_reference_fast(graph, rod_ref, 'pipContainer', cache)
+                    if pip_ref is not None and pip_ref.get('own_visible') is not False:
+                        rate_of_descent_danger = _has_visible_red_descent_pip(graph, pip_ref, cache)
+
+        active = bool(att_shown or hdg_shown or alt_shown or landing_guide_shown or rate_of_descent_shown)
+
+    try:
+        fast_hit = validate_hud_roots_fast(
+            io, session.module_base, cache, 'orbital',
+            read_chain_fn=_read_resource_chain_fast,
+            class_name_fn=_cached_class_name,
+            packet_cls=DiscoveryPacket,
+        )
+        if fast_hit is not None and fast_hit['targets']:
+            tgt = fast_hit['targets'][0]
+            found_orbital = True
+            _read_orbital_root(tgt['graph'], tgt['root'], tgt['root_addr'])
+        else:
+            registry = read_ui_scheduler_components(
+                io.read, io.module_read, build_id=BUILD_ID, module_base=session.module_base,
+                recheck=False,
+            )
+            seen: set[int] = set()
+            all_settled = True
+            scan_clean = True
+            try:
+                io._button_group_meta = {}
+            except Exception:
+                pass
+            comps = registry['components']
+            order = list(range(len(comps)))
+            if (cache is not None and cache.orbital_component_index is not None
+                    and 0 <= cache.orbital_component_index < len(comps)):
+                idx0 = cache.orbital_component_index
+                order = [idx0] + [i for i in order if i != idx0]
+            for comp_idx in order:
+                comp = comps[comp_idx]
+                if found_orbital:
+                    break
+                group = _read_registered_resources_fast(io, session.module_base, comp)
+                if not group['settled']:
+                    all_settled = False
+                    continue
+                mgr = number(group['manager'])
+                verified_holders = _validate_group_non_target_holders(
+                    io, cache, group['resources'], _ORBITAL_HUD_APP_CLASSES, seen,
+                )
+                for row in _sort_resources_for_class(group['resources'], cache, 'OrbitalHudApp'):
+                    res = number(row['resource'])
+                    if res in seen:
+                        continue
+                    seen.add(res)
+                    if cache is not None and verified_holders and res in verified_holders:
+                        pre_cls = cache.get_resource_class(res)
+                        if pre_cls is not None and pre_cls != 'OrbitalHudApp':
+                            continue
+                    graph = DiscoveryPacket(io, session.module_base)
+                    try:
+                        chain = _read_resource_chain_fast(io, session.module_base, res, number(row['node']) + 16, mgr)
+                        root_addr = number(chain['root'])
+                        holder_addr = number(chain['holder']) if 'holder' in chain else None
+                        if cache is not None:
+                            prev_root = cache.resource_roots.get(res)
+                            prev_holder = cache.resource_holders.get(res)
+                            if ((prev_root is not None and prev_root != root_addr)
+                                    or (prev_holder is not None and holder_addr is not None and prev_holder != holder_addr)):
+                                cache.invalidate_resource(res, clear_traits=True)
+                            cached_cls = cache.get_resource_class(res, root_addr, holder_addr=holder_addr)
+                            if cached_cls is not None and cached_cls != 'OrbitalHudApp':
+                                continue
+                        root = graph.from_display(root_addr, number(chain['root_owner_slot']))
+                        cls = _cached_class_name(graph, root, cache)
+                        if cache is not None:
+                            cache.set_resource_class(res, cls, root_addr, holder_addr=holder_addr)
+                    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                        raise
+                    except Exception:
+                        scan_clean = False
+                        continue
+
+                    if cls != 'OrbitalHudApp':
+                        continue
+
+                    found_orbital = True
+                    if cache is not None:
+                        cache.orbital_component_index = comp_idx
+                        if all_settled and scan_clean:
+                            entry = capture_hud_fast_entry(
+                                io, session.module_base, registry,
+                                [{
+                                    'comp_idx': comp_idx, 'res': res, 'node_addr': number(row['node']),
+                                    'mgr': mgr, 'expected_root': root_addr, 'expected_holder': holder_addr,
+                                    'expected_cls': cls,
+                                }],
+                                all_settled=all_settled,
                             )
-                            st_v = lg_vals.get('_state')
-                            if type(st_v) is int and 0 <= st_v <= 5:
-                                landing_guide_state = st_v
-                            suitable_terrain = lg_vals.get('_isShipOverSuitableTerrain') is True
-                            landing_locked = lg_vals.get('_isLocked') is True
-                            plr = lg_vals.get('pitchLockRatio')
-                            rlr = lg_vals.get('rollLockRatio')
-                            if isinstance(plr, (int, float)) and math.isfinite(plr):
-                                pitch_lock_ratio = round(float(plr), 3)
-                            if isinstance(rlr, (int, float)) and math.isfinite(rlr):
-                                roll_lock_ratio = round(float(rlr), 3)
-                            fb_ref = _read_reference_fast(graph, lg_ref, 'feedbackField', cache)
-                            if fb_ref is not None and fb_ref.get('own_visible') is True:
-                                landing_feedback = _read_text_ref(graph, fb_ref, 'tf', cache)
-                            if not landing_feedback:
-                                fbs_ref = _read_reference_fast(graph, lg_ref, 'feedbackSuccessField', cache)
-                                if fbs_ref is not None and fbs_ref.get('own_visible') is True:
-                                    landing_feedback = _read_text_ref(graph, fbs_ref, 'tf', cache)
+                            if entry is not None:
+                                cache.hud_roots_fast['orbital'] = entry
 
-                    # 6. Rate of descent gauge (rateOfDescentGauge)
-                    rod_ref = _read_reference_fast(graph, root, 'rateOfDescentGauge', cache)
-                    if rod_ref is not None and rod_ref.get('own_visible') is not False:
-                        rod_shown_v = _read_field_fast(graph, rod_ref, '_shown', 'boolean', cache)
-                        rate_of_descent_shown = (rod_shown_v is True)
-                        if rate_of_descent_shown:
-                            pip_ref = _read_reference_fast(graph, rod_ref, 'pipContainer', cache)
-                            if pip_ref is not None and pip_ref.get('own_visible') is not False:
-                                rate_of_descent_danger = _has_visible_red_descent_pip(graph, pip_ref, cache)
-
-                active = bool(att_shown or hdg_shown or alt_shown or landing_guide_shown or rate_of_descent_shown)
-                break
+                    _read_orbital_root(graph, root, root_addr)
+                    break
     except BaseException:
         failed = True
         raise

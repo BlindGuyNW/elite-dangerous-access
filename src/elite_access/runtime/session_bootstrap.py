@@ -28,6 +28,7 @@ from ..ui import UIProvider
 from ..windows import processes
 from ..windows_input_observer import WindowsInputObserver
 from .constants import PRODUCT_ACTIVE
+from .game_attach import _verify_session_executable
 from .lifecycle import _prune_old_sessions
 from .native_data_readers import (
     HybridEventFlowReader,
@@ -42,7 +43,7 @@ class SessionBootstrapMixin:
         self.publish()
         self.install = discover_install(self.config.get('install_root'))
         self.state['build_id'] = self.install['build_id']
-        self.signature = common.verify_executable(Path(self.install['executable']), self.install['build_id'])
+        self.signature = _verify_session_executable(self, Path(self.install['executable']), self.install['build_id'])
         if self.install['present_additions']:
             raise RuntimeError(pick(
                 '설치 폴더에 추가 DLL이 있어 제품 실행을 중단했습니다.',
@@ -187,7 +188,7 @@ class SessionBootstrapMixin:
                 'Launcher is not ready to start the game. Current action: {button}',
                 button=button,
             ))
-        common.verify_executable(Path(self.install['executable']), self.install['build_id'], self.signature)
+        _verify_session_executable(self, Path(self.install['executable']), self.install['build_id'], self.signature)
         before = processes('EliteDangerous64.exe')
         if before:
             raise RuntimeError(pick(
@@ -235,7 +236,7 @@ class SessionBootstrapMixin:
                 '보유한 게임이 실행 중임을 확인하지 못했습니다.',
                 'Could not confirm that the retained game is still running.',
             ))
-        common.verify_executable(Path(self.install['executable']), self.install['build_id'], self.signature)
+        _verify_session_executable(self, Path(self.install['executable']), self.install['build_id'], self.signature)
         if self.stop.is_set():
             self.pause()
             return False
@@ -314,6 +315,8 @@ class SessionBootstrapMixin:
         self._ship_state_req_fail_until = 0.0
         self._last_companion_poll = 0.0
         self._last_dashboard_sync_key = None
+        self._last_dashboard_gate_cfg = None
+        self._last_dashboard_gate_cfg_gate = None
         self._toggle_binding_cache.clear()
         self._hud_monitor_active = False
         self._hud_monitor_topic = 'distance'
