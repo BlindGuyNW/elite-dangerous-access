@@ -34,6 +34,8 @@ Distinguish clearly between three verification layers and never claim one substi
 1. `compileall` succeeds across `native`, `src`, `tests`, `access.py`, and `access_gui.py`.
 2. Offline test suites pass under both `ELITE_ACCESS_LANG=ko` and `ELITE_ACCESS_LANG=en` locally and in `.github/workflows/offline-ci.yml`.
 3. Every bug fix includes an offline regression unit test reproducing the reported failure.
-4. PR bodies follow `.github/PULL_REQUEST_TEMPLATE.md` and link issues with `Refs #<issue>` (using `Fixes #<issue>` only when authorized to close on merge without waiting for live re-verification).
+4. PR bodies follow `.github/PULL_REQUEST_TEMPLATE.md` and link issues using the 2-tier rule:
+   - Use **`Fixes #<issue>`** when one PR resolves the entire issue and is either deterministically verified offline (wording/i18n, placeholder cleanup, pure parser/regex, verified Scaleform dump/flag logic, config/build-table checks) or already live-verified before merge.
+   - Use **`Refs #<issue>`** only for partial multi-PR slices, fixes requiring post-merge live confirmation (runtime timing, live memory, audio ergonomics, un-dumped live screens, or third-party hardware), or `qa-bug` issues tracked by `eda-qa-bot[bot]`.
 5. Native C++ helpers (`native/build.ps1 -Test` or `runner/build.ps1`) rebuild cleanly when C++ sources change, and companion English/Korean documentation files stay in sync in the same PR.
 6. Automated QA checks (`eda-code-qa-bot[bot]` / `eda-qa-bot[bot]`) assist with static review and live retest tracking; final merge and release decisions always belong to the maintainer.

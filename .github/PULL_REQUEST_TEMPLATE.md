@@ -1,5 +1,5 @@
 <!-- Write sections 1-3 in plain player language first (what is heard in NVDA/audio or playable). Avoid internal jargon until sections 4-5 / Scope Summary. -->
-- Related issue: `Refs #<issue>` (use `Fixes #<issue>` only when authorized to close on merge)
+- Related issue: `Fixes #<issue>` (for complete deterministic offline or pre-verified fixes) OR `Refs #<issue>` (for partial multi-PR slices, live-retest-dependent fixes, or `qa-bug` issues)
 
 ## 1. What player difficulty does this PR solve?
 <!-- State the concrete in-game situation and what went wrong by ear or control. For internal-only PRs, name which player workflow or failure risk is protected. -->
