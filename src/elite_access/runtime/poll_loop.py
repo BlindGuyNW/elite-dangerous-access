@@ -133,7 +133,8 @@ class PollLoopMixin:
             if getattr(self, '_announced_ui_block_reason', None) != menu_reason:
                 self._announced_ui_block_reason = menu_reason
                 # The build notice already said menus are off; do not repeat it.
-                if menu_reason == 'ui_build_unsupported' and 'menus' not in supported_features(build_id):
+                if (menu_reason == 'ui_build_unsupported' and isinstance(self.provider, UIProvider)
+                        and 'menus' not in supported_features(build_id)):
                     return
                 self.deliver([self.engine.make_message(
                     menu_block_notice(menu_reason), 90, f'system:{menu_reason}', scope='status')])

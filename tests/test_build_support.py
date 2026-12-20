@@ -1,6 +1,10 @@
 """Per-feature game-build support registry and its spoken notice (Refs #10)."""
+from contextlib import ExitStack
+from dataclasses import replace
 from pathlib import Path
 import sys
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -10,15 +14,43 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT)]
 
 from elite_access.build_support_speech import build_support_notice
 from elite_access.i18n import use_language
+from elite_access.input_observation import InputEpochGate
+from elite_access.menu_acquisition import HostContextProof
+from elite_access.product_provider import ProductContext, ProviderStopProof
 from elite_access.runtime.poll_loop import PollLoopMixin
 from elite_access.ui import UIProvider
 from native.as3_catalog import BUILD_ID
 from native.build_support import FEATURES, supported_features
+from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
+from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
 from native.singleton_recipes import KNOWN_SINGLETON_VTABLES_BY_BUILD
+from native.status_bridge import KNOWN_STATUS_PROFILES_BY_BUILD
 
 FAKE_BUILD = 'f' * 64
-# A new build where only the docking and collision vtables have been ported.
+# A new build where only the live status reader (status profile and ship
+# component pools) and the docking and collision vtables have been ported.
+# Collision needs the status reader (or menus) so the cockpit monitor can tell
+# that no menu is open.
 PARTIAL_VTABLES = {FAKE_BUILD: {'DockingHudCtrl': 0x10, 'ShipDockingComponent': 0x20, 'CollisionWarning': 0x30}}
+PARTIAL_STATUS = {FAKE_BUILD: KNOWN_STATUS_PROFILES_BY_BUILD[BUILD_ID]}
+RADAR_VTABLES = {FAKE_BUILD: {'RadarRenderSystem': 0x40}}
+SENSORS = {FAKE_BUILD: KNOWN_SENSOR_RECIPES_BY_BUILD[BUILD_ID]}
+SHIP_POOLS = {FAKE_BUILD: KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[BUILD_ID]}
+
+
+def _live_status():
+    """Patch the two tables the live status reader needs for FAKE_BUILD."""
+    stack = ExitStack()
+    stack.enter_context(patch.dict(KNOWN_STATUS_PROFILES_BY_BUILD, PARTIAL_STATUS))
+    stack.enter_context(patch.dict(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD, SHIP_POOLS))
+    return stack
+
+
+def _partial():
+    """Patch the tables for the partial build described above."""
+    stack = _live_status()
+    stack.enter_context(patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, PARTIAL_VTABLES))
+    return stack
 
 
 class SupportedFeaturesTests(unittest.TestCase):
@@ -31,13 +63,50 @@ class SupportedFeaturesTests(unittest.TestCase):
                 self.assertEqual(supported_features(build_id), frozenset())
 
     def test_feature_is_on_only_when_its_own_table_has_the_build(self):
-        with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, PARTIAL_VTABLES):
-            self.assertEqual(supported_features(FAKE_BUILD), frozenset({'docking', 'collision'}))
+        with _partial():
+            self.assertEqual(
+                supported_features(FAKE_BUILD), frozenset({'docking', 'collision', 'ship_readouts'})
+            )
 
-    def test_zero_vtable_fails_closed(self):
-        broken = {FAKE_BUILD: {'CollisionWarning': 0}}
-        with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, broken):
-            self.assertEqual(supported_features(FAKE_BUILD), frozenset())
+    def test_zero_or_bool_vtable_fails_closed(self):
+        for value in (0, True):
+            with self.subTest(value=value):
+                broken = {FAKE_BUILD: {'CollisionWarning': value, 'RadarRenderSystem': value}}
+                with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, broken), _live_status():
+                    self.assertEqual(supported_features(FAKE_BUILD), frozenset({'ship_readouts'}))
+
+    def test_cockpit_monitors_need_menus_or_live_status(self):
+        # Radar and collision poll only once the provider knows no menu is open
+        # (src/elite_access/ui/monitor_polling.py), which needs menus or live status.
+        vtables = {FAKE_BUILD: {**PARTIAL_VTABLES[FAKE_BUILD], **RADAR_VTABLES[FAKE_BUILD]}}
+        with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, vtables):
+            self.assertEqual(supported_features(FAKE_BUILD), frozenset({'docking'}))
+
+    def test_radar_and_contacts(self):
+        with _live_status():
+            with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, RADAR_VTABLES):
+                self.assertEqual(supported_features(FAKE_BUILD), frozenset({'radar', 'ship_readouts'}))
+            with patch.dict(KNOWN_SENSOR_RECIPES_BY_BUILD, SENSORS):
+                # Sensor recipes alone fail closed: contacts are read through the radar.
+                self.assertEqual(supported_features(FAKE_BUILD), frozenset({'ship_readouts'}))
+                with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, RADAR_VTABLES):
+                    self.assertEqual(
+                        supported_features(FAKE_BUILD), frozenset({'radar', 'contacts', 'ship_readouts'})
+                    )
+
+    def test_live_status_needs_status_profile_and_ship_pools(self):
+        # native/ship_state/hub.py reads live status only for builds in both tables.
+        for name, table, value in (('ship_pools', KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD, SHIP_POOLS),
+                                   ('status', KNOWN_STATUS_PROFILES_BY_BUILD, PARTIAL_STATUS)):
+            with self.subTest(only=name), patch.dict(table, value), \
+                    patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, PARTIAL_VTABLES):
+                self.assertEqual(supported_features(FAKE_BUILD), frozenset({'docking'}))
+        with _live_status():
+            self.assertEqual(supported_features(FAKE_BUILD), frozenset({'ship_readouts'}))
+
+    def test_live_data_follows_the_data_flow_gate(self):
+        with patch('native.build_support.is_native_data_flow_build_supported', lambda b: b == FAKE_BUILD):
+            self.assertEqual(supported_features(FAKE_BUILD), frozenset({'live_data'}))
 
 
 class BuildSupportNoticeTests(unittest.TestCase):
@@ -49,16 +118,28 @@ class BuildSupportNoticeTests(unittest.TestCase):
     def test_partial_build_names_off_and_working_features(self):
         expected = {
             'en': 'This game build is not fully supported yet. '
-                  'Not available: menus, radar, nearby contact distances, and live ship readouts. '
-                  'Still working: docking pad guidance, collision warnings, and Journal and status announcements.',
+                  'Not available: menus, radar, and nearby contact distances. '
+                  'Still working: docking pad guidance, collision warnings, live ship readouts, '
+                  'and Journal and status announcements.',
             'ko': '이 게임 빌드는 아직 완전히 지원되지 않습니다. '
-                  '사용할 수 없음: 메뉴, 레이더, 주변 대상 거리, 실시간 함선 상태. '
-                  '계속 동작: 도킹 패드 안내, 충돌 경고, 저널과 상태 안내.',
+                  '사용할 수 없음: 메뉴, 레이더, 주변 대상 거리. '
+                  '계속 동작: 도킹 패드 안내, 충돌 경고, 실시간 함선 상태, 저널과 상태 안내.',
         }
-        with patch.dict(KNOWN_SINGLETON_VTABLES_BY_BUILD, PARTIAL_VTABLES):
+        with _partial():
             for lang, text in expected.items():
                 with self.subTest(lang=lang), use_language(lang):
                     self.assertEqual(build_support_notice(FAKE_BUILD), text)
+
+    def test_english_list_with_one_or_two_missing_features(self):
+        cases = (
+            (('menus',), 'Not available: menus. '),
+            (('menus', 'radar'), 'Not available: menus and radar. '),
+        )
+        for off, phrase in cases:
+            supported = frozenset(f for f in FEATURES if f not in off)
+            with self.subTest(off=off), use_language('en'), \
+                    patch('elite_access.build_support_speech.supported_features', lambda _b, s=supported: s):
+                self.assertIn(phrase, build_support_notice(FAKE_BUILD))
 
     def test_unknown_build_says_only_journal_and_status_work(self):
         expected = {
@@ -100,10 +181,58 @@ class AnnounceAccessLimitsTests(unittest.TestCase):
         PollLoopMixin._announce_access_limits(holder, 'no_active_ui')
         self.assertEqual(spoken, [])
 
+    def test_menu_line_kept_without_memory_reading_provider(self):
+        holder, spoken = _holder(FAKE_BUILD, provider=Mock())
+        PollLoopMixin._announce_access_limits(holder, 'ui_build_unsupported')
+        self.assertEqual([key for key, _ in spoken], ['system:ui_build_unsupported'])
+
     def test_access_denied_still_spoken_on_partial_build(self):
         holder, spoken = _holder(FAKE_BUILD)
         PollLoopMixin._announce_access_limits(holder, 'ui_access_denied')
         self.assertEqual([key for key, _ in spoken], ['system:build_support', 'system:ui_access_denied'])
+
+
+class MenuRetryCadenceTests(unittest.TestCase):
+    """Without menu offsets, the identity check fails on every try before any
+    memory read. The provider must not wait 5 s between tries, because the
+    radar and collision monitors run at the top of the same loop."""
+
+    def _attempts_in(self, build_id, seconds):
+        attempts = 0
+
+        class _MismatchReader:
+            def read_focus(self, _ctx, *, gui_focus=None, should_abort=None):
+                nonlocal attempts
+                attempts += 1
+                raise ValueError('scaleform_ui_handler_identity_mismatch')
+
+            def close(self):
+                return ProviderStopProof(no_attach_verified=True, recovery_required=False, detail='closed')
+
+        ctx = replace(ProductContext(pid=4242, creation=1, executable='C:/Game/EliteDangerous64.exe',
+                                     build_id=BUILD_ID, session_id='build-support', generation=1),
+                      build_id=build_id)
+        stop, owned = threading.Event(), object()
+        gate = InputEpochGate(ctx, owned)
+        gate.bind()
+        gate.foreground(True, neutral=True)
+        prov = UIProvider(Path('C:/synthetic'),
+                          host_check=lambda c, _h: HostContextProof(c, 'tok', True, True),
+                          _reader_factory=lambda _p: _MismatchReader())
+        prov.bind_input_gate(gate)
+        prov.start(ctx, owned_handle=owned, stop=stop)
+        try:
+            time.sleep(seconds)
+            return attempts
+        finally:
+            stop.set()
+            self.assertTrue(prov.stop().complete)
+
+    def test_unported_menus_retry_at_cockpit_cadence(self):
+        self.assertGreaterEqual(self._attempts_in(FAKE_BUILD, 0.8), 2)
+
+    def test_supported_build_mismatch_keeps_five_second_backoff(self):
+        self.assertEqual(self._attempts_in(BUILD_ID, 0.8), 1)
 
 
 if __name__ == '__main__':
