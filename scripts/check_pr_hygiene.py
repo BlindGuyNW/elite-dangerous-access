@@ -26,6 +26,7 @@ BILINGUAL_DOC_PAIRS: tuple[tuple[str, str], ...] = (
     ('developer-guide.md', 'developer-guide-kr.md'),
     ('tutorial.md', 'tutorial-kr.md'),
     ('CHANGELOG.md', 'CHANGELOG-kr.md'),
+    ('THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-NOTICES-kr.md'),
     ('docs/KNOWN-ISSUES.md', 'docs/KNOWN-ISSUES-kr.md'),
     ('docs/ROADMAP.md', 'docs/ROADMAP-kr.md'),
 )

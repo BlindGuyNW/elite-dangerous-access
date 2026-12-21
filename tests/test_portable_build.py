@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
+import tomllib
 import unittest
 
 
@@ -45,6 +47,12 @@ class PortableReleasePipelineTests(unittest.TestCase):
         self.assertIn('from native.build_profiles import load_build_profile', ps1)
         self.assertIn('prism.dll', ps1)
         self.assertNotIn('nvdaControllerClient.dll', ps1)
+        self.assertIn('THIRD-PARTY-NOTICES.md', ps1)
+        self.assertIn('THIRD-PARTY-NOTICES-kr.md', ps1)
+        for excluded_tk in ('tcl86t.dll', 'tk86t.dll', '_tkinter.pyd'):
+            self.assertIn(f"'{excluded_tk}'", ps1)
+        for excluded_nvda in ('*.dll', '*.gz', '*.zip'):
+            self.assertIn(f"'{excluded_nvda}'", ps1)
         self.assertIn('SHA256SUMS.txt', ps1)
         self.assertIn('RELEASE-MANIFEST.json', ps1)
         self.assertIn('content_sha256', ps1)
@@ -70,6 +78,60 @@ class PortableReleasePipelineTests(unittest.TestCase):
         self.assertIn('--draft', yml)
         self.assertIn('SHA256SUMS.txt', yml)
         self.assertIn('RELEASE-MANIFEST.json', yml)
+
+    def test_third_party_notices_cover_all_locked_dependencies_and_runtimes(self):
+        lock = tomllib.loads((REPO_ROOT / 'uv.lock').read_text(encoding='utf-8'))
+        locked_third_party = {
+            pkg['name'].lower()
+            for pkg in lock.get('package', [])
+            if pkg.get('source') != {'editable': '.'}
+            and pkg.get('name', '').lower() != 'elite-dangerous-access'
+        }
+        self.assertTrue(
+            {'prismatoid', 'wxpython', 'synthizer', 'numpy', 'cffi', 'pycparser'}.issubset(locked_third_party),
+            f'Unexpected locked package set: {sorted(locked_third_party)}',
+        )
+        required_tokens = (
+            'GPL-3.0-or-later',
+            'MPL-2.0',
+            'https://github.com/ethindp/prism',
+            'WxWindows-exception-3.1',
+            'libcairo-2.dll',
+            'WebView2Loader.dll',
+            'OpenBLAS',
+            'LAPACK',
+            'PSF-2.0',
+            'OpenSSL',
+            'libffi',
+            'SQLite',
+            'ElevenLabs',
+            'vendor/nvda-controller',
+            'https://github.com/sheldon-im/elite-dangerous-access',
+        )
+        user_path_re = re.compile(r'[A-Za-z]:\\Users\\(?!<user>|<name>|example|test)', re.IGNORECASE)
+        for notice_name in ('THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-NOTICES-kr.md'):
+            with self.subTest(notice=notice_name):
+                text = (REPO_ROOT / notice_name).read_text(encoding='utf-8')
+                lower_text = text.lower()
+                for pkg_name in sorted(locked_third_party):
+                    self.assertIn(pkg_name, lower_text, f'{notice_name} missing package {pkg_name}')
+                for token in required_tokens:
+                    self.assertIn(token, text, f'{notice_name} missing required disclosure {token}')
+                self.assertIsNone(user_path_re.search(text), f'{notice_name} contains a hardcoded user path')
+
+    def test_nvda_notice_matches_unbundled_default_distribution(self):
+        notice = (REPO_ROOT / 'vendor' / 'nvda-controller' / 'NOTICE.md').read_text(encoding='utf-8')
+        self.assertNotIn('are provided alongside this library in nvda-2026.3-source.tar.gz', notice)
+        self.assertIn('prismatoid', notice.lower())
+        self.assertIn('neither `nvdacontrollerclient.dll` nor `nvda-2026.3-source.tar.gz` is bundled', notice.lower())
+        self.assertIn('https://download.nvaccess.org/releases/2026.3/nvda_2026.3_controllerClient.zip', notice)
+        self.assertIn('https://codeload.github.com/nvaccess/nvda/tar.gz/refs/tags/release-2026.3', notice)
+        self.assertIn('7ef3aaa056c8b3b37db9f8cd82da94ad6254f1726184f5fc17d8c90510f54908', notice)
+        self.assertIn('3522aa927c7824c7d11aac297524bedf9ad219cd2b493aa0f4fdbfa43888da1f', notice)
+
+    def test_pr_hygiene_tracks_third_party_notices_pair(self):
+        hygiene = (REPO_ROOT / 'scripts' / 'check_pr_hygiene.py').read_text(encoding='utf-8')
+        self.assertIn("('THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-NOTICES-kr.md')", hygiene)
 
 
 if __name__ == '__main__':

@@ -109,9 +109,10 @@ Want to build from source, inspect the architecture, run offline tests, or submi
 
 ## License
 
-- **Source Code:** Licensed under **GNU GPL v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). External contributions are welcome without a CLA.
+- **Source Code & Native Helpers:** Licensed under **GNU GPL v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). Complete corresponding source code for the compiled C++ helpers (`elite-native-collector.exe`, `desktop-helper.exe`) is hosted at https://github.com/sheldon-im/elite-dangerous-access (GPLv3 §6(d)). External contributions are welcome without a CLA.
+- **Third-Party Components & Portable Runtime:** Bundled Python packages (`prismatoid` MPL-2.0, `wxPython` LGPL-2.0-or-later with WxWindows-exception-3.1 plus `libcairo`/`WebView2Loader`, `synthizer` Unlicense, `numpy`/`OpenBLAS`/`LAPACK`, `cffi`, `pycparser`) and the standalone CPython 3.11 runtime (`PSF-2.0`, OpenSSL, libffi, SQLite) are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) ([한국어](THIRD-PARTY-NOTICES-kr.md)).
 - **Bundled Soundscape Audio:** The `.wav` files in `src/elite_access/assets/soundscape/` carry separate non-commercial attribution terms — see [ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md). Players may replace these `.wav` files with their own sounds anytime.
-- **Third-Party Library:** `vendor/nvda-controller` is licensed under **LGPL 2.1** — see [NOTICE.md](vendor/nvda-controller/NOTICE.md).
+- **Optional Legacy NVDA Controller Client:** `vendor/nvda-controller` (**LGPL 2.1**) is an optional legacy fallback path; no NVDA DLL or source archive is bundled by default because Prism (`prismatoid`) is the active speech backend — see [NOTICE.md](vendor/nvda-controller/NOTICE.md).
 
 ---
 

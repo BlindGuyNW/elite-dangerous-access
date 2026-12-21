@@ -109,9 +109,10 @@ Live 플레이 중 이 옵션을 켜 두시면 별도 업로더 프로그램을 
 
 ## 라이선스
 
-- **소스 코드:** **GNU GPL v3.0 이상 (`GPL-3.0-or-later`)**이 적용됩니다([LICENSE](LICENSE) 참고). 별도 CLA 없이 외부 기여를 환영합니다.
+- **소스 코드 및 네이티브 도우미:** **GNU GPL v3.0 이상 (`GPL-3.0-or-later`)**이 적용됩니다([LICENSE](LICENSE) 참고). 컴파일된 C++ 도우미(`elite-native-collector.exe`, `desktop-helper.exe`)의 완전한 대응 소스 코드는 https://github.com/sheldon-im/elite-dangerous-access 에 공개되어 있습니다(GPLv3 §6(d)). 별도 CLA 없이 외부 기여를 환영합니다.
+- **제3자 구성 요소 및 포터블 런타임:** 동봉된 Python 패키지(`prismatoid` MPL-2.0, `wxPython` LGPL-2.0-or-later with WxWindows-exception-3.1 및 `libcairo`/`WebView2Loader`, `synthizer` Unlicense, `numpy`/`OpenBLAS`/`LAPACK`, `cffi`, `pycparser`)와 독립형 CPython 3.11 런타임(`PSF-2.0`, OpenSSL, libffi, SQLite)의 상세 고지 사항은 [THIRD-PARTY-NOTICES-kr.md](THIRD-PARTY-NOTICES-kr.md) ([English](THIRD-PARTY-NOTICES.md))에서 확인할 수 있습니다.
 - **동봉 사운드스케이프 오디오:** `src/elite_access/assets/soundscape/`의 `.wav` 파일은 별도의 비상업적 출처 표기 조건이 적용됩니다([ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md) 참고). 원하시는 `.wav` 파일로 자유롭게 교체할 수 있습니다.
-- **서드파티 라이브러리:** `vendor/nvda-controller`는 **LGPL 2.1**이 적용됩니다([NOTICE.md](vendor/nvda-controller/NOTICE.md) 참고).
+- **선택적 레거시 NVDA Controller Client:** `vendor/nvda-controller`(**LGPL 2.1**)는 선택적 레거시 폴백 경로입니다. 기본 음성 출력 백엔드는 Prism(`prismatoid`)이므로 NVDA DLL 및 소스 아카이브는 기본으로 동봉되지 않습니다([NOTICE.md](vendor/nvda-controller/NOTICE.md) 참고).
 
 ---
 
