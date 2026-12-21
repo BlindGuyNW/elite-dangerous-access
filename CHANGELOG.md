@@ -6,6 +6,18 @@ Notable player-facing updates and milestones for **EliteDangerousAccess**.
 
 ---
 
+## [1.0.0-beta.5] - 2026-12-21
+
+### Highlights
+
+Thank you to `@blindndangerous` (PR `#14`, `#18`), `@oasis1701` (issues `#39`, `#40`, `#41`), and `@BlindGuyNW` (issue `#45`) for their contributions and detailed reports in this release.
+
+- **Odyssey 4.5.0.2 Telemetry, Altitude, Route & Cargo Fixes (PR `#42`, `#43`, `#51`, `#52`):** Fixed live altitude reading on `4.5.0.2` (`b1e9c86c...`) to read the verified `+0x110` `f32` offset (meters, rounded half-to-even to match `Status.json`) instead of the `+0x134` previous-heading debounce slot—eliminating false heading-driven climb-hold, GPWS, and pull-up warnings near planets, omitting altitude on foot, and failing closed on builds without a verified altitude offset; updated the `PlayerRouteManager` sentinel offset to `+0x180` on `4.5.0.2` (keyed per build) so `Left Alt+R` reads plotted routes reliably; rejected `GalaxyMap.RouteTracker` summary dictionaries in the route fallback path; and moved `4.5.0.2` `CargoBay` (`+0x50`) and `LocationTargetingSystem` (`+0x20`) struct offsets into the verified `BuildProfile` JSON.
+- **Flight & Combat Awareness, Safe-Heat Fuel Scooping, and Travel Clarity (PR `#14`, `#18`, `#36`, `#37`, `#44`):** Separated current pitch readouts from steering instructions and added a roll-upright-first guard whenever the ship is inverted; added `Left Alt+F` (nearest star bearing and distance) and `Left Alt+E` (nearest hostile contact bearing and distance) hotkeys with bilingual guide updates; relaxed star-evasion speech and beacon detour during safe-heat fuel scooping while preserving overheating alerts; clarified route, arrival, and quick-read wording; and announced which memory-backed features are active or unavailable on a new game build.
+- **Menu, Station & Patch-Resilience Foundations (PR `#29`, `#30`, `#31`, `#50`):** Stripped raw `[StoreNew]` and Scaleform icon tokens from menu announcements; announced the Mission Board "Stand by" wait state instead of empty `0 / 0`; paired Mission Depot delivery counts from the correct slots and deduplicated slider announcements; and added versioned, checksum-verified `BuildProfile` JSON profiles bundled in portable Windows releases (`native/profiles/`).
+
+---
+
 ## [1.0.0-beta.4] - 2026-12-20
 
 ### Highlights
