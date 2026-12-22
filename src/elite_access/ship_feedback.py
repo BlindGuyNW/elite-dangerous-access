@@ -153,6 +153,7 @@ class ShipOperationFeedback:
         '$STATION_docking_requested',
         '$STATION_docking_cancelled',
         '$STATION_docking_timeout',
+        '$STATION_docking_denied;',
         '$DockingChatter_',
         '$Commuter_',
     )
