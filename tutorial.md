@@ -109,7 +109,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
    - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.
-   - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station.
+   - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station. The mod then says the distance as you pass 10, 5 and 1 megameters and 500 kilometers. It stays silent while Supercruise Assist is flying.
    - When you hear **`SAFE DISENGAGE READY`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
 6. **Approach & Dock:**
    - Fly toward the station (use `Left Alt + C` or `Left Alt + D` anytime). As soon as you pass within **7.5 km**, the mod announces docking request range.

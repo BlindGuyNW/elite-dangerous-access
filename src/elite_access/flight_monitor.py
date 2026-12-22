@@ -15,6 +15,7 @@ import re
 import time
 from typing import Any, Callable
 
+from .approach_callouts import DROP_RANGE_KM, ApproachCallouts, format_milestone
 from .flight_coaching import (
     MANEUVER_ROLL_PITCH_BEHIND_OFF_DEG,
     MANEUVER_ROLL_PITCH_COOLDOWN_S,
@@ -433,6 +434,7 @@ class FlightStateMonitor:
         self._scoop_announced_milestones: set[int] = set()
         # Supercruise ETA 7-second rule tracking (per target approach)
         self._sc_target_key: str | None = None
+        self._approach_callouts = ApproachCallouts()
         self._sc_prev_dist_km: float | None = None
         self._sc_eta_prep_announced = False
         self._sc_eta_seven_announced = False
@@ -470,6 +472,7 @@ class FlightStateMonitor:
 
     def _reset_supercruise_approach(self) -> None:
         self._sc_target_key = None
+        self._approach_callouts.reset()
         self._sc_prev_dist_km = None
         self._sc_eta_prep_announced = False
         self._sc_eta_seven_announced = False
@@ -723,6 +726,15 @@ class FlightStateMonitor:
                             self._sc_eta_seven_announced = False
             elif dist_km is None:
                 self._sc_prev_dist_km = None
+
+            # Only the locked destination counts, so a selected ship never triggers a callout.
+            milestone = self._approach_callouts.update(
+                parse_distance_km(getattr(snapshot, 'cruise_distance', None)), sc_key)
+            if milestone is not None and not supercruise_assist and not near_planet:
+                # Any drop-range line in this same update already says the 1 Mm mark was passed.
+                drop_line = any(key in ('flight:safe_disengage', 'flight:sc_safe_zone_near') for _, _, key in alerts)
+                if milestone != DROP_RANGE_KM or not drop_line:
+                    alerts.append((format_milestone(milestone), 60, 'flight:sc_distance'))
 
             # Fuel scooping milestones (50/75/90/100%) and scooping heat safety coaching
             if scooping_fuel:
