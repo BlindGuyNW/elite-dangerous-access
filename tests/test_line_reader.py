@@ -62,7 +62,10 @@ class LineReaderTests(unittest.TestCase):
                             ((True, True, False), (True, False)), ((True, False, True), (True, False))):
             self.assertFalse(gate.handle_key(VK_DOWN, True, live_modifiers=mods, alt_sides=sides))
         self.assertFalse(gate.handle_key(0x25, True, **ALT))  # Left arrow stays with the game.
-        gate.configure(text_input_blocked=True)
+        # Losing the game window releases the keys until the worker finds text again.
+        gate.force_close()
+        self.assertFalse(gate.handle_key(VK_DOWN, True, **ALT))
+        gate.configure(line_reader_active=True, text_input_blocked=True)
         self.assertFalse(gate.handle_key(VK_DOWN, True, **ALT))
         self.assertTrue(gate.commands.empty())
 
