@@ -1,0 +1,255 @@
+"""Tick guidance for the 3D compass beacon: which tick plays, when, and how it sounds.
+
+A target in front plays one tick for its height against the nose:
+- 'above' (two quick rising notes) or 'below' (a full, lower ping), from about one a
+  second when far off to ``FASTEST_HZ`` just before level;
+- 'level' (a hollow console beep) once the height is right, speeding up the same way as
+  the target comes to the centre from the left or right.
+A target behind plays 'behind' (a low thump) at a fixed pace, followed by the 'above' or
+'below' tick unless it is level. High always means the target is above the nose.
+
+``spatial_beacon`` decides whether the beacon may sound at all, and supplies the direction.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+import time
+from typing import Any
+
+from ._spatial_synth import SAMPLE_RATE, _encode_wav_mono
+
+
+LEVEL_DEG = 5.0            # height that counts as level
+LEVEL_HYSTERESIS_DEG = 1.5
+CENTER_DEG = 6.5           # matches the beacon's lined-up cone
+FAR_DEG = 60.0             # slowest ticking from here outwards
+SLOWEST_HZ = 1.2
+FASTEST_HZ = 20.0
+BEHIND_PERIOD_S = 0.9
+BEHIND_TICK_DELAY_S = 0.17
+HOLD_PERIOD_S = 0.33       # on course around an obstacle, where no chime may play
+
+_TICK_SECONDS = 0.36
+_MASTER_GAIN = 0.8
+_WAV_PEAK = 0.9
+# Gaps that get their own shortened copy, so fast ticks fade before the next one starts.
+FADE_GAPS_S = (0.05, 0.065, 0.085, 0.11, 0.15, 0.2, 0.27)
+
+
+@dataclass(frozen=True)
+class _Recipe:
+    hz: float
+    partials: tuple[tuple[float, float, float], ...]  # (frequency ratio, amount, decay seconds)
+    attack_s: float
+    loudness: float
+    second_note: tuple[float, float] | None = None    # (semitones, start seconds)
+    drop: tuple[float, float] | None = None           # (extra pitch at the start, decay seconds)
+    echo: tuple[float, float] | None = None           # (delay seconds, amount)
+
+
+_RECIPES: dict[str, _Recipe] = {
+    'above': _Recipe(587.3, ((1, 1.0, 0.05), (2, 0.05, 0.03)), 0.004, 0.570, second_note=(5.0, 0.022)),
+    'level': _Recipe(622.3, ((1, 1.0, 0.045), (3, 0.16, 0.03), (5, 0.04, 0.015)), 0.005, 0.658),
+    'below': _Recipe(
+        370.0,
+        ((1, 1.0, 0.10125), (2, 0.38, 0.0675), (3, 0.16, 0.0405), (4, 0.06, 0.0243)),
+        0.004, 0.691, echo=(0.11, 0.28),
+    ),
+    'behind': _Recipe(
+        104.0,
+        ((1, 1.0, 0.07), (2, 0.4, 0.045), (3, 0.16, 0.025), (4, 0.24, 0.026), (5, 0.14, 0.02), (6, 0.07, 0.015)),
+        0.005, 0.791, drop=(0.45, 0.022),
+    ),
+}
+TICK_NAMES = tuple(_RECIPES)
+
+
+@dataclass(frozen=True)
+class Tick:
+    """One tick to play now. ``gap_s`` is the time until the next one."""
+
+    name: str
+    gap_s: float
+
+    @property
+    def gain(self) -> float:
+        """Playback gain, a little lower when ticks come fast so a run does not get louder."""
+        return _RECIPES[self.name].loudness * _MASTER_GAIN / _WAV_PEAK * max(0.03, min(1.0, self.gap_s)) ** 0.22
+
+    @property
+    def fade_index(self) -> int:
+        """Index into the tick's WAV list: the longest shortened copy that fits, or the full one."""
+        if self.gap_s >= 0.3:
+            return len(FADE_GAPS_S)
+        return max((i for i, gap in enumerate(FADE_GAPS_S) if gap <= self.gap_s + 1e-6), default=0)
+
+
+def tick_rate_hz(angle_deg: float, near_deg: float) -> float:
+    """Ticks per second for an angle: slow at ``FAR_DEG``, climbing steeply towards ``near_deg``."""
+    closeness = 1.0 - max(0.0, min(1.0, (abs(angle_deg) - near_deg) / (FAR_DEG - near_deg)))
+    return SLOWEST_HZ * (FASTEST_HZ / SLOWEST_HZ) ** (closeness ** 1.3)
+
+
+class TickPlanner:
+    """Decides which tick is due at a given moment. Not thread-safe; the beacon holds its lock."""
+
+    def __init__(self) -> None:
+        self._zone = 'level'
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the rhythm, so the next tick after a silence plays at once."""
+        self._mode: str | None = None
+        self._last = -math.inf
+        self._follow_up_at: float | None = None
+        self.next_due = -math.inf
+
+    def _update_zone(self, elevation_deg: float) -> str:
+        limit = LEVEL_DEG if self._zone == 'level' else LEVEL_DEG - LEVEL_HYSTERESIS_DEG
+        if abs(elevation_deg) <= limit:
+            self._zone = 'level'
+        else:
+            self._zone = 'above' if elevation_deg > 0.0 else 'below'
+        return self._zone
+
+    def plan(
+        self, now: float, *, elevation_deg: float, off_axis_deg: float, in_front: bool, hold: bool = False,
+    ) -> Tick | None:
+        """Return the tick due at ``now``, if any, and set ``next_due`` for the caller's timer."""
+        zone = self._update_zone(elevation_deg)
+        mode = ('hold' if hold else zone) if in_front else 'behind'
+        if mode != self._mode:
+            self.reset()
+            self._mode = mode
+        if mode == 'behind':
+            if self._follow_up_at is not None and now >= self._follow_up_at:
+                self._follow_up_at = None
+                self.next_due = self._last + BEHIND_PERIOD_S
+                if zone != 'level':
+                    return Tick(zone, BEHIND_PERIOD_S)
+            if self._advance(now, BEHIND_PERIOD_S):
+                self._follow_up_at = self._last + BEHIND_TICK_DELAY_S
+                self.next_due = self._follow_up_at
+                return Tick('behind', BEHIND_PERIOD_S)
+            if self._follow_up_at is not None:
+                self.next_due = self._follow_up_at
+            return None
+        if mode == 'hold':
+            gap = HOLD_PERIOD_S
+        elif mode == 'level':
+            gap = 1.0 / tick_rate_hz(off_axis_deg, CENTER_DEG)
+        else:
+            gap = 1.0 / tick_rate_hz(elevation_deg, LEVEL_DEG)
+        if self._advance(now, gap):
+            return Tick('level' if mode == 'hold' else mode, gap)
+        return None
+
+    def _advance(self, now: float, gap: float) -> bool:
+        """Step the rhythm when a tick is due, keeping even spacing unless it has fallen behind."""
+        due = self._last + gap
+        if now < due:
+            self.next_due = due
+            return False
+        self._last = due if now - due < gap * 0.5 else now
+        self.next_due = self._last + gap
+        return True
+
+
+def _render(recipe: _Recipe) -> list[float]:
+    count = int(SAMPLE_RATE * _TICK_SECONDS)
+    second_at = recipe.second_note[1] if recipe.second_note else math.inf
+    second_ratio = 2.0 ** (recipe.second_note[0] / 12.0) if recipe.second_note else 1.0
+    step = 2.0 * math.pi * recipe.hz / SAMPLE_RATE
+    samples = [0.0] * count
+    phase = 0.0
+    for i in range(count):
+        t = i / SAMPLE_RATE
+        second = t >= second_at
+        note_t = t - second_at if second else t
+        ratio = second_ratio if second else 1.0
+        if recipe.drop:
+            ratio *= 1.0 + recipe.drop[0] * math.exp(-t / recipe.drop[1])
+        phase += step * ratio
+        value = sum(amount * math.sin(phase * mult) * math.exp(-note_t / decay) for mult, amount, decay in recipe.partials)
+        if note_t < recipe.attack_s:
+            value *= 0.5 - 0.5 * math.cos(math.pi * note_t / recipe.attack_s)
+        if not second:
+            value *= max(0.0, min(1.0, (second_at - t) / 0.005))
+        samples[i] = value
+    if recipe.echo:
+        delay = int(recipe.echo[0] * SAMPLE_RATE)
+        for i in range(count - 1, delay - 1, -1):
+            samples[i] += samples[i - delay] * recipe.echo[1]
+    for i in range(count - 900, count):
+        samples[i] *= (count - i) / 900.0
+    return samples
+
+
+def _shorten(samples: list[float], gap_s: float) -> list[float]:
+    start = int(gap_s * 0.6 * SAMPLE_RATE)
+    tau = gap_s * 0.13 * SAMPLE_RATE
+    end = min(len(samples), int(gap_s * 1.4 * SAMPLE_RATE))
+    return samples[:start] + [samples[i] * math.exp(-(i - start) / tau) for i in range(start, end)]
+
+
+def synth_tick_wavs() -> dict[str, tuple[bytes, ...]]:
+    """Build every tick as WAV bytes: one shortened copy per ``FADE_GAPS_S`` entry, then the full tick."""
+    bank: dict[str, tuple[bytes, ...]] = {}
+    for name, recipe in _RECIPES.items():
+        full = _render(recipe)
+        full_peak = max(abs(s) for s in full)
+        copies = [_shorten(full, gap) for gap in FADE_GAPS_S] + [full]
+        bank[name] = tuple(
+            _encode_wav_mono(c, peak_target=_WAV_PEAK * max(abs(s) for s in c) / full_peak) for c in copies
+        )
+    return bank
+
+
+class TickVoices:
+    """Plays ticks through one 3D source on the shared Synthizer context."""
+
+    def __init__(self, sy: Any, ctx: Any, wavs: dict[str, tuple[bytes, ...]]) -> None:
+        self._sy = sy
+        self._ctx = ctx
+        self._playing: list[tuple[float, Any]] = []
+        self._buffers: dict[str, list[Any]] = {}
+        self._source = sy.Source3D(ctx, sy.PannerStrategy.HRTF)
+        try:
+            for name, copies in wavs.items():
+                self._buffers[name] = []
+                for wav in copies:
+                    self._buffers[name].append(sy.Buffer.from_encoded_data(wav))
+        except Exception:
+            self.close()
+            raise
+
+    def move(self, position: tuple[float, float, float]) -> None:
+        self._source.position.value = position
+
+    def play(self, tick: Tick, duck_scale: float = 1.0) -> None:
+        self._release_finished()
+        gen = self._sy.BufferGenerator(self._ctx)
+        self._playing.append((time.monotonic() + _TICK_SECONDS + 0.15, gen))
+        gen.buffer.value = self._buffers[tick.name][tick.fade_index]
+        gen.gain.value = tick.gain * duck_scale
+        self._source.add_generator(gen)
+
+    def _release_finished(self, *, everything: bool = False) -> None:
+        now = time.monotonic()
+        while self._playing and (everything or now >= self._playing[0][0]):
+            _expires, gen = self._playing.pop(0)
+            try:
+                self._source.remove_generator(gen)
+            except Exception:
+                pass
+            gen.dec_ref()
+
+    def close(self) -> None:
+        self._release_finished(everything=True)
+        for obj in (self._source, *(buf for copies in self._buffers.values() for buf in copies)):
+            try:
+                obj.dec_ref()
+            except Exception:
+                pass
+        self._buffers.clear()

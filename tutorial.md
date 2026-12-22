@@ -111,12 +111,18 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 3. **Check FSD Readiness & Jump:** Press `Left Alt + R` to verify landing gear, cargo scoop, and hardpoints are stowed and mass-lock is clear. Press `Ctrl+J` to charge the Frame Shift Drive.
    - If the target system is behind you or off-center, follow the 3D alignment beacon and FSD alignment cues until you are centered on the destination.
 4. **Post-Jump Star Safety:** Right after arriving at the destination star, the mod automatically cuts throttle to **0% (`X`)** and turns on the 3D directional beacon so you can safely steer away from the star toward your next target (touching any flight key gives immediate manual control).
-   - **Audio Polarity:** Follow the steady **low 3D guide tone** (when `Left Alt + C` is on) or the crisp **directional double-tick** (when `Left Alt + C` is off) toward safety.
+   - **Audio Polarity:** Follow the **3D compass ticks** described in step 5 (when `Left Alt + C` is on) or the crisp **directional double-tick** (when `Left Alt + C` is off) toward safety.
    - **Safe-Heat Fuel Scooping:** While actively scooping fuel in supercruise with verified heat **below 68%** and no overheating, `IMPACT`, or obscured target warning, automatic star-evasion speech and beacon detours relax into a calm, low-volume star-position soundscape so you can hold course and scoop smoothly. Full evasion resumes immediately if heat reaches **68%+**, heat telemetry is unavailable, overheating/`IMPACT`/obscured warnings trigger, or you stop scooping (and FSD-charge thermal warnings remain active whenever scooping).
    - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
-   - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.
+   - Turn on `Left Alt + C` (3D compass beacon). It ticks from the direction of your destination, and the kind of tick tells you what to do:
+      - **Two quick rising notes:** the destination is above your nose. Pitch up.
+      - **A lower ping:** it is below your nose. Pitch down.
+      - **A hollow beep:** the height is right. Turn left or right, towards the sound.
+      - **A low thump:** it is behind you. A tick straight after the thump says whether it is also above or below. A thump alone means either way will bring you round.
+      - Ticks go from about one a second to 20 a second as you close in. When you are lined up dead ahead, a rising two-tone chime plays and the ticks stop.
+      - When you chase a ship in combat, the beacon plays a steady low tone in place of the ticks.
    - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station.
    - When you hear **`SAFE DISENGAGE READY`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
 6. **Approach & Dock:**

@@ -1,14 +1,14 @@
 """3D HRTF spatial audio compass beacon using Synthizer.
 
-Implements the user-approved A-option audio design:
-- Seamless 155 Hz thick, rounded harmonic solid tone positioned in 3D HRTF space
-  (Synthizer PannerStrategy.HRTF, right-handed Z-up: +X right, +Y forward, +Z up).
-- Low-frequency fundamental diffracts naturally around the head so opposite-side
-  targets remain audible even when listening with a single earphone, while subtle
-  upper partials engage head-shadow and pinna spectral cues.
-- When the ship enters the aligned cone (in front & off_axis <= 5.5 deg), the
-  solid tone smoothly fades out and plays a warm, low-fatigue ascending two-tone
-  chime (G4 -> D5) dead center once, with hysteresis exit at > 8.0 deg.
+Guidance towards a navigation target:
+- Short ticks positioned in 3D HRTF space (Synthizer PannerStrategy.HRTF, right-handed
+  Z-up: +X right, +Y forward, +Z up). Which tick plays, and how fast, says whether the
+  target is above, below, level or behind. ``beacon_ticks`` holds the rules and sounds.
+- When the ship enters the aligned cone (in front & off_axis <= 6.5 deg), the ticks stop
+  and a warm ascending two-tone chime (G4 -> D5) plays dead center once, with hysteresis
+  exit at > 9.5 deg.
+- Combat pursuit keeps the seamless 155 Hz solid tone, whose low fundamental diffracts
+  around the head so opposite-side targets stay audible in a single earphone.
 - Immediately silences on toggle off, no active target, docking, open panels,
   open '/' dashboard, foreground loss, or shutdown.
 """
@@ -20,6 +20,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from .beacon_ticks import Tick, TickPlanner, TickVoices, synth_tick_wavs
 from ._spatial_synth import (
     DEFAULT_BASE_HZ,
     DEFAULT_UPPER_AIR,
@@ -41,6 +42,7 @@ CHIME_GAIN = 0.68
 REAR_PULSE_PERIOD_S = 0.42
 REAR_PULSE_ON_S = 0.14
 REAR_PITCH_SCALE = 0.84
+TICK_TIMER_MAX_S = 0.01
 
 
 _SYNTHIZER_LOCK = threading.Lock()
@@ -180,6 +182,7 @@ class SynthizerHrtfBackend:
         self._chime_buf = None
         self._src = None
         self._gen = None
+        self._ticks: TickVoices | None = None
         try:
             self._solid_buf = sy.Buffer.from_encoded_data(solid_wav)
             self._chime_buf = sy.Buffer.from_encoded_data(chime_wav)
@@ -200,6 +203,13 @@ class SynthizerHrtfBackend:
                         pass
             release_synthizer_context()
             raise
+
+    def load_ticks(self, wavs: dict[str, tuple[bytes, ...]]) -> None:
+        self._ticks = TickVoices(self._sy, self._ctx, wavs)
+
+    def play_tick(self, tick: Tick, duck_scale: float = 1.0) -> None:
+        if not self._closed and self._ticks is not None:
+            self._ticks.play(tick, duck_scale)
 
     def _reap_chimes(self) -> None:
         now = time.monotonic()
@@ -225,6 +235,8 @@ class SynthizerHrtfBackend:
         self._reap_chimes()
         self._src.position.value = position
         self._src.gain.value = max(0.0, min(1.0, float(gain)))
+        if self._ticks is not None:
+            self._ticks.move(position)
         self._gen.pitch_bend.value = max(0.65, min(1.5, float(pitch_bend)))
 
     def play_lock_chime(self) -> None:
@@ -259,6 +271,8 @@ class SynthizerHrtfBackend:
             self._src.remove_generator(self._gen)
         except Exception:
             pass
+        if self._ticks is not None:
+            self._ticks.close()
         for obj in (self._gen, self._src, self._solid_buf, self._chime_buf):
             if obj is not None:
                 try:
@@ -315,6 +329,11 @@ class SpatialCompassBeacon:
         self._combat_pursuit = False
         self._yield_to_crosshair = False
         self._phase_t0 = time.monotonic()
+        self._target_off_deg = 180.0
+        # Backends without play_tick keep the solid tone for navigation too.
+        self._ticks_supported = False
+        self._ticks_active = False
+        self._planner = TickPlanner()
 
         # Smoothed audio state
         self._cur_vec: tuple[float, float, float] = (0.0, 1.0, 0.0)
@@ -333,6 +352,7 @@ class SpatialCompassBeacon:
             solid_wav = self._solid_wav
             chime_wav = self._chime_wav
             factory = self._backend_factory
+        backend = None
         try:
             if solid_wav is None:
                 solid_wav = synth_thick_solid_tone()
@@ -342,7 +362,15 @@ class SpatialCompassBeacon:
                 backend = factory(solid_wav=solid_wav, chime_wav=chime_wav)
             else:
                 backend = SynthizerHrtfBackend(solid_wav=solid_wav, chime_wav=chime_wav)
+            ticks_supported = callable(getattr(backend, 'play_tick', None))
+            if ticks_supported:
+                backend.load_ticks(synth_tick_wavs())
         except Exception as exc:
+            if backend is not None:
+                try:
+                    backend.close()
+                except Exception:
+                    pass
             with self._cond:
                 self._backend_error = type(exc).__name__
                 self._enabled = False
@@ -359,6 +387,7 @@ class SpatialCompassBeacon:
                 discard = True
             else:
                 self._backend = backend
+                self._ticks_supported = ticks_supported
         if discard:
             try:
                 backend.close()
@@ -569,6 +598,7 @@ class SpatialCompassBeacon:
             if not was_active:
                 self._cur_vec = self._target_vec
             self._target_el_deg = float(getattr(snapshot, 'elevation_deg', 0.0))
+            self._target_off_deg = float(getattr(snapshot, 'off_axis_deg', 180.0))
             self._suppress_lock_chime = bool(suppress_lock_chime)
 
             if self._combat_pursuit or self._yield_to_crosshair:
@@ -576,7 +606,7 @@ class SpatialCompassBeacon:
                 self._locked_aligned = False
                 self._pending_chime = False
             else:
-                off_deg = float(getattr(snapshot, 'off_axis_deg', 180.0))
+                off_deg = self._target_off_deg
                 if self._suppress_lock_chime:
                     # While curving around a collider detour, keep guiding smoothly without
                     # firing the final-destination lock chime prematurely.
@@ -609,6 +639,7 @@ class SpatialCompassBeacon:
                 return
 
             play_chime = False
+            tick: Tick | None = None
             with self._lock:
                 backend = self._backend
                 if backend is None or self._closed or self._backend_error is not None:
@@ -625,6 +656,11 @@ class SpatialCompassBeacon:
                 if abs(self._target_duck_scale - self._cur_duck_scale) < 0.005:
                     self._cur_duck_scale = self._target_duck_scale
 
+                self._ticks_active = (
+                    can_play and self._ticks_supported and not self._combat_pursuit and not self._locked_aligned
+                )
+                if not self._ticks_active:
+                    self._planner.reset()
                 if not can_play:
                     target_gain = 0.0
                     self._pending_chime = False
@@ -634,6 +670,15 @@ class SpatialCompassBeacon:
                         play_chime = True
                         self._pending_chime = False
                         self._chime_count += 1
+                elif self._ticks_active:
+                    target_gain = 0.0
+                    tick = self._planner.plan(
+                        time.perf_counter(),
+                        elevation_deg=self._target_el_deg,
+                        off_axis_deg=self._target_off_deg,
+                        in_front=self._target_in_front,
+                        hold=self._suppress_lock_chime and self._target_off_deg <= self._align_enter_deg,
+                    )
                 else:
                     if self._target_in_front:
                         target_gain = SOLID_MAX_GAIN * self._cur_duck_scale
@@ -677,6 +722,8 @@ class SpatialCompassBeacon:
 
             try:
                 backend.set_solid(pos, gain, pitch)
+                if tick is not None:
+                    backend.play_tick(tick, self._cur_duck_scale)
                 if play_chime:
                     backend.play_lock_chime()
             except Exception as exc:
@@ -699,8 +746,15 @@ class SpatialCompassBeacon:
             with self._cond:
                 if self._stop.is_set():
                     return
-                if self._should_tick_locked():
+                if not self._should_tick_locked():
+                    continue
+                if not self._ticks_active:
                     self._cond.wait(1.0 / 60.0)
+                    continue
+                delay = self._planner.next_due - time.perf_counter()
+            # Condition waits are only accurate to about 16 ms on Windows, which makes fast
+            # ticks uneven. time.sleep uses a high-resolution timer there.
+            time.sleep(max(0.0005, min(TICK_TIMER_MAX_S, delay)))
 
     def status(self) -> dict[str, Any]:
         with self._lock:
@@ -711,6 +765,7 @@ class SpatialCompassBeacon:
                 'target_active': self._target_active,
                 'locked_aligned': self._locked_aligned,
                 'combat_pursuit': self._combat_pursuit,
+                'ticks_active': self._ticks_active,
                 'yield_to_crosshair': self._yield_to_crosshair,
                 'chime_count': self._chime_count,
                 'gain': round(self._cur_gain, 3),
