@@ -1,9 +1,13 @@
 """Navigation tab (LocationRow) states the game shows only as icons and colours."""
 from __future__ import annotations
 
+import struct
+
 from native.menu_discovery import DiscoveryPacket
 from native.scaleform._i18n import _pick
-from native.scaleform.memory import _read_dynamic_object_strings
+from native.scaleform.dom import _safe_from_display
+from native.scaleform.labels import _short_class_name
+from native.scaleform.memory import _AS3_USER_LIMIT, _read_dynamic_object_strings, _read_plain_ref_ptr
 from native.scaleform.models import UISessionCache
 
 # LocationRow._data.type is an icon number. Build b1e9c86c picks it from the location type in the
@@ -37,16 +41,101 @@ _LOCATION_TYPES: dict[int, tuple[str, str]] = {
 }
 
 
+# The game has one icon for planets and moons. The row it is nested under tells them apart.
+_STAR_TYPES = frozenset({1})
+_BODY_TYPES = frozenset({2, 28})
+_BODY_NAMES: dict[tuple[int, bool], tuple[str, str]] = {
+    (2, False): ('행성', 'planet'),
+    (2, True): ('위성', 'moon'),
+    (28, False): ('착륙 가능한 행성', 'landable planet'),
+    (28, True): ('착륙 가능한 위성', 'landable moon'),
+}
+
+# AS3 Array on build b1e9c86c: vtable, length and pointer to 32-byte values.
+_AS3_ARRAY_VTABLE_RVA = 0x04EA7C80
+_AS3_ARRAY_LENGTH_OFFSET = 0x40
+_AS3_ARRAY_VALUES_OFFSET = 0x78
+_AS3_ARRAY_SPAN = 0x80
+_VALUE_KIND_OBJECT = 0x0C
+_MAX_LIST_ROWS = 256
+
+
+def _list_row_reader(graph: DiscoveryPacket, list_obj: dict, count: int, cache: UISessionCache | None):
+    """Return a function giving (type, depth) for one of the first ``count`` list rows, or None."""
+    io = getattr(graph, 'io', None)
+    if io is None or not hasattr(graph, 'ensure_catalog'):
+        rows = (list_obj.get('values') or {}).get('_filteredItems')
+        return (lambda i: rows[i]) if isinstance(rows, list) and len(rows) >= count else None
+    array = _read_plain_ref_ptr(
+        graph, list_obj['as3'], list_obj['owner_slot'], list_obj['traits'], '_filteredItems', cache,
+    )
+    if array is None:
+        return None
+    addr, slot = array
+    head = io.read(addr, _AS3_ARRAY_SPAN, slot, addr, _AS3_ARRAY_SPAN)
+    length = struct.unpack_from('<Q', head, _AS3_ARRAY_LENGTH_OFFSET)[0]
+    values = struct.unpack_from('<Q', head, _AS3_ARRAY_VALUES_OFFSET)[0]
+    if (
+        struct.unpack_from('<Q', head)[0] != graph.base + _AS3_ARRAY_VTABLE_RVA
+        or not count <= length <= _MAX_LIST_ROWS
+        or not 0x10000 <= values < _AS3_USER_LIMIT or values & 7
+    ):
+        return None
+    raw = io.read(values, count * 32, addr + _AS3_ARRAY_VALUES_OFFSET, values, count * 32)
+
+    def read_row(i: int) -> dict:
+        flags = struct.unpack_from('<I', raw, i * 32)[0]
+        ptr = struct.unpack_from('<Q', raw, i * 32 + 16)[0]
+        if (flags & 0x1F) != _VALUE_KIND_OBJECT or flags & 0x200 or not 0x10000 <= ptr < _AS3_USER_LIMIT or ptr & 7:
+            return {}
+        return _read_dynamic_object_strings(
+            graph, list_obj, '', ('type', 'depth'), cache, scalars=True, obj_ref=(ptr, values + i * 32 + 16),
+        )
+
+    return read_row
+
+
+def _is_moon(
+    graph: DiscoveryPacket, ancestors: tuple[tuple[dict, str | None], ...], index: int | None, depth: object,
+    cache: UISessionCache | None,
+) -> bool | None:
+    """True for a body nested under a planet, False under a star, None when the list does not say."""
+    if type(index) is not int or type(depth) is not int or not 0 < index < _MAX_LIST_ROWS or depth < 1:
+        return None
+    node = next((n for n, cls in reversed(ancestors) if _short_class_name(cls) == 'VLocationList'), None)
+    list_obj = _safe_from_display(graph, node) if node is not None else None
+    read_row = _list_row_reader(graph, list_obj, index, cache) if list_obj is not None else None
+    if read_row is None:
+        return None
+    for i in range(index - 1, -1, -1):
+        row = read_row(i)
+        level = row.get('depth')
+        if type(level) is not int:
+            return None
+        if level < depth:
+            # A gap in the levels means a filter has hidden the real parent.
+            if level != depth - 1:
+                return None
+            kind = row.get('type')
+            return True if kind in _BODY_TYPES else False if kind in _STAR_TYPES else None
+    return None
+
+
 def _peek_navigation_row(
     graph: DiscoveryPacket, obj: dict, texts: tuple[str, ...], cache: UISessionCache | None,
+    *, ancestors: tuple[tuple[dict, str | None], ...] = (), index: int | None = None,
 ) -> tuple[tuple[str, ...], bool | None]:
     """Return the row texts with type and mission cues, and True when it is the locked destination."""
     data = _read_dynamic_object_strings(
-        graph, obj, '_data', ('isTargetLocation', 'isMissionObjective', 'type'), cache, scalars=True,
+        graph, obj, '_data', ('isTargetLocation', 'isMissionObjective', 'type', 'depth'),
+        cache, scalars=True,
     )
     if texts:
         kind = data.get('type')
         names = _LOCATION_TYPES.get(kind) if type(kind) is int else None
+        if kind in _BODY_TYPES:
+            moon = _is_moon(graph, ancestors, index, data.get('depth'), cache)
+            names = _BODY_NAMES.get((kind, moon), names)
         label = _pick(*names) if names else None
         if label and label.casefold() not in texts[0].casefold():
             texts = (texts[0], label, *texts[1:])

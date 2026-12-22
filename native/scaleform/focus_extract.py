@@ -557,7 +557,9 @@ def _extract_focused_node_hit(
 
     if is_text_input or is_wait_state or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
         if short_cls == 'LocationRow':
-            texts, extra_toggled = _peek_navigation_row(graph, obj, texts, cache)
+            texts, extra_toggled = _peek_navigation_row(
+                graph, obj, texts, cache, ancestors=ancestors, index=focused_index,
+            )
         state_specs = _build_state_specs(
             short_cls,
             root_class,

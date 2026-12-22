@@ -572,6 +572,69 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
                     self.assertEqual(word in speech, expected is True)
                     self.assertEqual(mission_word in speech, mission)
 
+    def test_navigation_row_tells_planets_from_moons_by_the_row_above_them(self):
+        from native.scaleform.screens.navigation import _peek_navigation_row
+
+        # (name, type, depth) in list order. Dromi 3 is a star with a body of its own.
+        rows = [
+            ('Dromi', 1, 0), ('Dromi 1', 2, 1), ('Mawson Dock', 20, 2), ('Dromi 2', 2, 1), ('Dromi 2 a', 28, 2),
+            ('Dimery Prospect', 7, 3), ('Dromi 3', 1, 1), ('Dromi 3 a', 28, 2), ('Hidden parent', 28, 4), ('Loose', 2, 0),
+        ]
+        expected = {
+            'Dromi 1': ('planet', '행성'), 'Dromi 2': ('planet', '행성'),
+            'Dromi 2 a': ('landable moon', '착륙 가능한 위성'), 'Dromi 3 a': ('landable planet', '착륙 가능한 행성'),
+            'Hidden parent': ('landable planet or moon', '착륙 가능한 행성 또는 위성'),
+            'Loose': ('planet or moon', '행성 또는 위성'),
+        }
+        list_node = _n(0x10, 'locationList')
+        items = [{'type': kind, 'depth': depth} for _name, kind, depth in rows]
+        g = _FakeGraph(
+            {0x10: list_node}, {0x10: _o(0x10, 'components::VLocationList', values={'_filteredItems': items})}, {}, {},
+        )
+        ancestors = ((list_node, 'components::VLocationList'),)
+        for lang, pos in (('en', 0), ('ko', 1)):
+            for index, (name, _kind, _depth) in enumerate(rows):
+                if name not in expected:
+                    continue
+                with self.subTest(lang=lang, name=name), use_language(lang):
+                    texts, _ = _peek_navigation_row(
+                        g, {'values': {'_data': items[index]}}, (name, '1Ls'), None, ancestors=ancestors, index=index,
+                    )
+                    self.assertEqual(texts, (name, expected[name][pos], '1Ls'))
+
+    def test_navigation_list_array_is_read_only_when_its_layout_is_verified(self):
+        import struct
+        from native.scaleform.screens import navigation as nav
+
+        base, array, values = 0x140000000, 0x20001000, 0x20002000
+        head = bytearray(0x80)
+        struct.pack_into('<Q', head, 0, base + nav._AS3_ARRAY_VTABLE_RVA)
+        struct.pack_into('<Q', head, 0x40, 2)
+        struct.pack_into('<Q', head, 0x78, values)
+        body = bytearray(64)
+        for i in range(2):
+            struct.pack_into('<I', body, i * 32, 0x0C)
+            struct.pack_into('<Q', body, i * 32 + 16, 0x20003000 + i * 0x100)
+
+        class _IO:
+            def read(self, addr, size, _slot, _owner, _span):
+                return bytes({array: head, values: body}[addr][:size])
+
+        class _Graph:
+            io, base = _IO(), 0x140000000
+
+            def ensure_catalog(self, traits, as3):
+                raise AssertionError('not needed')
+
+        item = {'as3': 0x20000000, 'owner_slot': 0x10, 'traits': 1}
+        with patch.object(nav, '_read_plain_ref_ptr', return_value=(array, 0x20000040)), \
+             patch.object(nav, '_read_dynamic_object_strings', return_value={'type': 1, 'depth': 0}) as read_obj:
+            self.assertEqual(nav._list_row_reader(_Graph(), item, 2, None)(1), {'type': 1, 'depth': 0})
+            self.assertEqual(read_obj.call_args.kwargs['obj_ref'], (0x20003100, values + 32 + 16))
+            self.assertIsNone(nav._list_row_reader(_Graph(), item, 3, None))  # fewer rows than expected
+            struct.pack_into('<Q', head, 0, base + 0x1000)
+            self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))  # not an AS3 Array
+
     def test_navigation_row_names_known_location_types_and_stays_silent_on_others(self):
         from native.scaleform.screens.navigation import _peek_navigation_row
 
