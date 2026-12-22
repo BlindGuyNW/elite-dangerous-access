@@ -14,6 +14,7 @@ from elite_access.enhanced_beacon import (
     ColliderSoundscapeEngine,
     EnhancedBeaconRouter,
     MIN_BEACON_DUCK_SCALE,
+    PATH_CLEAR_CHIME_GAIN,
     TurnCountdownMonitor,
     format_turn_directive,
     load_soundscape_wav_bytes,
@@ -125,6 +126,17 @@ class SoundscapeAssetsTests(unittest.TestCase):
                 with wave.open(io.BytesIO(data), 'rb') as wf:
                     self.assertEqual(wf.getnchannels(), 1)
                     self.assertEqual(wf.getframerate(), 44100)
+
+    def test_path_clear_chime_is_smooth_and_not_louder_than_other_cues(self):
+        import array
+
+        with wave.open(str(ASSETS_DIR / 'path_clear_chime.wav'), 'rb') as wf:
+            samples = [s / 32768.0 for s in array.array('h', wf.readframes(wf.getnframes()))]
+        # Noise and clipped peaks make neighbouring samples jump; a clean chime never does.
+        self.assertLess(max(abs(b - a) for a, b in zip(samples, samples[1:])), 0.2)
+        self.assertLess(max(abs(s) for s in samples), 0.95)
+        self.assertLess(max(abs(s) for s in samples[:20] + samples[-20:]), 0.05)
+        self.assertLess(PATH_CLEAR_CHIME_GAIN, 0.9)
 
 
 class SpeedLookaheadAndRouterTests(unittest.TestCase):
