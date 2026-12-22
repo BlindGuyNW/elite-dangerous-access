@@ -45,9 +45,9 @@ class UIProvider(
     SUBMENU_TRANSITION_CONFIRM_S = 0.12
     SUBMENU_TRANSITION_POLL_SECONDS = 0.02
     # Max consecutive deferrals of a transient cockpit empty-section fallback per input/GuiFocus
-    # epoch (~4 x 25 ms): absorbs tab-switch animation frames while keeping genuinely empty
-    # tabs responsive.
-    EMPTY_SECTION_MAX_DEFERS = 4
+    # epoch (~12 x 25 ms plus reads). A live tab switch showed no focused row until ~250 ms
+    # after 4 deferrals ran out, and was announced as 'No items' under the wrong tab name.
+    EMPTY_SECTION_MAX_DEFERS = 12
     HELD_SCROLL_POLL_SECONDS = 0.032
     ABSENT_POLL_SECONDS = 0.30
     COMPASS_POLL_SECONDS = 0.05
