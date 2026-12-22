@@ -528,6 +528,168 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
             hit2 = _walk_focus_tree(g, nodes[0x10], root_class='CockpitExternalPanelApp')
             self.assertEqual(hit2['texts'], ('GALAXY MAP',))
 
+    def test_navigation_row_says_selected_and_mission_objective_only_when_flagged(self):
+        nodes = {
+            0x10: _n(0x10, 'locationPanel'),
+            0x20: _n(0x20, None),
+            0x21: _n(0x21, 'label', kind='text'),
+            0x22: _n(0x22, 'distanceLabel', kind='text'),
+        }
+        data: dict = {}
+        objs = {
+            0x10: _o(0x10, 'components.panels::LocationPanelNew', values={'_isFocused': False, '_isChildFocused': True}),
+            0x20: _o(0x20, 'components.itemRenderers::LocationRow', values={
+                '_isFocused': True, '_enabled': True, '_toggleable': False, '_toggled': False, '_data': data,
+            }),
+        }
+        g = _FakeGraph(
+            nodes, objs, {0x10: [nodes[0x20]], 0x20: [nodes[0x21], nodes[0x22]]},
+            {0x21: 'Aitkins Hub', 0x22: '932Ls'},
+        )
+        # 'current' marks where the ship is, not where it is going.
+        cases = (
+            ({'isTargetLocation': True, 'current': False, 'isMissionObjective': False}, True, False),
+            ({'isTargetLocation': False, 'current': True, 'isMissionObjective': False}, None, False),
+            ({'isTargetLocation': False, 'current': False, 'isMissionObjective': True}, None, True),
+            ({'isTargetLocation': True, 'current': False, 'isMissionObjective': True}, True, True),
+            ({}, None, False),
+        )
+        for lang, word, mission_word in (('en', 'selected', 'mission objective'), ('ko', '선택됨', '임무 목표')):
+            for row_data, expected, mission in cases:
+                with self.subTest(lang=lang, data=row_data), use_language(lang):
+                    data.clear()
+                    data.update(row_data)
+                    hit = _walk_focus_tree(g, nodes[0x10], root_class='CockpitExternalPanelApp')
+                    self.assertIs(hit['toggled'], expected)
+                    speech = format_ui_focus(UIFocusSnapshot(
+                        screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp',
+                        screen_label='External Panel', section_name=hit['section_name'],
+                        section_label=hit['section_label'], popup_label=None,
+                        control_name=hit['control_name'], control_class=hit['control_class'],
+                        texts=hit['texts'], toggled=hit['toggled'], enabled=hit['enabled'],
+                    ))
+                    self.assertIn('Aitkins Hub', speech)
+                    self.assertEqual(word in speech, expected is True)
+                    self.assertEqual(mission_word in speech, mission)
+
+    def test_navigation_row_tells_planets_from_moons_by_the_row_above_them(self):
+        from native.scaleform.screens.navigation import _peek_navigation_row
+
+        # (name, type, depth) in list order. Dromi 3 is a star with a body of its own.
+        rows = [
+            ('Dromi', 1, 0), ('Dromi 1', 2, 1), ('Mawson Dock', 20, 2), ('Dromi 2', 2, 1), ('Dromi 2 a', 28, 2),
+            ('Dimery Prospect', 7, 3), ('Dromi 3', 1, 1), ('Dromi 3 a', 28, 2), ('Hidden parent', 28, 4), ('Loose', 2, 0),
+        ]
+        expected = {
+            'Dromi 1': ('planet', '행성'), 'Dromi 2': ('planet', '행성'),
+            'Dromi 2 a': ('landable moon', '착륙 가능한 위성'), 'Dromi 3 a': ('landable planet', '착륙 가능한 행성'),
+            'Hidden parent': ('landable planet or moon', '착륙 가능한 행성 또는 위성'),
+            'Loose': ('planet or moon', '행성 또는 위성'),
+        }
+        list_node = _n(0x10, 'locationList')
+        items = [{'type': kind, 'depth': depth} for _name, kind, depth in rows]
+        g = _FakeGraph(
+            {0x10: list_node}, {0x10: _o(0x10, 'components::VLocationList', values={'_filteredItems': items})}, {}, {},
+        )
+        ancestors = ((list_node, 'components::VLocationList'),)
+        for lang, pos in (('en', 0), ('ko', 1)):
+            for index, (name, _kind, _depth) in enumerate(rows):
+                if name not in expected:
+                    continue
+                with self.subTest(lang=lang, name=name), use_language(lang):
+                    texts, _ = _peek_navigation_row(
+                        g, {'values': {'_data': items[index]}}, (name, '1Ls'), None, ancestors=ancestors, index=index,
+                    )
+                    self.assertEqual(texts, (name, expected[name][pos], '1Ls'))
+
+    def test_navigation_list_array_is_read_only_when_its_layout_is_verified(self):
+        import struct
+        from native.scaleform.screens import navigation as nav
+
+        base, array, values = 0x140000000, 0x20001000, 0x20002000
+        head = bytearray(0x88)
+        struct.pack_into('<Q', head, 0, base + nav._AS3_ARRAY_VTABLE_RVA)
+        struct.pack_into('<II', head, 0x40, 2, 0xDEAD)  # the upper half is not part of the length
+        struct.pack_into('<QQ', head, 0x78, values, 2)
+        body = bytearray(64)
+        for i in range(2):
+            struct.pack_into('<I', body, i * 32, 0x0C)
+            struct.pack_into('<Q', body, i * 32 + 16, 0x20003000 + i * 0x100)
+
+        class _IO:
+            def read(self, addr, size, _slot, _owner, _span):
+                return bytes({array: head, values: body}[addr][:size])
+
+        class _Graph:
+            io, base = _IO(), 0x140000000
+
+            def ensure_catalog(self, traits, as3):
+                raise AssertionError('not needed')
+
+        item = {'as3': 0x20000000, 'owner_slot': 0x10, 'traits': 1}
+        with patch.object(nav, '_read_plain_ref_ptr', return_value=(array, 0x20000040)), \
+             patch.object(nav, '_read_dynamic_object_strings', return_value={'type': 1, 'depth': 0}) as read_obj:
+            self.assertEqual(nav._list_row_reader(_Graph(), item, 2, None)(1), {'type': 1, 'depth': 0})
+            self.assertEqual(read_obj.call_args.kwargs['obj_ref'], (0x20003100, values + 32 + 16))
+            self.assertIsNone(nav._list_row_reader(_Graph(), item, 3, None))  # fewer rows than expected
+            struct.pack_into('<Q', head, 0x80, 1)
+            self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))  # fewer values stored than rows
+            struct.pack_into('<Q', head, 0x80, 2)
+            # A failed or short read gives no answer instead of an error, but a changed packet is still retried.
+            good_read = _IO.read
+            for bad in (ValueError('watch_read_invalid'), b'', b'\0' * 40):
+                for bad_addr in (array, values):
+                    def read(io_self, addr, size, *rest, bad=bad, bad_addr=bad_addr):
+                        if addr != bad_addr:
+                            return good_read(io_self, addr, size, *rest)
+                        if isinstance(bad, Exception):
+                            raise bad
+                        return bad
+                    with self.subTest(bad=bad, bad_addr=bad_addr), patch.object(_IO, 'read', read):
+                        self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))
+            with patch.object(_IO, 'read', side_effect=nav.PacketAnchorChanged('moved')):
+                self.assertRaises(nav.PacketAnchorChanged, nav._list_row_reader, _Graph(), item, 2, None)
+            for bad_ptr in (0x20001004, 0x1000, 1 << 47):
+                with patch.object(nav, '_read_plain_ref_ptr', return_value=(bad_ptr, 0x20000040)):
+                    self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))
+            struct.pack_into('<Q', head, 0, base + 0x1000)
+            self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))  # not an AS3 Array
+
+    def test_navigation_row_names_known_location_types_and_stays_silent_on_others(self):
+        from native.scaleform.screens.navigation import _peek_navigation_row
+
+        g = _FakeGraph({}, {}, {}, {})
+        # Name, icon number seen in game, expected English and Korean type (None means silent).
+        cases = (
+            ('Dromi', 1, 'star', '항성'),
+            ('Dromi 2', 2, 'planet or moon', '행성 또는 위성'),
+            ('Dromi 3 a', 28, 'landable planet or moon', '착륙 가능한 행성 또는 위성'),
+            ('Dimery Prospect', 7, 'outpost', '전초기지'),
+            ('Aitkins Hub', 9, 'planetary port', '행성 항구'),
+            ('Mawson Dock', 20, 'Coriolis station', '코리올리 스테이션'),
+            ('Steel Menhir', 26, 'megaship', '메가쉽'),
+            ("Pilots' Memorial", 5, None, None),
+            ('Nav Beacon', 21, None, None),
+            ('Hollatja', 0, 'star system', '성계'),
+            ('Orna', 29, 'star system', '성계'),
+            ('Dromi', 48, 'star system', '성계'),
+            ('Future place', 999, None, None),
+        )
+        for lang in ('en', 'ko'):
+            for name, kind, en, ko in cases:
+                with self.subTest(lang=lang, name=name), use_language(lang):
+                    texts, selected = _peek_navigation_row(
+                        g, {'values': {'_data': {'type': kind}}}, (name, '932Ls'), None,
+                    )
+                    label = en if lang == 'en' else ko
+                    self.assertEqual(texts, (name, label, '932Ls') if label else (name, '932Ls'))
+                    self.assertIsNone(selected)
+        with use_language('en'):
+            self.assertEqual(
+                _peek_navigation_row(g, {'values': {'_data': {'type': 14}}}, ('Rock Asteroid Base', '1Ls'), None)[0],
+                ('Rock Asteroid Base', '1Ls'),
+            )
+
     def test_outfitting_slots_screen_group_tooltip_and_group_name_win_over_icon_labels(self):
         nodes = {
             0x10: _n(0x10, 'slotsScreen'),

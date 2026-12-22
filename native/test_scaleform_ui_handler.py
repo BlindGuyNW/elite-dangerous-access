@@ -3924,6 +3924,37 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         )
         self.assertEqual(got, {'label': 'Allegiance', 'subLabel': "Pilots' Federation"})
 
+        # Boolean properties: only the low byte counts, because the game leaves stale bytes above it.
+        item = {'as3': btn_as3, 'traits': 99, 'owner_slot': 0x10}
+        for raw_value, expected in ((0x384448_9D01, True), (0x384448_9D00, False), (0x384448_9D07, None)):
+            struct.pack_into('<I', vrows, 2 * 32, 1)  # kBoolean
+            struct.pack_into('<Q', vrows, 2 * 32 + 16, raw_value)
+            mem[vals_addr] = bytes(vrows)
+            flags = _read_dynamic_object_strings(
+                _MemGraph(), item, '_data', ('subLabel', 'label'), None, scalars=True,
+            )
+            self.assertEqual(flags, {} if expected is None else {'subLabel': expected})
+        # Integers use the low 4 bytes, with the same stale bytes above them. Row depth is a kUInt.
+        for kind, raw_value, expected in ((2, 0x238_0000001C, 28), (2, 0x238_FFFFFFFF, -1), (3, 0x238_00000002, 2)):
+            struct.pack_into('<I', vrows, 2 * 32, kind)
+            struct.pack_into('<Q', vrows, 2 * 32 + 16, raw_value)
+            mem[vals_addr] = bytes(vrows)
+            self.assertEqual(
+                _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel',), None, scalars=True),
+                {'subLabel': expected},
+            )
+        # An Object found elsewhere, such as in an Array, is read by its address.
+        self.assertEqual(
+            _read_dynamic_object_strings(
+                _MemGraph(), item, '', ('subLabel',), None, scalars=True, obj_ref=(data_obj, btn_as3 + 0x50),
+            ),
+            {'subLabel': 2},
+        )
+        self.assertEqual(
+            _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel', 'label'), None),
+            {'label': 'Allegiance'},
+        )
+
     def test_cargo_list_row_scrolling_index_and_semantic_fields(self):
         from native.scaleform.hud.compass_math import _DISPLAY_GEOM_PTR_OFFSET
         import struct
