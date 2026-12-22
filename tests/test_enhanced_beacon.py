@@ -1415,6 +1415,7 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
                 rt._handle_compass_angle_hotkey()
                 self.assertEqual(len(delivered), 1)
                 self.assertIn('오른쪽으로 10도', delivered[0])
+                self.assertNotIn('Escape Vector', delivered[0])  # Left Alt + D names the destination.
                 self.assertNotIn('항성 우회', delivered[0])
                 self.assertNotIn('왼쪽으로 60도', delivered[0])
 

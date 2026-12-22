@@ -646,7 +646,7 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
                 return None
 
             def _recent_destination_name(self):
-                return None
+                return 'Otegine'
 
             def _latest_ship_state_snapshot(self):
                 return None
@@ -654,12 +654,15 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
             def record(self, *_a, **_k) -> None:
                 pass
 
-            def deliver(self, _msgs) -> None:
-                pass
+            def deliver(self, msgs) -> None:
+                spoken.extend(m.text for m in msgs)
 
+        spoken: list[str] = []
         hk = _HkHarness()
         hk._handle_compass_beacon_toggle()
         self.assertTrue(hk.compass_align.suspended)
+        self.assertEqual(len(spoken), 1)
+        self.assertNotIn('Otegine', spoken[0])  # Left Alt + D names the destination.
 
     def test_text_input_survives_builtin_sibling_class_lookup_error(self) -> None:
         from unittest.mock import patch
