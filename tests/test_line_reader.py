@@ -4,7 +4,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 import unittest
 
-from elite_access import i18n
 from elite_access.dashboard import VK_DOWN, VK_UP
 from elite_access.dashboard_input import DashboardKeyGate
 from elite_access.line_reader import LineReader, split_lines
@@ -37,25 +36,18 @@ class LineReaderTests(unittest.TestCase):
         self.assertEqual(split_lines('Really? Yes! "Quoted." End'), ('Really?', 'Yes!', '"Quoted."', 'End'))
         self.assertEqual((split_lines(None), split_lines('  ')), ((), ()))
 
-    def test_ends_say_so_and_keep_the_place(self):
-        previous = i18n.current_language()
-        try:
-            for lang, no_more, none_before in (('en', 'No more lines', 'No previous line'),
-                                               ('ko', '다음 줄이 없습니다', '이전 줄이 없습니다')):
-                i18n.set_language(lang)
-                reader = LineReader()
-                self.assertIsNone(reader.move(1))
-                self.assertTrue(reader.set_text(DETAILS))
-                self.assertEqual(reader.move(-1), none_before)
-                self.assertEqual(tuple(reader.move(1) for _ in LINES), LINES)
-                self.assertEqual((reader.move(1), reader.move(1)), (no_more, no_more))
-                reader.set_text(DETAILS)
-                self.assertEqual(reader.move(-1), LINES[-2])
-                reader.set_text(None)
-                reader.set_text(DETAILS)
-                self.assertEqual(reader.move(1), LINES[0])
-        finally:
-            i18n.set_language(previous)
+    def test_ends_repeat_the_line_and_keep_the_place(self):
+        reader = LineReader()
+        self.assertIsNone(reader.move(1))
+        self.assertTrue(reader.set_text(DETAILS))
+        self.assertEqual((reader.move(-1), reader.move(-1)), (LINES[0], LINES[0]))
+        self.assertEqual(tuple(reader.move(1) for _ in LINES[1:]), LINES[1:])
+        self.assertEqual((reader.move(1), reader.move(1)), (LINES[-1], LINES[-1]))
+        reader.set_text(DETAILS)
+        self.assertEqual(reader.move(-1), LINES[-2])
+        reader.set_text(None)
+        reader.set_text(DETAILS)
+        self.assertEqual(reader.move(1), LINES[0])
 
     def test_gate_claims_arrows_only_with_text_and_plain_left_alt(self):
         gate = DashboardKeyGate()

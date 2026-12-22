@@ -92,7 +92,7 @@ Opening an entry in the Navigation list reads its facts and description in full.
 1. `Left Alt + Down Arrow`: Next line. A line is one fact, such as "Has Rings: Yes", or one sentence.
 2. `Left Alt + Up Arrow`: Previous line.
 
-Focus stays on the pop-up's button, so `Space` still activates it. These two keys do this only while the pop-up is open.
+At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys do this only while the pop-up is open.
 
 ### Global Controls
 - `Ctrl + Alt + F9`: Accessibility help.

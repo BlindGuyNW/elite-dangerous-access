@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import re
 
-from .i18n import pick
-
 _BREAK_RE = re.compile(r'[.!?…]["\'”’)\]]*\s+|\s*\n\s*')
 # A full stop after one of these, or after a single initial, does not end a sentence.
 # 'No.' is left out because it is a common answer in the facts.
@@ -48,13 +46,8 @@ class LineReader:
         return bool(self._lines)
 
     def move(self, step: int) -> str | None:
-        """Return the next or previous line, or a notice at either end. None when there is no text."""
+        """Return the next or previous line, repeating the last or first one at the ends. None without text."""
         if not self._lines:
             return None
-        target = self._index + step
-        if target < 0:
-            return pick('이전 줄이 없습니다', 'No previous line')
-        if target >= len(self._lines):
-            return pick('다음 줄이 없습니다', 'No more lines')
-        self._index = target
-        return self._lines[target]
+        self._index = max(0, min(self._index + step, len(self._lines) - 1))
+        return self._lines[self._index]
