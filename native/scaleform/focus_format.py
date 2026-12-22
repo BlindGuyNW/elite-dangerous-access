@@ -327,7 +327,7 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         )
         skip_same_station_popup_body = (
             not full
-            and obs.root_class in ('Outfitting3App', 'TradeCargoMenu2App')
+            and obs.root_class in ('Outfitting3App', 'TradeCargoMenu2App', 'CockpitExternalPanelApp')
             and obs.popup_label is not None
             and same_root
             and same_popup
