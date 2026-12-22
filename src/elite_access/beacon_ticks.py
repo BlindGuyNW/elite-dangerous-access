@@ -5,7 +5,7 @@ A target in front plays one tick for its height against the nose:
   second when far off to ``FASTEST_HZ`` just before level;
 - 'level' (a hollow console beep) once the height is right, speeding up the same way as
   the target comes to the centre from the left or right.
-A target behind plays 'behind' (a low thump) at a fixed pace, followed by the 'above' or
+A target behind plays 'behind' (a short, rough buzz) at a fixed pace, followed by the 'above' or
 'below' tick unless it is level. High always means the target is above the nose.
 
 ``spatial_beacon`` decides whether the beacon may sound at all, and supplies the direction.
@@ -27,7 +27,7 @@ FAR_DEG = 60.0             # slowest ticking from here outwards
 SLOWEST_HZ = 1.2
 FASTEST_HZ = 20.0
 BEHIND_PERIOD_S = 0.9
-BEHIND_TICK_DELAY_S = 0.17
+BEHIND_TICK_DELAY_S = 0.3
 HOLD_PERIOD_S = 0.33       # on course around an obstacle, where no chime may play
 
 _TICK_SECONDS = 0.36
@@ -44,8 +44,10 @@ class _Recipe:
     attack_s: float
     loudness: float
     second_note: tuple[float, float] | None = None    # (semitones, start seconds)
-    drop: tuple[float, float] | None = None           # (extra pitch at the start, decay seconds)
     echo: tuple[float, float] | None = None           # (delay seconds, amount)
+    hold_s: float = 0.0                               # full level before the decay starts
+    detune: float = 0.0                               # adds a second voice this much sharper
+    roughness: tuple[float, float] | None = None      # (flutter Hz, depth)
 
 
 _RECIPES: dict[str, _Recipe] = {
@@ -56,10 +58,11 @@ _RECIPES: dict[str, _Recipe] = {
         ((1, 1.0, 0.10125), (2, 0.38, 0.0675), (3, 0.16, 0.0405), (4, 0.06, 0.0243)),
         0.004, 0.691, echo=(0.11, 0.28),
     ),
+    # Sits above the engine rumble, so a loud ship does not mask it. Louder than
+    # the other ticks because it is so short.
     'behind': _Recipe(
-        104.0,
-        ((1, 1.0, 0.07), (2, 0.4, 0.045), (3, 0.16, 0.025), (4, 0.24, 0.026), (5, 0.14, 0.02), (6, 0.07, 0.015)),
-        0.005, 0.791, drop=(0.45, 0.022),
+        311.1, ((1, 1.0, 0.016), (2, 0.7, 0.014), (3, 0.5, 0.012), (5, 0.3, 0.01)),
+        0.002, 1.3, hold_s=0.055, detune=0.014, roughness=(55.0, 0.8),
     ),
 }
 TICK_NAMES = tuple(_RECIPES)
@@ -168,10 +171,16 @@ def _render(recipe: _Recipe) -> list[float]:
         second = t >= second_at
         note_t = t - second_at if second else t
         ratio = second_ratio if second else 1.0
-        if recipe.drop:
-            ratio *= 1.0 + recipe.drop[0] * math.exp(-t / recipe.drop[1])
         phase += step * ratio
-        value = sum(amount * math.sin(phase * mult) * math.exp(-note_t / decay) for mult, amount, decay in recipe.partials)
+        fade_t = max(0.0, note_t - recipe.hold_s)
+        value = 0.0
+        for mult, amount, decay in recipe.partials:
+            wave = math.sin(phase * mult)
+            if recipe.detune:
+                wave += 0.7 * math.sin(phase * mult * (1.0 + recipe.detune))
+            value += amount * wave * math.exp(-fade_t / decay)
+        if recipe.roughness:
+            value *= 1.0 - recipe.roughness[1] * (0.5 + 0.5 * math.cos(2.0 * math.pi * recipe.roughness[0] * t))
         if note_t < recipe.attack_s:
             value *= 0.5 - 0.5 * math.cos(math.pi * note_t / recipe.attack_s)
         if not second:

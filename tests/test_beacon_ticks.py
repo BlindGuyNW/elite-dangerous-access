@@ -90,10 +90,10 @@ class TickPlannerTests(unittest.TestCase):
         self.assertIsNone(planner.plan(10.1, elevation_deg=60.0, off_axis_deg=60.0, in_front=True))
         self.assertIsNotNone(planner.plan(10.12, elevation_deg=8.0, off_axis_deg=60.0, in_front=True))
 
-    def test_behind_plays_a_thump_then_the_height_tick(self):
+    def test_behind_plays_its_own_sound_then_the_height_tick(self):
         for elevation, name in ((35.0, 'above'), (-35.0, 'below')):
             with self.subTest(elevation=elevation):
-                played = _run(TickPlanner(), 1.2, elevation_deg=elevation, off_axis_deg=150.0, in_front=False)
+                played = _run(TickPlanner(), 1.3, elevation_deg=elevation, off_axis_deg=150.0, in_front=False)
                 self.assertEqual([tick for _at, tick in played], ['behind', name, 'behind', name])
                 self.assertAlmostEqual(played[1][0], beacon_ticks.BEHIND_TICK_DELAY_S, delta=0.004)
                 self.assertAlmostEqual(played[2][0], beacon_ticks.BEHIND_PERIOD_S, delta=0.004)
@@ -130,7 +130,7 @@ class TickSoundTests(unittest.TestCase):
         self.assertEqual(slow.fade_index, len(FADE_GAPS_S))
         self.assertLess(fast.gain, slow.gain)
         for name in TICK_NAMES:
-            self.assertLess(Tick(name, 1.0).gain, 1.0)
+            self.assertLess(Tick(name, 1.0).gain, 1.2)
 
 
 class TickBeaconTests(unittest.TestCase):
@@ -151,7 +151,7 @@ class TickBeaconTests(unittest.TestCase):
         self.beacon._thread.join(1.0)
         self.backend.ticks.clear()
 
-    def _steps(self, seconds: float = 0.3) -> set[str]:
+    def _steps(self, seconds: float = 0.4) -> set[str]:
         self.backend.ticks.clear()
         end = time.perf_counter() + seconds
         while time.perf_counter() < end:
