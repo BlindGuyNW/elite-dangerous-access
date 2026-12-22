@@ -271,6 +271,7 @@ def dashboard_help_text() -> str:
         '왼쪽 Alt+O 목표·튜토리얼 안내, 왼쪽 Alt+P 행성 자세·고도, 왼쪽 Alt+A 수평 유도음, '
         '왼쪽 Alt+L 수동 도킹 패드 정렬, 왼쪽 Alt+T 전투 표적·무기 상태, 왼쪽 Alt+B 3D 레이더 주변 현황, '
         '왼쪽 Alt+F 가까운 항성·연료 보충 상태, 왼쪽 Alt+E 적대 표적 방향·거리. '
+        '내비게이션 상세 정보 창에서는 왼쪽 Alt+아래/위 화살표로 다음/이전 줄을 읽습니다. '
         '바로 읽기: F 연료, S 보호막, H 선체와 열, P 전력 배분, G 함선 시스템 상태, '
         'T 표적, N 항법과 FSD, L 위치와 도킹, C 화물, M 임무, W 경고, R 최근 통신, A 좌표. '
         'ESC 또는 슬래시로 닫습니다.',
@@ -282,6 +283,7 @@ def dashboard_help_text() -> str:
         'Left Alt+O objectives and tutorial prompts, Left Alt+P planetary attitude and altitude, Left Alt+A horizon audio beacon, '
         'Left Alt+L manual docking alignment, Left Alt+T combat target and weapons, Left Alt+B 3D radar summary, '
         'Left Alt+F nearest star and fuel-scoop status, Left Alt+E hostile contact bearing and distance. '
+        'In the Navigation list Details pop-up, Left Alt+Down and Left Alt+Up read the next and previous line. '
         'Dashboard quick-read keys: F fuel, S shields, H hull and heat, P power distribution, G ship systems, '
         'T target, N navigation and FSD, L location and docking, C cargo, M missions, W warnings, '
         'R recent comms, A coordinates. Press Escape or slash to close.',

@@ -338,6 +338,11 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
             and same_popup
             and prev_obs is not None
             and prev_obs.description == obs.description
+            # Landing on the Details text area reads it; only its buttons stay short.
+            and not (
+                obs.root_class == 'CockpitExternalPanelApp'
+                and _short_class_name(obs.control_class) == 'ScrollPane'
+            )
         )
         is_market_concise = (
             not full

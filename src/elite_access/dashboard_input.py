@@ -46,6 +46,13 @@ FLIGHT_HOTKEY_MAP: dict[str, str] = {
     'e': 'hostile_status',
 }
 
+# Left Alt + arrows step through the open Details text. They are claimed only while there is
+# text to read, so everywhere else the game still receives them.
+LINE_READER_VK_MAP: dict[int, str] = {
+    VK_UP: 'line_previous',
+    VK_DOWN: 'line_next',
+}
+
 
 class DashboardKeyGate:
     """Thread-safe modal key filter for the '/' dashboard, flight hotkeys, and boost safety guard."""
@@ -58,6 +65,7 @@ class DashboardKeyGate:
         self._open = False
         self._in_game_blocked = False
         self._text_input_blocked = False
+        self._line_reader_active = False
         self._toggle_vk = toggle_vk
         self._require_alt = require_alt
         self._held_modifiers: set[int] = set()
@@ -86,6 +94,7 @@ class DashboardKeyGate:
                 'require_alt': self._require_alt,
                 'in_game_blocked': self._in_game_blocked,
                 'text_input_blocked': self._text_input_blocked,
+                'line_reader_active': self._line_reader_active,
                 'toggle_attempts': self._toggle_attempts,
                 'last_reject_reason': self._last_reject_reason,
                 'boost_guard_enabled': self._boost_guard_enabled,
@@ -105,8 +114,11 @@ class DashboardKeyGate:
 
     def configure(self, *, toggle_vk: int | None = None, require_alt: bool | None = None,
                   text_input_blocked: bool | None = None,
-                  in_game_blocked: bool | None = None) -> None:
+                  in_game_blocked: bool | None = None,
+                  line_reader_active: bool | None = None) -> None:
         with self._lock:
+            if line_reader_active is not None:
+                self._line_reader_active = bool(line_reader_active)
             if toggle_vk is not None:
                 self._toggle_vk = toggle_vk
             if require_alt is not None:
@@ -283,11 +295,14 @@ class DashboardKeyGate:
                     # (e.g. Space/Enter held across worker auto-close, Escape,
                     # Left Alt + letter flight hotkeys, or blocked boost Tab).
                     return True
-                # One-stroke flight telemetry hotkeys: Left Alt + letter.
+                # One-stroke flight telemetry hotkeys: Left Alt + letter, or an arrow while Details text is open.
                 if (left_alt_down and not right_alt_down and not shift_down
                         and not self._in_game_blocked
-                        and not self._text_input_blocked and 0x41 <= vk <= 0x5A):
-                    topic = FLIGHT_HOTKEY_MAP.get(chr(vk).lower())
+                        and not self._text_input_blocked):
+                    if 0x41 <= vk <= 0x5A:
+                        topic = FLIGHT_HOTKEY_MAP.get(chr(vk).lower())
+                    else:
+                        topic = LINE_READER_VK_MAP.get(vk) if self._line_reader_active else None
                     if topic is not None:
                         self._suppressed_vks.add(vk)
                         self._enqueue(f'hud:{topic}')

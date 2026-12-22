@@ -4,6 +4,7 @@ from __future__ import annotations
 from elite_access.native_client import NativeReadError
 from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
+from native.scaleform._i18n import _pick
 from native.scaleform.dom import _find_ancestor, _safe_from_display
 from native.scaleform.focus_format import _clean_text_token
 from native.scaleform.memory import _safe_short_class_name
@@ -11,6 +12,23 @@ from native.scaleform.models import UIReadAborted, UISessionCache
 
 _MAX_NODES = 160
 _MAX_DEPTH = 14
+
+
+def _peek_location_details_focus(
+    graph: DiscoveryPacket,
+    ancestors: tuple[tuple[dict, str | None], ...],
+    short_cls: str,
+    texts: tuple[str, ...],
+    description: str | None,
+    cache: UISessionCache | None,
+) -> tuple[tuple[str, ...], str | None]:
+    """Return the focused control's texts and the pop-up's details, with nothing in both."""
+    if short_cls != 'ScrollPane':
+        return texts, _peek_location_details(graph, ancestors, texts, description, cache)
+    # The text area's own texts are the details again, unsorted, so name the area instead.
+    label = (_pick('텍스트 영역', 'Text area'),)
+    details = _peek_location_details(graph, ancestors, label, None, cache)
+    return (label, details) if details else (texts, description)
 
 
 def _peek_location_details(
