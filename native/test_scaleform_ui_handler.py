@@ -3934,13 +3934,21 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                 _MemGraph(), item, '_data', ('subLabel', 'label'), None, scalars=True,
             )
             self.assertEqual(flags, {} if expected is None else {'subLabel': expected})
-        # Integers use the low 4 bytes, with the same stale bytes above them.
-        struct.pack_into('<I', vrows, 2 * 32, 2)  # kInt
-        struct.pack_into('<Q', vrows, 2 * 32 + 16, 0x238_0000001C)
-        mem[vals_addr] = bytes(vrows)
+        # Integers use the low 4 bytes, with the same stale bytes above them. Row depth is a kUInt.
+        for kind, raw_value, expected in ((2, 0x238_0000001C, 28), (2, 0x238_FFFFFFFF, -1), (3, 0x238_00000002, 2)):
+            struct.pack_into('<I', vrows, 2 * 32, kind)
+            struct.pack_into('<Q', vrows, 2 * 32 + 16, raw_value)
+            mem[vals_addr] = bytes(vrows)
+            self.assertEqual(
+                _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel',), None, scalars=True),
+                {'subLabel': expected},
+            )
+        # An Object found elsewhere, such as in an Array, is read by its address.
         self.assertEqual(
-            _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel',), None, scalars=True),
-            {'subLabel': 28},
+            _read_dynamic_object_strings(
+                _MemGraph(), item, '', ('subLabel',), None, scalars=True, obj_ref=(data_obj, btn_as3 + 0x50),
+            ),
+            {'subLabel': 2},
         )
         self.assertEqual(
             _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel', 'label'), None),
