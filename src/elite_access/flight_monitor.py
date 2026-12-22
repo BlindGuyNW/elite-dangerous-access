@@ -15,6 +15,7 @@ import re
 import time
 from typing import Any, Callable
 
+from .disengage_prompt import DISENGAGE_REARM_S, spoken_disengage_prompt
 from .flight_coaching import (
     MANEUVER_ROLL_PITCH_BEHIND_OFF_DEG,
     MANEUVER_ROLL_PITCH_COOLDOWN_S,
@@ -416,6 +417,7 @@ class FlightStateMonitor:
     def __init__(self, *, cooldown_s: float = 8.0) -> None:
         self._cooldown_s = float(cooldown_s)
         self._safe_disengage_announced = False
+        self._safe_disengage_seen_at = -1e9
         self._last_align_warning: str | None = None
         self._last_align_warning_at = 0.0
         self._station_drop_armed = False
@@ -609,13 +611,17 @@ class FlightStateMonitor:
                 'SAFE DISENGAGE' in generic_up
                 or ('DISENGAGE' in generic_up and ('PRESS' in generic_up or 'READY' in generic_up))
             )
-            safe_disengage_now = safe_from_align or safe_from_generic
+            hud_prompt = spoken_disengage_prompt(getattr(snapshot, 'docking_info_text', None))
+            safe_disengage_now = safe_from_align or safe_from_generic or hud_prompt is not None
             if safe_disengage_now:
-                if not self._safe_disengage_announced:
+                self._safe_disengage_seen_at = now
+                # Supercruise Assist drops by itself, and the prompt stays up while it does.
+                assist_drops = supercruise_assist and not (safe_from_align or safe_from_generic)
+                if not self._safe_disengage_announced and not assist_drops:
                     self._safe_disengage_announced = True
-                    verbatim_safe = align_raw if safe_from_align else generic_raw
+                    verbatim_safe = align_raw if safe_from_align else (generic_raw if safe_from_generic else hud_prompt)
                     alerts.append((verbatim_safe, 80, 'flight:safe_disengage'))
-            else:
+            elif (now - self._safe_disengage_seen_at) >= DISENGAGE_REARM_S:
                 self._safe_disengage_announced = False
 
             warn_text = None

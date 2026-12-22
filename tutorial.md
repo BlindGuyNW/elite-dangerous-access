@@ -110,7 +110,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
    - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.
    - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station.
-   - When you hear **`SAFE DISENGAGE READY`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
+   - When you hear **`Press Left Ctrl+J to disengage`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
 6. **Approach & Dock:**
    - Fly toward the station (use `Left Alt + C` or `Left Alt + D` anytime). As soon as you pass within **7.5 km**, the mod announces docking request range.
    - Open `1` External Panel -> press `E` twice to reach **Contacts** -> select the station -> **Request Docking**.
@@ -147,7 +147,7 @@ Inside any starter station, open **Starport Services** -> **Mission Board** and 
 This is the best way to practice normal-space maneuvering and 3D cargo-scoop audio:
 1. Accept 1–3 legal **Encrypted Data Storage Salvage Operation** missions (usually in a neighboring starter system such as `Sharur`).
 2. Jump to the target system. Open `1` External Panel -> **Navigation** and look for a blue **Mission Signal Source** (if none appear, drop at the **Nav Beacon**, target the physical Nav Beacon in Contacts, and point at it for a few seconds to reveal the signal sources).
-3. Supercruise to the **Mission Signal Source** using the 7-second rule and drop with `Ctrl+J` when `SAFE DISENGAGE READY` sounds.
+3. Supercruise to the **Mission Signal Source** using the 7-second rule and drop with `Ctrl+J` when you hear `Press Left Ctrl+J to disengage`.
 4. In normal space, open `1` External Panel -> **Contacts** and select **`Canister (Encrypted Data Storage)`** (ignore unrelated floating canisters such as `Grain` unless you want them).
 5. Deploy the **Cargo Scoop** (`Shift+;`) and keep your speed low (`Shift+1` 25% throttle, **under 40 m/s** so you do not destroy the canister on impact).
 6. Follow the **3D audio beacon** (`Left Alt + C`):
