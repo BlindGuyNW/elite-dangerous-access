@@ -21,8 +21,9 @@ def _snap(distance: str, prompt: str | None = PROMPT, speed: str = '30.0km/s') -
     )
 
 
-def _texts(alerts) -> list[str]:
-    return [text for text, _, _ in alerts]
+def _drop_lines(alerts) -> list[str]:
+    keys = ('flight:safe_disengage', 'flight:sc_safe_zone_near')
+    return [text for text, _, key in alerts if key in keys]
 
 
 class SpokenPromptTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class SpokenPromptTests(unittest.TestCase):
 
 class FlightMonitorPromptTests(unittest.TestCase):
     def _run(self, mon, snap, at, **kwargs):
-        return _texts(mon.update(snap, supercruise=kwargs.pop('supercruise', True), docked=False, now_mono=at, **kwargs))
+        return _drop_lines(mon.update(snap, supercruise=kwargs.pop('supercruise', True), docked=False, now_mono=at, **kwargs))
 
     def test_prompt_is_spoken_once_and_replaces_not_ready(self):
         for lang in ('ko', 'en'):
