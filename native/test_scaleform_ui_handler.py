@@ -3924,6 +3924,21 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         )
         self.assertEqual(got, {'label': 'Allegiance', 'subLabel': "Pilots' Federation"})
 
+        # Boolean properties: only the low byte counts, because the game leaves stale bytes above it.
+        item = {'as3': btn_as3, 'traits': 99, 'owner_slot': 0x10}
+        for raw_value, expected in ((0x384448_9D01, True), (0x384448_9D00, False), (0x384448_9D07, None)):
+            struct.pack_into('<I', vrows, 2 * 32, 1)  # kBoolean
+            struct.pack_into('<Q', vrows, 2 * 32 + 16, raw_value)
+            mem[vals_addr] = bytes(vrows)
+            flags = _read_dynamic_object_strings(
+                _MemGraph(), item, '_data', ('subLabel', 'label'), None, booleans=True,
+            )
+            self.assertEqual(flags, {} if expected is None else {'subLabel': expected})
+        self.assertEqual(
+            _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel', 'label'), None),
+            {'label': 'Allegiance'},
+        )
+
     def test_cargo_list_row_scrolling_index_and_semantic_fields(self):
         from native.scaleform.hud.compass_math import _DISPLAY_GEOM_PTR_OFFSET
         import struct

@@ -24,7 +24,7 @@ from native.scaleform.labels import (
     POPUP_LABELS, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
     _control_fallback_label, _short_class_name,
 )
-from native.scaleform.memory import _read_field_fast, _read_fields_fast
+from native.scaleform.memory import _read_dynamic_object_strings, _read_field_fast, _read_fields_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.screens._batch import _read_string_fields_fast
 from native.scaleform.screens.avatar_commander import (
@@ -555,6 +555,15 @@ def _extract_focused_node_hit(
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
     if is_text_input or is_wait_state or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
+        if short_cls == 'LocationRow':
+            # Navigation rows never set _toggled and show these states only as colours and icons.
+            row_flags = _read_dynamic_object_strings(
+                graph, obj, '_data', ('isTargetLocation', 'isMissionObjective'), cache, booleans=True,
+            )
+            if row_flags.get('isTargetLocation'):
+                extra_toggled = True
+            if texts and row_flags.get('isMissionObjective'):
+                texts = texts + (_pick('임무 목표', 'mission objective'),)
         state_specs = _build_state_specs(
             short_cls,
             root_class,

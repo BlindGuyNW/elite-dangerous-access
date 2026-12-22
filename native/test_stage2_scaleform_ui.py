@@ -528,6 +528,50 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
             hit2 = _walk_focus_tree(g, nodes[0x10], root_class='CockpitExternalPanelApp')
             self.assertEqual(hit2['texts'], ('GALAXY MAP',))
 
+    def test_navigation_row_says_selected_and_mission_objective_only_when_flagged(self):
+        nodes = {
+            0x10: _n(0x10, 'locationPanel'),
+            0x20: _n(0x20, None),
+            0x21: _n(0x21, 'label', kind='text'),
+            0x22: _n(0x22, 'distanceLabel', kind='text'),
+        }
+        data: dict = {}
+        objs = {
+            0x10: _o(0x10, 'components.panels::LocationPanelNew', values={'_isFocused': False, '_isChildFocused': True}),
+            0x20: _o(0x20, 'components.itemRenderers::LocationRow', values={
+                '_isFocused': True, '_enabled': True, '_toggleable': False, '_toggled': False, '_data': data,
+            }),
+        }
+        g = _FakeGraph(
+            nodes, objs, {0x10: [nodes[0x20]], 0x20: [nodes[0x21], nodes[0x22]]},
+            {0x21: 'Aitkins Hub', 0x22: '932Ls'},
+        )
+        # 'current' marks where the ship is, not where it is going.
+        cases = (
+            ({'isTargetLocation': True, 'current': False, 'isMissionObjective': False}, True, False),
+            ({'isTargetLocation': False, 'current': True, 'isMissionObjective': False}, None, False),
+            ({'isTargetLocation': False, 'current': False, 'isMissionObjective': True}, None, True),
+            ({'isTargetLocation': True, 'current': False, 'isMissionObjective': True}, True, True),
+            ({}, None, False),
+        )
+        for lang, word, mission_word in (('en', 'selected', 'mission objective'), ('ko', '선택됨', '임무 목표')):
+            for row_data, expected, mission in cases:
+                with self.subTest(lang=lang, data=row_data), use_language(lang):
+                    data.clear()
+                    data.update(row_data)
+                    hit = _walk_focus_tree(g, nodes[0x10], root_class='CockpitExternalPanelApp')
+                    self.assertIs(hit['toggled'], expected)
+                    speech = format_ui_focus(UIFocusSnapshot(
+                        screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp',
+                        screen_label='External Panel', section_name=hit['section_name'],
+                        section_label=hit['section_label'], popup_label=None,
+                        control_name=hit['control_name'], control_class=hit['control_class'],
+                        texts=hit['texts'], toggled=hit['toggled'], enabled=hit['enabled'],
+                    ))
+                    self.assertIn('Aitkins Hub', speech)
+                    self.assertEqual(word in speech, expected is True)
+                    self.assertEqual(mission_word in speech, mission)
+
     def test_outfitting_slots_screen_group_tooltip_and_group_name_win_over_icon_labels(self):
         nodes = {
             0x10: _n(0x10, 'slotsScreen'),

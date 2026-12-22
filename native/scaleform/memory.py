@@ -588,8 +588,9 @@ def _read_dynamic_object_strings(
     field_name: str,
     wanted_keys: tuple[str, ...],
     cache: UISessionCache | None,
-) -> dict[str, str]:
-    """Read named string properties from an AS3 Object slot's own dynamic hash table (e.g. Button._data)."""
+    *, booleans: bool = False,
+) -> dict[str, Any]:
+    """Read named string (or, with ``booleans``, boolean) properties from an AS3 Object slot such as Button._data."""
     if item is None or not wanted_keys:
         return {}
     wanted = set(wanted_keys)
@@ -601,7 +602,9 @@ def _read_dynamic_object_strings(
             out: dict[str, str] = {}
             for k in wanted_keys:
                 v = raw_obj.get(k)
-                if isinstance(v, str):
+                if booleans and isinstance(v, bool):
+                    out[k] = v
+                elif not booleans and isinstance(v, str):
                     tok = _clean_text_token(v)
                     if tok:
                         out[k] = tok
@@ -676,10 +679,14 @@ def _read_dynamic_object_strings(
             v_off = entry * 32
             v_flags = struct.unpack_from('<I', val_rows, v_off)[0]
             v_kind = v_flags & 0x1f
-            if v_kind not in (0x0a, 5) or (v_flags & 0x200):
+            if v_kind not in ((1,) if booleans else (0x0a, 5)) or (v_flags & 0x200):
                 continue
             k_node = struct.unpack_from('<Q', key_rows, entry * 16 + 8)[0]
             v_node = struct.unpack_from('<Q', val_rows, v_off + 16)[0]
+            if booleans:  # AS3 Boolean: only the low byte is the value, the rest is stale.
+                if k_node and not k_node & 7 and k_node < _AS3_USER_LIMIT and v_node & 0xff in (0, 1):
+                    candidates.append((k_node, keys_ptr + entry * 16 + 8, v_node & 1, 0))
+                continue
             if (not k_node or (k_node & 7) or not (0 < k_node < _AS3_USER_LIMIT)
                     or not v_node or (v_node & 7) or not (0 < v_node < _AS3_USER_LIMIT)):
                 continue
@@ -688,6 +695,8 @@ def _read_dynamic_object_strings(
             return {}
 
         k_strs = _read_as3_string_nodes_batch(io, [(kn, ks) for kn, ks, _vn, _vs in candidates], max_bytes=64)
+        if booleans:
+            return {k: bool(c[2]) for c, k in zip(candidates, k_strs) if k in wanted}
         matched: list[tuple[str, int, int]] = []
         seen_matched: set[str] = set()
         for (_kn, _ks, v_node, v_slot), k_str in zip(candidates, k_strs):
