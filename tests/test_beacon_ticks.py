@@ -1,0 +1,211 @@
+"""Unit tests for the compass beacon's tick guidance."""
+from __future__ import annotations
+
+import io
+import time
+import unittest
+import wave
+
+from native.scaleform.models import CompassSnapshot
+from elite_access import beacon_ticks
+from elite_access.beacon_ticks import FADE_GAPS_S, TICK_NAMES, Tick, TickPlanner, synth_tick_wavs, tick_rate_hz
+from elite_access.spatial_beacon import SpatialCompassBeacon
+
+
+def _run(planner: TickPlanner, seconds: float, *, start: float = 100.0, **target) -> list[tuple[float, str]]:
+    """Step the planner every 2 ms and return (time since start, tick name) for each tick."""
+    played = []
+    for step in range(int(seconds * 500)):
+        tick = planner.plan(start + step / 500, **target)
+        if tick is not None:
+            played.append((round(step / 500, 3), tick.name))
+    return played
+
+
+def _snap(elevation: float, off_axis: float, *, in_front: bool = True) -> CompassSnapshot:
+    return CompassSnapshot(
+        active=True, in_front=in_front, prev_dir=1 if in_front else 3,
+        vector=(0.6, 0.8 if in_front else -0.8, 0.0), azimuth_deg=36.9, elevation_deg=elevation,
+        off_axis_deg=off_axis, aligned=False, validated=True,
+    )
+
+
+class _TickBackend:
+    def __init__(self, *, solid_wav: bytes, chime_wav: bytes) -> None:
+        self.ticks: list[tuple[str, float]] = []
+        self.solid_gain = 0.0
+        self.chimes = 0
+        self.wavs = None
+
+    def load_ticks(self, wavs) -> None:
+        self.wavs = wavs
+
+    def set_solid(self, position, gain, pitch_bend) -> None:
+        self.solid_gain = gain
+
+    def play_tick(self, tick: Tick, duck_scale: float = 1.0) -> None:
+        self.ticks.append((tick.name, duck_scale))
+
+    def play_lock_chime(self) -> None:
+        self.chimes += 1
+
+    def close(self) -> None:
+        pass
+
+
+class TickPlannerTests(unittest.TestCase):
+    def test_rate_climbs_steeply_from_slow_to_fast(self):
+        rates = [tick_rate_hz(angle, 5.0) for angle in (90, 60, 40, 20, 10, 5)]
+        self.assertEqual(rates, sorted(rates))
+        self.assertAlmostEqual(rates[0], beacon_ticks.SLOWEST_HZ)
+        self.assertAlmostEqual(rates[1], beacon_ticks.SLOWEST_HZ)
+        self.assertAlmostEqual(rates[-1], beacon_ticks.FASTEST_HZ)
+        self.assertGreater(rates[4] - rates[3], rates[3] - rates[2])
+        self.assertEqual(tick_rate_hz(-20, 5.0), tick_rate_hz(20, 5.0))
+
+    def test_height_picks_the_tick_and_level_uses_the_side_angle(self):
+        for elevation, name in ((25.0, 'above'), (-25.0, 'below'), (4.0, 'level'), (-4.0, 'level')):
+            with self.subTest(elevation=elevation):
+                played = _run(TickPlanner(), 1.0, elevation_deg=elevation, off_axis_deg=30.0, in_front=True)
+                self.assertEqual({tick for _at, tick in played}, {name})
+        far = _run(TickPlanner(), 1.0, elevation_deg=0.0, off_axis_deg=60.0, in_front=True)
+        near = _run(TickPlanner(), 1.0, elevation_deg=0.0, off_axis_deg=8.0, in_front=True)
+        self.assertLessEqual(len(far), 2)
+        self.assertGreaterEqual(len(near), 16)
+
+    def test_level_zone_does_not_flicker_at_its_edge(self):
+        planner = TickPlanner()
+        zones = [planner._update_zone(el) for el in (6.0, 4.5, 3.6, 3.4, 4.5, 5.0, 5.1)]
+        self.assertEqual(zones, ['above', 'above', 'above', 'level', 'level', 'level', 'above'])
+
+    def test_fast_ticks_are_evenly_spaced(self):
+        played = _run(TickPlanner(), 1.0, elevation_deg=5.01, off_axis_deg=30.0, in_front=True)
+        gaps = [b[0] - a[0] for a, b in zip(played, played[1:])]
+        self.assertGreaterEqual(len(played), 19)
+        self.assertLess(max(gaps) - min(gaps), 0.005)
+
+    def test_moving_closer_does_not_wait_for_an_old_slow_gap(self):
+        planner = TickPlanner()
+        self.assertIsNotNone(planner.plan(10.0, elevation_deg=60.0, off_axis_deg=60.0, in_front=True))
+        self.assertIsNone(planner.plan(10.1, elevation_deg=60.0, off_axis_deg=60.0, in_front=True))
+        self.assertIsNotNone(planner.plan(10.12, elevation_deg=8.0, off_axis_deg=60.0, in_front=True))
+
+    def test_behind_plays_a_thump_then_the_height_tick(self):
+        for elevation, name in ((35.0, 'above'), (-35.0, 'below')):
+            with self.subTest(elevation=elevation):
+                played = _run(TickPlanner(), 1.2, elevation_deg=elevation, off_axis_deg=150.0, in_front=False)
+                self.assertEqual([tick for _at, tick in played], ['behind', name, 'behind', name])
+                self.assertAlmostEqual(played[1][0], beacon_ticks.BEHIND_TICK_DELAY_S, delta=0.004)
+                self.assertAlmostEqual(played[2][0], beacon_ticks.BEHIND_PERIOD_S, delta=0.004)
+        level = _run(TickPlanner(), 1.2, elevation_deg=0.0, off_axis_deg=170.0, in_front=False)
+        self.assertEqual([tick for _at, tick in level], ['behind', 'behind'])
+
+    def test_coming_round_to_the_front_drops_the_waiting_tick(self):
+        planner = TickPlanner()
+        planner.plan(10.0, elevation_deg=35.0, off_axis_deg=100.0, in_front=False)
+        self.assertEqual(planner.plan(10.05, elevation_deg=-35.0, off_axis_deg=80.0, in_front=True).name, 'below')
+        self.assertIsNone(planner.plan(10.2, elevation_deg=-35.0, off_axis_deg=80.0, in_front=True))
+
+
+class TickSoundTests(unittest.TestCase):
+    def test_every_tick_has_a_full_copy_and_shorter_ones(self):
+        bank = synth_tick_wavs()
+        self.assertEqual(set(bank), set(TICK_NAMES))
+        for name, copies in bank.items():
+            self.assertEqual(len(copies), len(FADE_GAPS_S) + 1)
+            lengths = []
+            for data in copies:
+                with wave.open(io.BytesIO(data), 'rb') as wf:
+                    self.assertEqual((wf.getnchannels(), wf.getsampwidth(), wf.getframerate()), (1, 2, 44100))
+                    lengths.append(wf.getnframes())
+                    raw = wf.readframes(wf.getnframes())
+                first, last = (int.from_bytes(raw[i:i + 2], 'little', signed=True) for i in (0, len(raw) - 2))
+                self.assertLess(abs(first), 400, name)
+                self.assertLess(abs(last), 400, name)
+            self.assertEqual(lengths, sorted(lengths))
+
+    def test_fast_ticks_use_a_short_copy_and_play_softer(self):
+        fast, slow = Tick('above', 0.05), Tick('above', 0.8)
+        self.assertEqual(fast.fade_index, 0)
+        self.assertEqual(slow.fade_index, len(FADE_GAPS_S))
+        self.assertLess(fast.gain, slow.gain)
+        for name in TICK_NAMES:
+            self.assertLess(Tick(name, 1.0).gain, 1.0)
+
+
+class TickBeaconTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = None
+
+        def factory(**wavs):
+            self.backend = _TickBackend(**wavs)
+            return self.backend
+
+        self.beacon = SpatialCompassBeacon(backend_factory=factory)
+        self.addCleanup(self.beacon.close)
+        self.beacon.set_enabled(True)
+        # Stop the audio thread so each test controls every step.
+        self.beacon._stop.set()
+        with self.beacon._cond:
+            self.beacon._cond.notify_all()
+        self.beacon._thread.join(1.0)
+        self.backend.ticks.clear()
+
+    def _steps(self, seconds: float = 0.3) -> set[str]:
+        self.backend.ticks.clear()
+        end = time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            self.beacon.step_once()
+            time.sleep(0.002)
+        return {name for name, _duck in self.backend.ticks}
+
+    def test_ticks_replace_the_tone_and_follow_the_target(self):
+        self.assertEqual(set(self.backend.wavs), set(TICK_NAMES))
+        for snap, expected in (
+            (_snap(25.0, 40.0), {'above'}),
+            (_snap(-25.0, 40.0), {'below'}),
+            (_snap(0.0, 40.0), {'level'}),
+            (_snap(30.0, 150.0, in_front=False), {'behind', 'above'}),
+        ):
+            with self.subTest(expected=expected):
+                self.beacon.update_compass(snap)
+                self.assertEqual(self._steps(), expected)
+                self.assertEqual(self.backend.solid_gain, 0.0)
+
+    def test_lined_up_is_one_chime_then_silence(self):
+        self.beacon.update_compass(_snap(1.0, 3.0))
+        self.assertEqual(self._steps(), set())
+        self.assertEqual(self.backend.chimes, 1)
+
+    def test_obstacle_detour_on_course_ticks_calmly_without_a_chime(self):
+        self.beacon.update_compass(_snap(1.0, 3.0), suppress_lock_chime=True)
+        self.assertEqual(self._steps(0.5), {'level'})
+        self.assertLessEqual(len(self.backend.ticks), 2)
+        self.assertEqual(self.backend.chimes, 0)
+
+    def test_combat_pursuit_keeps_the_tone(self):
+        self.beacon.set_combat_state(pursuit=True)
+        self.beacon.update_compass(_snap(25.0, 40.0))
+        self.assertEqual(self._steps(), set())
+        self.assertGreater(self.backend.solid_gain, 0.4)
+
+    def test_silent_when_docked_in_a_panel_or_without_a_target(self):
+        self.beacon.update_compass(_snap(25.0, 40.0))
+        self.beacon.update_context(gui_focus=2)
+        self.assertEqual(self._steps(), set())
+        self.beacon.update_context(gui_focus=0, docked=True)
+        self.assertEqual(self._steps(), set())
+        self.beacon.update_context(gui_focus=0, docked=False)
+        self.assertEqual(self._steps(), {'above'})
+        self.beacon.update_compass(None)
+        self.assertEqual(self._steps(), set())
+
+    def test_ducking_reaches_the_ticks(self):
+        self.beacon.update_compass(_snap(6.0, 40.0))
+        self.beacon.set_duck_scale(0.5)
+        self._steps(0.6)
+        self.assertAlmostEqual(self.backend.ticks[-1][1], 0.5, delta=0.05)
+
+
+if __name__ == '__main__':
+    unittest.main()
