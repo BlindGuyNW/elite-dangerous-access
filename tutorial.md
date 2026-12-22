@@ -123,7 +123,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
       - **A short, rough buzz:** it is behind you. The tick after the buzz says whether it is also above or below. A buzz alone means either way will bring you round.
       - Ticks go from about one a second to 20 a second as you close in. When you are lined up dead ahead, a rising two-tone chime plays and the ticks stop.
       - When you chase a ship in combat, the beacon plays a steady low tone in place of the ticks.
-   - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station.
+   - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station. The mod then says the distance as you pass 10, 5 and 1 megameters and 500 kilometers. It stays silent while Supercruise Assist is flying.
    - When you hear **`Press Left Ctrl+J to disengage`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
 6. **Approach & Dock:**
    - Fly toward the station (use `Left Alt + C` or `Left Alt + D` anytime). As soon as you pass within **7.5 km**, the mod announces docking request range.
