@@ -36,7 +36,7 @@ from native.scaleform.screens.cockpit_panels import (
     _peek_landing_popup_context, _peek_role_panel_screen_title,
 )
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
-from native.scaleform.screens.location_details import _peek_location_details
+from native.scaleform.screens.location_details import _peek_location_details_focus
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
 from native.scaleform.screens.map_ui import _peek_map_bookmark_panel_state, _peek_map_ui_context
 from native.scaleform.screens.new_commander import (
@@ -505,7 +505,7 @@ def _extract_focused_node_hit(
 
     # Details pop-up facts and body. Runs after Fix 1b, which finds the focused button's caption.
     if root_class == 'CockpitExternalPanelApp' and texts:
-        description = _peek_location_details(graph, ancestors, texts, description, cache)
+        texts, description = _peek_location_details_focus(graph, ancestors, short_cls, texts, description, cache)
 
     # Fix 1b2: Generic *Icon class name fallback from the single-pass BFS above (e.g. PlayPauseIcon -> 'Play Pause').
     if not texts and generic_icon_label:
