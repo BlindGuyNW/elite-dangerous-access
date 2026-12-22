@@ -112,7 +112,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
       - **Two quick rising notes:** the destination is above your nose. Pitch up.
       - **A lower ping:** it is below your nose. Pitch down.
       - **A hollow beep:** the height is right. Turn left or right, towards the sound.
-      - **A low thump:** it is behind you. A tick straight after the thump says whether it is also above or below. A thump alone means either way will bring you round.
+      - **A short, rough buzz:** it is behind you. The tick after the buzz says whether it is also above or below. A buzz alone means either way will bring you round.
       - Ticks go from about one a second to 20 a second as you close in. When you are lined up dead ahead, a rising two-tone chime plays and the ticks stop.
       - When you chase a ship in combat, the beacon plays a steady low tone in place of the ticks.
    - Accelerate to 100% (`Shift+4`). Listen to the automatic ETA prompts: at **10 seconds**, get ready to slow down; at **7 seconds**, press **`Shift+3` (75% throttle)** so you never overshoot the station.
