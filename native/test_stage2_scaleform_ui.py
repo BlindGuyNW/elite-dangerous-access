@@ -607,10 +607,10 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
         from native.scaleform.screens import navigation as nav
 
         base, array, values = 0x140000000, 0x20001000, 0x20002000
-        head = bytearray(0x80)
+        head = bytearray(0x88)
         struct.pack_into('<Q', head, 0, base + nav._AS3_ARRAY_VTABLE_RVA)
-        struct.pack_into('<Q', head, 0x40, 2)
-        struct.pack_into('<Q', head, 0x78, values)
+        struct.pack_into('<II', head, 0x40, 2, 0xDEAD)  # the upper half is not part of the length
+        struct.pack_into('<QQ', head, 0x78, values, 2)
         body = bytearray(64)
         for i in range(2):
             struct.pack_into('<I', body, i * 32, 0x0C)
@@ -632,6 +632,26 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
             self.assertEqual(nav._list_row_reader(_Graph(), item, 2, None)(1), {'type': 1, 'depth': 0})
             self.assertEqual(read_obj.call_args.kwargs['obj_ref'], (0x20003100, values + 32 + 16))
             self.assertIsNone(nav._list_row_reader(_Graph(), item, 3, None))  # fewer rows than expected
+            struct.pack_into('<Q', head, 0x80, 1)
+            self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))  # fewer values stored than rows
+            struct.pack_into('<Q', head, 0x80, 2)
+            # A failed or short read gives no answer instead of an error, but a changed packet is still retried.
+            good_read = _IO.read
+            for bad in (ValueError('watch_read_invalid'), b'', b'\0' * 40):
+                for bad_addr in (array, values):
+                    def read(io_self, addr, size, *rest, bad=bad, bad_addr=bad_addr):
+                        if addr != bad_addr:
+                            return good_read(io_self, addr, size, *rest)
+                        if isinstance(bad, Exception):
+                            raise bad
+                        return bad
+                    with self.subTest(bad=bad, bad_addr=bad_addr), patch.object(_IO, 'read', read):
+                        self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))
+            with patch.object(_IO, 'read', side_effect=nav.PacketAnchorChanged('moved')):
+                self.assertRaises(nav.PacketAnchorChanged, nav._list_row_reader, _Graph(), item, 2, None)
+            for bad_ptr in (0x20001004, 0x1000, 1 << 47):
+                with patch.object(nav, '_read_plain_ref_ptr', return_value=(bad_ptr, 0x20000040)):
+                    self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))
             struct.pack_into('<Q', head, 0, base + 0x1000)
             self.assertIsNone(nav._list_row_reader(_Graph(), item, 2, None))  # not an AS3 Array
 

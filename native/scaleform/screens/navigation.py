@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import struct
 
+from elite_access.native_client import NativeReadError
 from native.menu_discovery import DiscoveryPacket
+from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _pick
 from native.scaleform.dom import _safe_from_display
 from native.scaleform.labels import _short_class_name
-from native.scaleform.memory import _AS3_USER_LIMIT, _read_dynamic_object_strings, _read_plain_ref_ptr
-from native.scaleform.models import UISessionCache
+from native.scaleform.memory import (
+    _AS3_ARRAY_VTABLE_RVA, _AS3_USER_LIMIT, _read_dynamic_object_strings, _read_plain_ref_ptr,
+)
+from native.scaleform.models import UIReadAborted, UISessionCache
 
 # LocationRow._data.type is an icon number. Build b1e9c86c picks it from the location type in the
 # function at RVA 0x4700370. Its case order matches the $TDType_* names chosen at RVA 0x2b0a0xx.
@@ -51,11 +55,11 @@ _BODY_NAMES: dict[tuple[int, bool], tuple[str, str]] = {
     (28, True): ('착륙 가능한 위성', 'landable moon'),
 }
 
-# AS3 Array on build b1e9c86c: vtable, length and pointer to 32-byte values.
-_AS3_ARRAY_VTABLE_RVA = 0x04EA7C80
+# AS3 Array on build b1e9c86c: uint32 length, pointer to 32-byte values, and how many are stored there.
 _AS3_ARRAY_LENGTH_OFFSET = 0x40
 _AS3_ARRAY_VALUES_OFFSET = 0x78
-_AS3_ARRAY_SPAN = 0x80
+_AS3_ARRAY_DENSE_COUNT_OFFSET = 0x80
+_AS3_ARRAY_SPAN = 0x88
 _VALUE_KIND_OBJECT = 0x0C
 _MAX_LIST_ROWS = 256
 
@@ -72,16 +76,28 @@ def _list_row_reader(graph: DiscoveryPacket, list_obj: dict, count: int, cache: 
     if array is None:
         return None
     addr, slot = array
-    head = io.read(addr, _AS3_ARRAY_SPAN, slot, addr, _AS3_ARRAY_SPAN)
-    length = struct.unpack_from('<Q', head, _AS3_ARRAY_LENGTH_OFFSET)[0]
-    values = struct.unpack_from('<Q', head, _AS3_ARRAY_VALUES_OFFSET)[0]
-    if (
-        struct.unpack_from('<Q', head)[0] != graph.base + _AS3_ARRAY_VTABLE_RVA
-        or not count <= length <= _MAX_LIST_ROWS
-        or not 0x10000 <= values < _AS3_USER_LIMIT or values & 7
-    ):
+    module_base = getattr(graph, 'base', 0) or (cache.module_base if cache is not None else 0)
+    if not module_base or not 0x10000 <= addr < _AS3_USER_LIMIT or addr & 7:
         return None
-    raw = io.read(values, count * 32, addr + _AS3_ARRAY_VALUES_OFFSET, values, count * 32)
+    try:
+        head = io.read(addr, _AS3_ARRAY_SPAN, slot, addr, _AS3_ARRAY_SPAN)
+        length = struct.unpack_from('<I', head, _AS3_ARRAY_LENGTH_OFFSET)[0]
+        values = struct.unpack_from('<Q', head, _AS3_ARRAY_VALUES_OFFSET)[0]
+        dense_count = struct.unpack_from('<Q', head, _AS3_ARRAY_DENSE_COUNT_OFFSET)[0]
+        if (
+            struct.unpack_from('<Q', head)[0] != module_base + _AS3_ARRAY_VTABLE_RVA
+            or not count <= dense_count <= length <= _MAX_LIST_ROWS
+            or not 0x10000 <= values < _AS3_USER_LIMIT or values & 7
+        ):
+            return None
+        raw = io.read(values, count * 32, addr + _AS3_ARRAY_VALUES_OFFSET, values, count * 32)
+        if len(raw) != count * 32:
+            return None
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        # A read that cannot be made, such as one over the session's size limit, must not silence the row.
+        return None
 
     def read_row(i: int) -> dict:
         flags = struct.unpack_from('<I', raw, i * 32)[0]

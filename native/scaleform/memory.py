@@ -537,6 +537,7 @@ def _display_node_with_name(
 _AS3_USER_LIMIT = 1 << 47
 _AS3_DYNAMIC_OBJECT_VTABLE_RVA = 0x04ea6df0
 _AS3_EMPTY_DYNAMIC_TABLE_RVA = 0x05f2cfb0
+_AS3_ARRAY_VTABLE_RVA = 0x04ea7c80
 
 
 def _read_as3_string_node(io, node_ptr: int, owner_slot: int, *, max_bytes: int = 256) -> str | None:
@@ -599,7 +600,7 @@ def _read_dynamic_object_strings(
         vals = item.get('values') if isinstance(item, dict) else None
         raw_obj = vals.get(field_name) if isinstance(vals, dict) else None
         if isinstance(raw_obj, dict):
-            out: dict[str, str] = {}
+            out: dict[str, Any] = {}
             for k in wanted_keys:
                 v = raw_obj.get(k)
                 if scalars and isinstance(v, (bool, int)):
