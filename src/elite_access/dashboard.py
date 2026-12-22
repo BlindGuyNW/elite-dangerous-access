@@ -1180,8 +1180,8 @@ class ShipDashboard:
             if pad_e and pad_e.status in {'current', 'last_known'} and pad_e.value is not None:
                 dock_text += t(', {pad}번 패드', ', pad {pad}', pad=pad_e.value)
             denied_e = by_id.get('docking.denied_reason')
-            if denied_e and denied_e.status in {'current', 'last_known'} and denied_e.value:
-                dock_text += t(', 사유 {reason}', ', reason {reason}', reason=docking_denied_reason(denied_e.value) or denied_e.value)
+            if denied_e and denied_e.status in {'current', 'last_known'} and (reason := docking_denied_reason(denied_e.value)):
+                dock_text += t(', 사유 {reason}', ', reason {reason}', reason=reason)
             ship_state = self._ship_state_snapshot()
             ship_assist = getattr(ship_state, 'assist', None) if ship_state is not None else None
             has_native_alt = (
