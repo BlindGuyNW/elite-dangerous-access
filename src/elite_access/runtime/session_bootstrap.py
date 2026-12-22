@@ -270,6 +270,7 @@ class SessionBootstrapMixin:
             and is_native_data_flow_build_supported(build_id)
         )
         jdir = journal_directory()
+        self._status_json_path = jdir / 'Status.json'
         if getattr(self, 'eddn_contributor', None) is not None:
             try:
                 self.eddn_contributor.close()

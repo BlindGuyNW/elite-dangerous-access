@@ -5,6 +5,7 @@ import time
 
 from ..combat_arbiter import format_beacon_mode_label
 from ..dashboard import SCOOPABLE_STAR_CLASSES
+from ..destination import build_destination_readout
 from ..enhanced_beacon import format_turn_directive
 from ..flight_monitor import format_route_readiness
 from ..fuel_estimate import format_fuel_runtime
@@ -21,8 +22,15 @@ class HotkeysMixin:
         fn = getattr(self, '_has_explicit_out_of_game_evidence', None)
         return bool(callable(fn) and fn())
 
+    def _refresh_destination(self) -> bool:
+        """Read the locked destination afresh, so a hotkey never names the previous one."""
+        if isinstance(self.provider, UIProvider):
+            self.provider.request_ship_state_snapshot(timeout=0.5)
+            return bool(self._refresh_owner_after_blocking_call())
+        return True
+
     def _handle_compass_angle_hotkey(self):
-        if self._hotkey_out_of_game_blocked():
+        if self._hotkey_out_of_game_blocked() or not self._refresh_destination():
             return
         snap = None
         if isinstance(self.provider, UIProvider):
@@ -191,6 +199,8 @@ class HotkeysMixin:
 
         if enabled:
             self._sync_dashboard_context()
+            if not self._refresh_destination():
+                return
             snap = None
             if isinstance(self.provider, UIProvider):
                 snap = self.provider.request_compass_snapshot(timeout=0.5)
@@ -751,6 +761,8 @@ class HotkeysMixin:
         docked = _recent_value('vehicle.docked') is True
         supercruise = _recent_value('flight.supercruise') is True
 
+        if topic == 'distance' and not self._refresh_destination():
+            return
         req_topic = 'summary' if (topic == 'distance' and supercruise) else topic
         snap = None
         if isinstance(self.provider, UIProvider):
@@ -761,14 +773,18 @@ class HotkeysMixin:
             self.dashboard.set_hud_snapshot(snap)
 
         flight_mon = getattr(self, 'flight_monitor', None)
-        text = format_hud_telemetry(
-            snap,
-            topic,
-            destination_fallback=dest_fallback,
-            docked=docked,
-            supercruise=supercruise,
-            receding=bool(getattr(flight_mon, 'supercruise_receding', False)),
-        )
+        receding = bool(getattr(flight_mon, 'supercruise_receding', False))
+        if topic == 'distance':
+            text = build_destination_readout(self, snap, supercruise=supercruise, receding=receding)
+        else:
+            text = format_hud_telemetry(
+                snap,
+                topic,
+                destination_fallback=dest_fallback,
+                docked=docked,
+                supercruise=supercruise,
+                receding=receding,
+            )
         sc_mon = getattr(self, 'ship_computer_monitor', None)
         if topic in ('speed', 'summary') and not docked and sc_mon is not None and sc_mon.proximity_active():
             text = f"{text}, {pick('근접 경고 중', 'proximity warning')}"
