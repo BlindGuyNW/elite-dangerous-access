@@ -74,7 +74,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 3. `Left Alt + H`: Shields, hull, and heat.
 4. `Left Alt + V`: One-line flight summary.
 5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon.
-6. `Left Alt + G`: The name of the place the compass points at, and how far to turn to face it.
+6. `Left Alt + G`: Which way to turn, and how far, to face your destination. `Left Alt + D` says what the destination is.
 7. `Left Alt + R`: Current system, fuel %, next jump on your route (including whether the star is scoopable), and any FSD blockers (landing gear, cargo scoop, hardpoints, mass-lock, cooldown).
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.
 9. `Left Alt + O`: Active objectives and mission prompts.

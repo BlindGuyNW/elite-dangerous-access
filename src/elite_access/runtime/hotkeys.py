@@ -29,7 +29,7 @@ class HotkeysMixin:
         return True
 
     def _handle_compass_angle_hotkey(self):
-        if self._hotkey_out_of_game_blocked() or not self._refresh_destination():
+        if self._hotkey_out_of_game_blocked():
             return
         snap = None
         if isinstance(self.provider, UIProvider):
@@ -93,12 +93,7 @@ class HotkeysMixin:
         elif eff_source in ('cargo_scoop', 'location_pointer') and effective.target_name:
             dest_name = effective.target_name
         else:
-            dest_name = self._recent_destination_name()
-            if not dest_name:
-                ship_snap = self._latest_ship_state_snapshot()
-                nav_t = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
-                if nav_t is not None and getattr(nav_t, 'target_name', ''):
-                    dest_name = nav_t.target_name
+            dest_name = None  # Left Alt + D names the destination.
         lock_hint = self._radar_lock_key_hint() if eff_source == 'radar_contact' else None
         text = format_turn_directive(
             display_snap,
@@ -198,8 +193,6 @@ class HotkeysMixin:
 
         if enabled:
             self._sync_dashboard_context()
-            if not self._refresh_destination():
-                return
             snap = None
             if isinstance(self.provider, UIProvider):
                 snap = self.provider.request_compass_snapshot(timeout=0.5)
@@ -256,12 +249,7 @@ class HotkeysMixin:
             elif eff_source in ('cargo_scoop', 'location_pointer') and effective.target_name:
                 dest_name = effective.target_name
             else:
-                dest_name = self._recent_destination_name()
-                if not dest_name:
-                    ship_snap = self._latest_ship_state_snapshot()
-                    nav_t = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
-                    if nav_t is not None and getattr(nav_t, 'target_name', ''):
-                        dest_name = nav_t.target_name
+                dest_name = None  # Left Alt + D names the destination.
             lock_hint = self._radar_lock_key_hint() if eff_source == 'radar_contact' else None
             direction = format_turn_directive(
                 display_snap,
