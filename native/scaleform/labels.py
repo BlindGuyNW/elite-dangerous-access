@@ -445,8 +445,9 @@ _CONTROL_ROLE_RULES: tuple[tuple[tuple[str, ...], tuple[str, str]], ...] = (
 
 def _control_role_label(control_class: str | None) -> str:
     """Return a short bilingual role word for an unlabelled control ('Button', 'List item', ...)."""
-    short = _short_class_name(control_class)
+    # Drop 'Table' first so TableRow reads as a list item, not as a 'Tab'.
+    name = _short_class_name(control_class).replace('Table', '')
     for keys, (ko, en) in _CONTROL_ROLE_RULES:
-        if any(k in short for k in keys):
+        if any(k in name for k in keys):
             return _pick(ko, en)
     return _pick('이름 없는 항목', 'Unlabelled control')

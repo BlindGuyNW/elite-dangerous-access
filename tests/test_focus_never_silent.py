@@ -132,6 +132,8 @@ class ControlRoleLabelTests(unittest.TestCase):
             ('core.components::ComboBox', '콤보상자', 'Combo box'),
             ('core.components::CheckBox', '체크박스', 'Checkbox'),
             ('components::VerticalTab', '탭', 'Tab'),
+            ('components.status::TableRow', '목록 항목', 'List item'),
+            ('core.components::NumericStepper', '값 조절기', 'Stepper'),
             ('components::Mystery', '이름 없는 항목', 'Unlabelled control'),
             (None, '이름 없는 항목', 'Unlabelled control'),
         )
