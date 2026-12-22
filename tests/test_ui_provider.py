@@ -1092,6 +1092,64 @@ class UIProviderTests(unittest.TestCase):
             stop.set()
             self.assertTrue(provider.stop().complete)
 
+    def test_slow_navigation_tab_switch_never_says_no_items_or_the_wrong_tab(self):
+        from elite_access.input_observation import InputEpochGate
+        from native.scaleform.focus_format import format_ui_focus
+
+        def snap(label, texts, **extra):
+            return UIFocusSnapshot(
+                screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='External Panel',
+                section_name='instance1120', section_label=label, popup_label=None, control_name=None,
+                texts=texts, gui_focus=2, **extra,
+            )
+
+        for lang, empty_text in (('en', 'No items'), ('ko', '항목 없음')):
+            with self.subTest(lang=lang), use_language(lang):
+                placeholder = snap('Transactions', (empty_text,), control_class='CockpitExternalPanelApp')
+                row = snap(
+                    'Navigation', ('Dimery Prospect', '338m'),
+                    control_class='components.itemRenderers::LocationRow', focused_index=3, enabled=True,
+                )
+                # Offline replay of the 2026-12-22 live log: ten empty frames, then the real row.
+                polls = {'n': 0}
+
+                class _SlowTabReader:
+                    def read_focus(self, context, *, gui_focus, should_abort=None):
+                        polls['n'] += 1
+                        return (placeholder if polls['n'] <= 10 else row, time.monotonic_ns())
+
+                    def close(self):
+                        return CLOSED
+
+                owned = object()
+                gate = InputEpochGate(CONTEXT, owned)
+                gate.bind()
+                gate.foreground(True, neutral=True)
+                provider = UIProvider(
+                    Path('C:/synthetic'),
+                    host_check=lambda ctx, _h: HostContextProof(ctx, 'tok', True, True),
+                    _reader_factory=lambda _proj: _SlowTabReader(),
+                )
+                provider.bind_input_gate(gate)
+                provider.set_gui_focus(2)
+                stop = threading.Event()
+                provider.start(CONTEXT, owned_handle=owned, stop=stop)
+                try:
+                    self.assertTrue(provider.publication_ready.wait(2.0))
+                    msgs = provider.poll_messages(verified_only=True)
+                    self.assertEqual(len(msgs), 1)
+                    self.assertIn('Dimery Prospect', msgs[0].text)
+                    self.assertIn('Navigation', msgs[0].text)
+                    self.assertNotIn(empty_text, msgs[0].text)
+                    self.assertNotIn('Transactions', msgs[0].text)
+                finally:
+                    stop.set()
+                    self.assertTrue(provider.stop().complete)
+
+                # If the switch takes even longer, the corrected tab name is still spoken.
+                self.assertIn('Navigation', format_ui_focus(row, prev_obs=placeholder))
+                self.assertNotIn('Navigation', format_ui_focus(row, prev_obs=row))
+
     def test_genuinely_empty_cockpit_tab_is_announced_after_bounded_deferral(self):
         from elite_access.input_observation import InputEpochGate
 
@@ -2979,7 +3037,7 @@ class CollectorResolutionTests(unittest.TestCase):
                 stop = threading.Event()
                 provider.start(CONTEXT, owned_handle=owned, stop=stop)
                 try:
-                    self.assertEqual(provider.EMPTY_SECTION_MAX_DEFERS, 4)
+                    self.assertEqual(provider.EMPTY_SECTION_MAX_DEFERS, 12)
                     self.assertTrue(provider.publication_ready.wait(2.0))
                     msgs = provider.poll_messages(verified_only=True)
                     self.assertEqual(len(msgs), 1)

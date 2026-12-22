@@ -230,8 +230,7 @@ class PollingMixin:
                                 if self._empty_defer_key != defer_key:
                                     self._empty_defer_key = defer_key
                                     self._empty_defer_count = 0
-                                retries_ok = True if transient_map_hydrate else (self._settle_retries > 0)
-                                if retries_ok and self._empty_defer_count < max_defers:
+                                if self._empty_defer_count < max_defers:
                                     if self._settle_retries > 0:
                                         self._settle_retries -= 1
                                     self._empty_defer_count += 1
