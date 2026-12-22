@@ -303,6 +303,11 @@ def _fmt_stepper_num(val: float | int | None) -> str | None:
     return f'{f:.2f}'.rstrip('0').rstrip('.')
 
 
+_RAW_NUMERIC_OR_RATIO_RE = re.compile(
+    r'^\d[\d,]*(?:\.\d+)?(?:\s*/\s*\d[\d,]*(?:\.\d+)?)?$'
+)
+
+
 def _read_numeric_stepper_texts(
     graph: DiscoveryPacket,
     node: dict,
@@ -409,8 +414,11 @@ def _read_numeric_stepper_texts(
     elif lbl_txt:
         val_str = lbl_txt
         lbl_txt = None
-    if lbl_txt and val_str and ''.join(lbl_txt.split()) != ''.join(val_str.split()):
-        out.append(lbl_txt)
+    if lbl_txt and val_str:
+        same_text = ''.join(lbl_txt.split()) == ''.join(val_str.split())
+        stale_ratio_lbl = (not has_explicit_title) and bool(_RAW_NUMERIC_OR_RATIO_RE.match(lbl_txt.strip()))
+        if not same_text and not stale_ratio_lbl:
+            out.append(lbl_txt)
     if val_str:
         out.append(val_str)
     return tuple(out)

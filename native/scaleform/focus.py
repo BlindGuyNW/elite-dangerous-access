@@ -339,7 +339,7 @@ def _read_active_ui_focus_once(
                     sec_name, sec_label, sec_texts[:4] if sec_texts else (_pick('항목 없음', 'No items'),),
                 )
             elif (hit is None
-                  and screen_kind in ('commander_creation', 'dialog_overlay', 'menu')
+                  and screen_kind in ('commander_creation', 'dialog_overlay', 'menu', 'main_menu')
                   and start_node is not None):
                 st_texts, st_desc = _collect_structured_texts(graph, start_node, max_nodes=96)
                 clean_st = tuple(
@@ -483,7 +483,8 @@ def _read_active_ui_focus_once(
 
     is_ti = bool(hit.get('is_text_input', False))
     unlabelled = False
-    if not is_ti and not texts and _control_fallback_label(
+    is_wait = bool(hit.get('is_wait_state', False))
+    if not is_ti and not is_wait and not texts and _control_fallback_label(
         hit.get('control_name'), root_class=cls, section_name=hit.get('section_name'),
     ) is None:
         # Never silent: speak the control's role instead of dropping the focus change,
@@ -514,6 +515,7 @@ def _read_active_ui_focus_once(
         input_value=hit.get('input_value'),
         is_editing=bool(hit.get('is_editing', False)),
         slot_id=hit.get('slot_id'),
+        is_wait_state=bool(hit.get('is_wait_state', False)),
         unlabelled=unlabelled,
         class_path=tuple(hit.get('class_path') or ()) if unlabelled else (),
     ), False

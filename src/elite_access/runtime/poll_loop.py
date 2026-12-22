@@ -6,7 +6,10 @@ import threading
 import time
 from pathlib import Path
 
+from native.build_support import supported_features
+
 from .. import runtime_common as common
+from ..build_support_speech import build_support_notice, menu_block_notice
 from ..i18n import pick
 from ..official_data import JournalTailer
 from ..official_ingress import (
@@ -78,6 +81,8 @@ class PollLoopMixin:
         self._hyperspace_tunnel_ts_ns = 0
         self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
+        self._pending_jump_star_class = None
+        self._current_system_star_class = None
         self._near_body_for_escape = False
         self._drain_queue(self._ship_computer_samples)
         self._drain_queue(self._orbital_samples)
@@ -114,6 +119,29 @@ class PollLoopMixin:
                 gate.configure_boost_guard(active=False, reason='')
         if isinstance(self.provider, UIProvider):
             self.provider.reset_ship_computer_state()
+
+    def _announce_access_limits(self, menu_reason) -> None:
+        """Speak build support once per cycle, then any menu-reading block once per reason."""
+        if self.engine is None:
+            return
+        build_id = self.install.get('build_id') if isinstance(self.install, dict) else None
+        # Only the memory-reading provider depends on build tables.
+        if isinstance(self.provider, UIProvider) and not getattr(self, '_build_support_announced', False):
+            self._build_support_announced = True
+            notice = build_support_notice(build_id)
+            if notice:
+                self.deliver([self.engine.make_message(notice, 90, 'system:build_support', scope='status')])
+        if menu_reason in ('ui_build_unsupported', 'ui_access_denied'):
+            if getattr(self, '_announced_ui_block_reason', None) != menu_reason:
+                self._announced_ui_block_reason = menu_reason
+                # The build notice already said menus are off; do not repeat it.
+                if (menu_reason == 'ui_build_unsupported' and isinstance(self.provider, UIProvider)
+                        and 'menus' not in supported_features(build_id)):
+                    return
+                self.deliver([self.engine.make_message(
+                    menu_block_notice(menu_reason), 90, f'system:{menu_reason}', scope='status')])
+        elif isinstance(menu_reason, str) and (menu_reason.startswith('ui_focus:') or menu_reason == 'no_active_ui'):
+            self._announced_ui_block_reason = None
 
     def poll(self, *, throttle_official: bool = False, _owner_verified: bool = False):
         self._owner_thread_id = threading.get_ident()
@@ -181,22 +209,7 @@ class PollLoopMixin:
         self.poll_acquisition()
         self.state['menus'] = self.provider.status()
         menu_reason = self.state['menus'].get('reason') if isinstance(self.state['menus'], dict) else None
-        if menu_reason in ('ui_build_unsupported', 'ui_access_denied'):
-            if getattr(self, '_announced_ui_block_reason', None) != menu_reason and self.engine is not None:
-                self._announced_ui_block_reason = menu_reason
-                if menu_reason == 'ui_build_unsupported':
-                    warn_text = pick(
-                        '현재 게임 빌드의 메뉴 메모리 읽기를 아직 지원하지 않습니다. 공식 저널과 상태 안내만 계속 동작합니다.',
-                        'This game build is not yet supported for direct menu reading. Official Journal and status announcements will continue.',
-                    )
-                else:
-                    warn_text = pick(
-                        '게임 프로세스 읽기 권한이 부족해 메뉴를 읽을 수 없습니다. 게임을 관리자 권한으로 실행 중이라면 접근성 런처도 같은 권한으로 실행하세요.',
-                        'Cannot read in-game menus due to process access denied. If Elite Dangerous is running as administrator, launch the accessibility runner at the same privilege level.',
-                    )
-                self.deliver([self.engine.make_message(warn_text, 90, f'system:{menu_reason}', scope='status')])
-        elif isinstance(menu_reason, str) and (menu_reason.startswith('ui_focus:') or menu_reason == 'no_active_ui'):
-            self._announced_ui_block_reason = None
+        self._announce_access_limits(menu_reason)
         now_mono = time.monotonic()
         for source, reader in self.readers:
             if self.stop.is_set():
@@ -325,14 +338,25 @@ class PollLoopMixin:
                         self._hyperspace_tunnel_ts_ns = 0
                         if ev_payload.get('JumpType') == 'Hyperspace':
                             self._hyperspace_jump_in_progress = True
+                            self._current_system_star_class = None
+                            raw_sc = ev_payload.get('StarClass')
+                            raw_dest = ev_payload.get('StarSystem')
+                            dest_sys = raw_dest.strip() if isinstance(raw_dest, str) and raw_dest.strip() else None
+                            self._pending_jump_star_class = (
+                                (dest_sys, raw_sc.strip())
+                                if isinstance(raw_sc, str) and raw_sc.strip()
+                                else None
+                            )
                             if self.post_jump_avoidance is not None:
                                 self.post_jump_avoidance.on_hyperspace_start(
-                                    star_class=ev_payload.get('StarClass'),
+                                    star_class=raw_sc,
                                 )
                         else:
                             self._hyperspace_jump_in_progress = False
+                            self._pending_jump_star_class = None
                     elif ev_kind == 'SupercruiseExit':
                         self._hyperspace_jump_in_progress = False
+                        self._pending_jump_star_class = None
                         self._last_generic_hud_message = None
                         if self.post_jump_avoidance is not None:
                             self.post_jump_avoidance.on_supercruise_exit()
@@ -358,6 +382,8 @@ class PollLoopMixin:
                         if ev_kind in ('SupercruiseEntry', 'FSDJump', 'Docked'):
                             self._awaiting_cockpit_location = False
                             self._hyperspace_jump_in_progress = False
+                            if ev_kind in ('SupercruiseEntry', 'Docked'):
+                                self._pending_jump_star_class = None
                             self._docking_computer_active = False
                             self._star_blocks_forward_path = False
                             if ev_kind == 'Docked':
@@ -407,6 +433,17 @@ class PollLoopMixin:
                                 self.horizon_beacon.update_orbital(None)
                         if ev_kind == 'FSDJump':
                             self._last_fsd_jump_arrival_mono = time.monotonic()
+                            raw_arr_sys = ev_payload.get('StarSystem')
+                            arr_sys = raw_arr_sys.strip() if isinstance(raw_arr_sys, str) and raw_arr_sys.strip() else None
+                            raw_arr_cls = ev_payload.get('StarClass')
+                            arr_cls = raw_arr_cls.strip() if isinstance(raw_arr_cls, str) and raw_arr_cls.strip() else None
+                            pending_sc = getattr(self, '_pending_jump_star_class', None)
+                            if not arr_cls and isinstance(pending_sc, tuple) and len(pending_sc) == 2:
+                                p_sys, p_cls = pending_sc
+                                if (p_sys and arr_sys and p_sys.casefold() == arr_sys.casefold()) or (not p_sys and not arr_sys):
+                                    arr_cls = p_cls
+                            self._current_system_star_class = (arr_sys, arr_cls) if arr_cls else None
+                            self._pending_jump_star_class = None
                             self._pending_fsd_jump_arrival = (
                                 ev_payload.get('StarClass'),
                                 self._current_ship_name,

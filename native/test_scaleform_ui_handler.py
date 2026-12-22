@@ -2432,7 +2432,8 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         hit_rhs = _walk_focus_tree(g2, nodes2[0x10], root_class='MapUIApp')
         self.assertIsNotNone(hit_rhs)
         self.assertEqual(hit_rhs['texts'], ('System Information', 'Dromi'))
-        self.assertTrue(hit_rhs['toggled'])
+        self.assertIsNone(hit_rhs['toggled'])
+        self.assertTrue(hit_rhs['expanded'])
 
         # 3. 3D/2D canvas selection fallback reads GMSystemSummaryComponentRHS + active route
         fb = _read_map_selection_fallback(g2, nodes2[0x10], None, is_system_map=False)
@@ -2712,7 +2713,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         self.assertIn('Dromi 3 a', txt_inv)
         self.assertIn('중력 0.41G', txt_inv)
         self.assertIn('고도 165m', txt_inv)
-        self.assertIn('피치 아래 11도', txt_inv)
+        self.assertIn('기수 수평 아래 11도', txt_inv)
         self.assertIn('기체 뒤집힘 오른쪽으로 롤 177도', txt_inv)
         self.assertIn('방위 40도', txt_inv)
         self.assertIn('질량 잠금', txt_inv)
@@ -3830,7 +3831,8 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         g_d = _FakeGraph(d_nodes, d_objs, {0x70: [d_nodes[0x71]], 0x71: [d_nodes[0x72]]}, {})
         hit_mode = _walk_focus_tree(g_d, d_nodes[0x70], root_class='MapUIApp')
         self.assertEqual(hit_mode['texts'], ('Map mode', "Pilots' Federation"))
-        self.assertTrue(hit_mode['toggled'])
+        self.assertIsNone(hit_mode['toggled'])
+        self.assertTrue(hit_mode['expanded'])
 
         # Empty searchResultsList announces '검색 결과 없음' / 'No search results' instead of 'Search the galaxy...'.
         es_nodes = {
@@ -3921,6 +3923,37 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
             '_data', ('subLabel', 'label'), None,
         )
         self.assertEqual(got, {'label': 'Allegiance', 'subLabel': "Pilots' Federation"})
+
+        # Boolean properties: only the low byte counts, because the game leaves stale bytes above it.
+        item = {'as3': btn_as3, 'traits': 99, 'owner_slot': 0x10}
+        for raw_value, expected in ((0x384448_9D01, True), (0x384448_9D00, False), (0x384448_9D07, None)):
+            struct.pack_into('<I', vrows, 2 * 32, 1)  # kBoolean
+            struct.pack_into('<Q', vrows, 2 * 32 + 16, raw_value)
+            mem[vals_addr] = bytes(vrows)
+            flags = _read_dynamic_object_strings(
+                _MemGraph(), item, '_data', ('subLabel', 'label'), None, scalars=True,
+            )
+            self.assertEqual(flags, {} if expected is None else {'subLabel': expected})
+        # Integers use the low 4 bytes, with the same stale bytes above them. Row depth is a kUInt.
+        for kind, raw_value, expected in ((2, 0x238_0000001C, 28), (2, 0x238_FFFFFFFF, -1), (3, 0x238_00000002, 2)):
+            struct.pack_into('<I', vrows, 2 * 32, kind)
+            struct.pack_into('<Q', vrows, 2 * 32 + 16, raw_value)
+            mem[vals_addr] = bytes(vrows)
+            self.assertEqual(
+                _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel',), None, scalars=True),
+                {'subLabel': expected},
+            )
+        # An Object found elsewhere, such as in an Array, is read by its address.
+        self.assertEqual(
+            _read_dynamic_object_strings(
+                _MemGraph(), item, '', ('subLabel',), None, scalars=True, obj_ref=(data_obj, btn_as3 + 0x50),
+            ),
+            {'subLabel': 2},
+        )
+        self.assertEqual(
+            _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel', 'label'), None),
+            {'label': 'Allegiance'},
+        )
 
     def test_cargo_list_row_scrolling_index_and_semantic_fields(self):
         from native.scaleform.hud.compass_math import _DISPLAY_GEOM_PTR_OFFSET
@@ -5101,6 +5134,147 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         cache.unqualified_traits.add(0x40)
         cache.clear(0x140000000)
         self.assertEqual(cache.unqualified_traits, set())
+
+    def test_map_ui_menu_button_reports_expanded_instead_of_selected(self):
+        cases = (
+            ('lhs_open', 'leftHandPanel', 'components::LeftHandPanel', None, 'components.itemRenderers::LHSMenuButton', {'subLabel': 'Map mode', 'label': "Pilots' Federation"}, True, True, None, True),
+            ('lhs_level0_open', 'leftHandPanel', 'components::LeftHandPanel', ('menuBtnsLevel0', 'core.components::ScrollingList'), 'components.itemRenderers::LHSMenuButton', {'label': 'Bookmarks'}, True, True, None, True),
+            ('rhs_open', 'rightHandPanel', 'components::RightHandPanel', None, 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, True, True, None, True),
+            ('lhs_level1_menu_buttons_list', 'leftHandPanel', 'components::LeftHandPanel', ('menuButtonsList', 'components::MenuButtonsAndPanelListComponent'), 'components.itemRenderers::LHSMenuButton', {'label': 'BM Favourite'}, True, True, None, None),
+            ('lhs_level1_menu_btns_level1', 'leftHandPanel', 'components::LeftHandPanel', ('menuBtnsLevel1', 'core.components::ScrollingList'), 'components.itemRenderers::LHSMenuButton', {'label': 'BM Settlements Squadron'}, True, True, None, None),
+            ('lhs_closed', 'leftHandPanel', 'components::LeftHandPanel', None, 'components.itemRenderers::LHSMenuButton', {'label': 'Bookmarks'}, False, True, None, None),
+            ('rhs_closed', 'rightHandPanel', 'components::RightHandPanel', None, 'components.itemRenderers::RHSMenuButton', {'label': 'System info'}, False, True, None, None),
+            ('checkbox_on', 'leftHandPanel', 'components::LeftHandPanel', None, 'core.components::CheckboxButton', None, True, True, True, None),
+            ('toggle_ds_on', 'leftHandPanel', 'components::LeftHandPanel', None, 'components.itemRenderers::ToggleDSButton', None, True, True, True, None),
+        )
+        for lang, expanded_tok, collapsed_tok, selected_tok in (
+            ('ko', '펼쳐짐', '접힘', '선택됨'),
+            ('en', 'expanded', 'collapsed', 'selected'),
+        ):
+            for (
+                case_name, panel_name, panel_cls, list_anc, btn_cls, data,
+                toggled_val, toggleable_val, exp_toggled, exp_expanded,
+            ) in cases:
+                with self.subTest(lang=lang, case=case_name), use_language(lang):
+                    nodes = {
+                        0x01: {'address': 0x01, 'owner_slot': 1, 'name': None, 'kind': 'container', 'own_visible': True},
+                        0x02: {'address': 0x02, 'owner_slot': 2, 'name': panel_name, 'kind': 'container', 'own_visible': True},
+                        0x03: {'address': 0x03, 'owner_slot': 3, 'name': None, 'kind': 'container', 'own_visible': True},
+                        0x04: {'address': 0x04, 'owner_slot': 4, 'name': 'label', 'kind': 'text', 'own_visible': True},
+                    }
+                    values = {
+                        '_isFocused': True,
+                        '_enabled': True,
+                        '_toggleable': toggleable_val,
+                        '_toggled': toggled_val,
+                    }
+                    if data is not None:
+                        values['_data'] = data
+                    objs = {
+                        0x01: {'as3': 0x101, 'traits': 1, 'owner_slot': 1, 'display': 0x01, 'class': 'components::Content', 'own_visible': True, 'values': {'_isFocused': False, '_isChildFocused': True}},
+                        0x02: {'as3': 0x102, 'traits': 2, 'owner_slot': 2, 'display': 0x02, 'class': panel_cls, 'own_visible': True, 'values': {'_isFocused': False, '_isChildFocused': True}},
+                        0x03: {'as3': 0x103, 'traits': 3, 'owner_slot': 3, 'display': 0x03, 'class': btn_cls, 'own_visible': True, 'values': values},
+                    }
+                    if list_anc is not None:
+                        list_name, list_cls = list_anc
+                        nodes[0x05] = {'address': 0x05, 'owner_slot': 5, 'name': list_name, 'kind': 'container', 'own_visible': True}
+                        objs[0x05] = {'as3': 0x105, 'traits': 5, 'owner_slot': 5, 'display': 0x05, 'class': list_cls, 'own_visible': True, 'values': {'_isFocused': False, '_isChildFocused': True}}
+                        children = {0x01: [nodes[0x02]], 0x02: [nodes[0x05]], 0x05: [nodes[0x03]]}
+                    else:
+                        children = {0x01: [nodes[0x02]], 0x02: [nodes[0x03]]}
+                    texts_map = {}
+                    if data is None:
+                        children[0x03] = [nodes[0x04]]
+                        texts_map[0x04] = 'Filter option'
+                    g = _FakeGraph(nodes, objs, children, texts_map)
+                    hit = _walk_focus_tree(g, nodes[0x01], root_class='MapUIApp')
+                    self.assertIsNotNone(hit)
+                    self.assertIs(hit['toggled'], exp_toggled)
+                    self.assertIs(hit['expanded'], exp_expanded)
+                    snap = UIFocusSnapshot(
+                        screen_kind='map_ui',
+                        root_class='MapUIApp',
+                        screen_label='Galaxy Map',
+                        section_name=hit['section_name'],
+                        section_label=hit['section_label'],
+                        popup_label=hit['popup_label'],
+                        control_name=hit['control_name'],
+                        control_class=hit['control_class'],
+                        texts=hit['texts'] or ('Menu',),
+                        toggled=hit['toggled'],
+                        expanded=hit['expanded'],
+                        enabled=hit['enabled'],
+                    )
+                    speech = format_ui_focus(snap)
+                    if exp_expanded is True:
+                        self.assertIn(expanded_tok, speech)
+                        self.assertNotIn(selected_tok, speech)
+                    elif exp_toggled is True:
+                        self.assertIn(selected_tok, speech)
+                        self.assertNotIn(expanded_tok, speech)
+                        self.assertNotIn(collapsed_tok, speech)
+                    else:
+                        self.assertNotIn(selected_tok, speech)
+                        self.assertNotIn(expanded_tok, speech)
+                        self.assertNotIn(collapsed_tok, speech)
+
+    def test_main_menu_unfocused_screen_text_fallback_ko_en(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from elite_access.i18n import use_language
+        from native.current_menu_probe import BUILD_ID
+        from native.scaleform.focus import read_active_ui_focus
+
+        game = {'pid': 123, 'creation': 456, 'path': str(Path(__file__).resolve())}
+
+        class _MockSession:
+            module_base = 0x140000000
+            build_id = BUILD_ID
+            closed = False
+            connection_failed = False
+            command_id = 0
+            def __init__(self):
+                self.game = game
+            def begin(self, max_cmds, max_ms):
+                pass
+            def end(self):
+                return {'validated': True, 'identity_and_file_verified_at_end': True, 'elapsed_ms': 1}
+
+        for lang in ('ko', 'en'):
+            for with_texts in (True, False):
+                with self.subTest(lang=lang, with_texts=with_texts), use_language(lang):
+                    nodes = {
+                        0x10: {'address': 0x10, 'owner_slot': 1, 'name': None, 'kind': 'container', 'own_visible': True},
+                        0x11: {'address': 0x11, 'owner_slot': 2, 'name': 'startLabel', 'kind': 'text', 'own_visible': True},
+                        0x12: {'address': 0x12, 'owner_slot': 3, 'name': 'socialLabel', 'kind': 'text', 'own_visible': True},
+                        0x13: {'address': 0x13, 'owner_slot': 4, 'name': 'optionsLabel', 'kind': 'text', 'own_visible': True},
+                    }
+                    objs = {
+                        0x10: {'as3': 0x100, 'traits': 1, 'owner_slot': 1, 'display': 0x10, 'class': 'MainMenuApp', 'values': {'isOpen': True}},
+                    }
+                    if with_texts:
+                        children = {0x10: [nodes[0x11], nodes[0x12], nodes[0x13]]}
+                        texts_map = {0x11: 'START', 0x12: 'SOCIAL', 0x13: 'OPTIONS'}
+                    else:
+                        children = {0x10: []}
+                        texts_map = {}
+                    g = _FakeGraph(nodes, objs, children, texts_map)
+                    chain = {'root': 0x10}
+                    chosen = (1, 'MainMenuApp', 'main_menu', 'Main Menu', g, chain, objs[0x10])
+                    with (
+                        patch('native.scaleform.focus._select_active_root', return_value=chosen),
+                        patch('native.scaleform.focus._read_focus_via_focus_manager', return_value=None),
+                    ):
+                        snap = read_active_ui_focus(_MockSession(), game=game)
+                    if with_texts:
+                        self.assertIsNotNone(snap)
+                        self.assertEqual(snap.screen_kind, 'main_menu')
+                        self.assertEqual(snap.root_class, 'MainMenuApp')
+                        self.assertEqual(snap.control_name, None)
+                        self.assertEqual(snap.control_class, 'MainMenuApp')
+                        self.assertEqual(snap.texts, ('START', 'SOCIAL', 'OPTIONS'))
+                    else:
+                        self.assertIsNone(snap)
 
 
 if __name__ == '__main__':

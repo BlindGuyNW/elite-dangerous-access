@@ -253,6 +253,7 @@ class SessionBootstrapMixin:
         self.context = ProductContext.current(self.install['build_id'], self.state['session_id'],
                                               self.state['generation'], self.state['game'])
         self.acquisition_owner_token = uuid.uuid4().hex
+        self._build_support_announced = False
         if self.provider_factory is not None:
             self.provider = self.provider_factory()
         elif os.environ.get('ELITE_ACCESS_LEGACY_MENU_PROVIDER') == '1':
@@ -269,6 +270,7 @@ class SessionBootstrapMixin:
             and is_native_data_flow_build_supported(build_id)
         )
         jdir = journal_directory()
+        self._status_json_path = jdir / 'Status.json'
         if getattr(self, 'eddn_contributor', None) is not None:
             try:
                 self.eddn_contributor.close()
@@ -341,6 +343,8 @@ class SessionBootstrapMixin:
         self._hyperspace_tunnel_ts_ns = 0
         self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
+        self._pending_jump_star_class = None
+        self._current_system_star_class = None
         self._current_ship_name = None
         self._docking_computer_active = False
         self._near_body_for_escape = False

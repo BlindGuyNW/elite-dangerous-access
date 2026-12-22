@@ -29,6 +29,7 @@ class UIFocusSnapshot:
     input_value: str | None = None
     is_editing: bool = False
     slot_id: int | None = None
+    is_wait_state: bool = False
     # Never-silent fallback: True when the control had no readable text and `texts` holds only
     # its spoken role. class_path (root -> control short class names) is kept for the log.
     unlabelled: bool = False
@@ -54,6 +55,7 @@ class UIFocusSnapshot:
             self.input_value,
             self.is_editing,
             self.slot_id,
+            self.is_wait_state,
         )
 
     def to_record(self) -> dict[str, Any]:
@@ -80,6 +82,7 @@ class UIFocusSnapshot:
             'input_value': self.input_value,
             'is_editing': self.is_editing,
             'slot_id': self.slot_id,
+            'is_wait_state': self.is_wait_state,
             'unlabelled': self.unlabelled,
             'class_path': list(self.class_path),
         }
@@ -302,6 +305,7 @@ class HudTelemetrySnapshot:
     target_name: str | None = None
     target_type: str | None = None
     target_distance: str | None = None
+    cruise_name: str | None = None
     cruise_distance: str | None = None
     cruise_speed: str | None = None
     cruise_alignment: str | None = None
@@ -334,6 +338,7 @@ class HudTelemetrySnapshot:
             'target_name': self.target_name,
             'target_type': self.target_type,
             'target_distance': self.target_distance,
+            'cruise_name': self.cruise_name,
             'cruise_distance': self.cruise_distance,
             'cruise_speed': self.cruise_speed,
             'cruise_alignment': self.cruise_alignment,

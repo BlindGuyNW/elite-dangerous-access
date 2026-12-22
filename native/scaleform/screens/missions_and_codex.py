@@ -21,13 +21,85 @@ from native.scaleform.focus_format import (
     _order_and_clean_texts,
     _sanitize_scaleform_text,
 )
-from native.scaleform.memory import _read_string_field_fast
+from native.scaleform._i18n import _pick
+from native.scaleform.memory import _read_field_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.screens._batch import _read_refs_or_child_texts_batch
-from native.scaleform.screens.widgets import _read_numeric_stepper_texts
+from native.scaleform.screens.mission_depot import _peek_mission_depot_context
 
 
 _MISSION_DETAILS_CLASSES = frozenset({'MissionDetailsPanel', 'PassengerMissionDetailsPanel'})
+_MISSION_BOARD_WAIT_SKIP_NAMES = frozenset({'newMissionsPanel', 'boardSelection', 'mainPage'})
+_MISSION_BOARD_WAIT_NAME_HINTS = ('wait', 'load', 'spinner', 'busy')
+
+
+def _peek_mission_board_wait_state(
+    graph: DiscoveryPacket,
+    ancestors: tuple[tuple[dict, str | None], ...],
+    cache: UISessionCache | None,
+) -> str | None:
+    """Return the native wait-state text (e.g. 'Stand by') when MissionBoardApp Content._inWaitState is True."""
+    content_anc = _find_ancestor(ancestors, classes=('Content',))
+    if content_anc is None:
+        return None
+    content_node, _ = content_anc
+    content_obj = _safe_from_display(graph, content_node)
+    if content_obj is None:
+        return None
+    in_wait = _read_field_fast(graph, content_obj, '_inWaitState', 'boolean', cache)
+    if in_wait is not True:
+        return None
+
+    priority: list[dict] = []
+    others: list[dict] = []
+    visited: set[int] = set()
+    try:
+        for ch in reversed(graph.menu.children(content_node)[:16]):
+            if ch.get('own_visible') is False:
+                continue
+            cname = ch.get('name') or ''
+            if cname in _MISSION_BOARD_WAIT_SKIP_NAMES:
+                continue
+            cname_low = cname.lower()
+            if any(hint in cname_low for hint in _MISSION_BOARD_WAIT_NAME_HINTS):
+                priority.append(ch)
+            else:
+                others.append(ch)
+    except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+        raise
+    except Exception:
+        priority = []
+        others = []
+    queue = priority + others
+
+    while queue and len(visited) < 16:
+        cur = queue.pop(0)
+        addr = cur['address']
+        if addr in visited or cur.get('own_visible') is False:
+            continue
+        visited.add(addr)
+        if cur.get('kind') == 'text':
+            try:
+                raw_txt = graph.menu.text(cur)
+            except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+                raise
+            except Exception:
+                raw_txt = None
+            cleaned = _clean_text_token(raw_txt)
+            if cleaned:
+                return cleaned
+            continue
+        if cur.get('kind') != 'container':
+            continue
+        try:
+            for ch in reversed(graph.menu.children(cur)[:8]):
+                if ch.get('own_visible') is not False and ch['address'] not in visited:
+                    queue.append(ch)
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            pass
+    return _pick('임무 게시판 불러오는 중', 'Mission board loading')
 
 
 def _collect_mission_details_texts(
@@ -323,8 +395,15 @@ def _peek_mission_board_context(
     texts: tuple[str, ...],
     description: str | None,
     cache: UISessionCache | None,
+    *,
+    check_wait_state: bool = True,
 ) -> tuple[tuple[str, ...], str | None]:
     """Extract MissionBoardApp filterTooltip, side-panel buttonToolTip, Passenger Lounge, Depot, Popups."""
+    if check_wait_state:
+        wait_text = _peek_mission_board_wait_state(graph, ancestors, cache)
+        if wait_text is not None:
+            return (wait_text,), None
+
     # 1. MissionContactFilter -> sibling MissionBoardSelection.filterTooltip
     if short_cls == 'MissionContactFilter':
         mbs = _find_ancestor(ancestors, classes=('MissionBoardSelection',), names=('boardSelection', 'newMissionsPanel'))
@@ -463,20 +542,11 @@ def _peek_mission_board_context(
         return texts, _merge_desc(description, cparts)
 
     # 7. MissionDepotButton / MissionDepotPanel
-    mdb = _find_ancestor(ancestors, classes=('MissionDepotButton',))
-    if mdb is not None:
-        mdb_node, _ = mdb
-        mdb_obj = _safe_from_display(graph, mdb_node)
-        base_title = _clean_text_token(_read_string_field_fast(graph, mdb_obj, '_baseTitle', cache)) if mdb_obj else None
-        st_obj, st_node = _read_ref_or_child_node(graph, mdb_obj, mdb_node, '_stepper', cache, max_depth=2)
-        step_txts = _read_numeric_stepper_texts(graph, st_node, st_obj, cache) if st_node is not None else ()
-        merged = list(texts)
-        if base_title and base_title not in merged:
-            merged.insert(0, base_title)
-        for st in step_txts:
-            if st not in merged:
-                merged.append(st)
-        return tuple(merged), description
+    depot_handled, depot_texts, depot_desc = _peek_mission_depot_context(
+        graph, node, short_cls, ancestors, texts, description, cache,
+    )
+    if depot_handled:
+        return depot_texts, depot_desc
 
     # 8. MissionRewardPanel empty container fallback -> reportFolder
     mrp = _find_ancestor(ancestors, classes=('MissionRewardPanel',), names=('missionRewardPanel',))

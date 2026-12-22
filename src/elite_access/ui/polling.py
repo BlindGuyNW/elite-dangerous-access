@@ -6,6 +6,8 @@ import os
 import time
 
 from ..product_provider import ProviderStopProof
+from native.build_support import supported_features
+
 from .collector_loader import _root_hub_mod
 
 
@@ -126,9 +128,10 @@ class PollingMixin:
                     with self._lock:
                         gui_focus = self._gui_focus
                         gui_focus_epoch = self._gui_focus_epoch
+                        cold_start_ui = not self._cockpit_ui_absent_confirmed
                     active_ui_mode = (
                         self._input_gate is not None
-                        and self.has_active_ui_context()
+                        and (self.has_active_ui_context() or cold_start_ui)
                         and hasattr(self._input_gate, 'can_observe_ui')
                     )
                     ui_press_epoch = None
@@ -188,6 +191,8 @@ class PollingMixin:
                                 or self._gui_focus_epoch != _ge
                                 or not self._input_gate.current(_s)
                             )
+                    with self._lock:
+                        self._focus_read_count += 1
                     try:
                         try:
                             outcome = reader.read_focus(
@@ -208,12 +213,19 @@ class PollingMixin:
                     )
                     if outcome is not None:
                         snapshot, completed_ns = outcome
+                        screen_kind = getattr(snapshot, 'screen_kind', None)
                         transient_empty_section = (
-                            getattr(snapshot, 'screen_kind', None) == 'cockpit_panel'
+                            screen_kind == 'cockpit_panel'
                             and getattr(snapshot, 'control_name', None) is None
                             and getattr(snapshot, 'control_class', None) == getattr(snapshot, 'root_class', None)
                         )
-                        if transient_empty_section:
+                        transient_map_hydrate = (
+                            screen_kind == 'map_ui'
+                            and bool(getattr(snapshot, 'is_wait_state', False))
+                            and not (getattr(snapshot, 'texts', ()) or ())
+                        )
+                        if transient_empty_section or transient_map_hydrate:
+                            max_defers = 8 if transient_map_hydrate else self.EMPTY_SECTION_MAX_DEFERS
                             with self._lock:
                                 if self._gui_focus_epoch != gui_focus_epoch:
                                     continue
@@ -221,9 +233,9 @@ class PollingMixin:
                                 if self._empty_defer_key != defer_key:
                                     self._empty_defer_key = defer_key
                                     self._empty_defer_count = 0
-                                if (self._settle_retries > 0
-                                        and self._empty_defer_count < self.EMPTY_SECTION_MAX_DEFERS):
-                                    self._settle_retries -= 1
+                                if self._empty_defer_count < max_defers:
+                                    if self._settle_retries > 0:
+                                        self._settle_retries -= 1
                                     self._empty_defer_count += 1
                                     settle_wait = max(self.SETTLE_POLL_SECONDS, 0.025)
                                     defer_empty = True
@@ -427,7 +439,7 @@ class PollingMixin:
                                 last_ui_root_fail_class = None
                                 last_ui_root_fail_mono = 0.0
                                 self._last_ui_root_class = None
-                            self._reason = 'no_active_ui'
+                            self._reason = self._last_observed_reason = 'no_active_ui'
                             if self._settle_retries > 0:
                                 self._settle_retries -= 1
                                 delay = self.SETTLE_POLL_SECONDS
@@ -443,7 +455,14 @@ class PollingMixin:
                     err_text = str(error)
                     if 'scaleform_ui_handler_identity_mismatch' in err_text:
                         reason = 'ui_build_unsupported'
-                        retry_delay = 5.0
+                        # A build without menu offsets fails this check before any memory
+                        # read, on every try. When another memory feature works on the build,
+                        # retry at the cockpit cadence so the docking, radar and collision
+                        # monitors at the top of the loop are not held for 5 s. With nothing
+                        # to monitor, keep the quiet 5 s back-off.
+                        supported = supported_features(getattr(self._context, 'build_id', None))
+                        cockpit_only = 'menus' not in supported and bool(supported - {'live_data'})
+                        retry_delay = self.ABSENT_POLL_SECONDS if cockpit_only else 5.0
                     elif isinstance(error, PermissionError) or 'open_process_failed' in err_text:
                         reason = 'ui_access_denied'
                         retry_delay = 5.0
@@ -460,7 +479,7 @@ class PollingMixin:
                             self._settle_retries = max(self._settle_retries, 3)
                         else:
                             self._settle_retries = 0
-                        self._reason = reason
+                        self._reason = self._last_observed_reason = reason
                         self._error_type = type(error).__name__
                         if last_error_recorded != err_sig:
                             last_error_recorded = err_sig
@@ -481,7 +500,7 @@ class PollingMixin:
                 else error
             )
             with self._lock:
-                self._reason = 'ui_provider_unavailable'
+                self._reason = self._last_observed_reason = 'ui_provider_unavailable'
                 self._error_type = (
                     'RuntimeError'
                     if isinstance(cause, _HostVerificationError)

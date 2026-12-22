@@ -624,6 +624,7 @@ def read_hud_telemetry(
         target_name=best_name,
         target_type=target_panel_type if target_panel_type != best_name else None,
         target_distance=best_distance,
+        cruise_name=cruise_name,
         cruise_distance=cruise_dist,
         cruise_speed=cruise_speed,
         cruise_alignment=cruise_align,

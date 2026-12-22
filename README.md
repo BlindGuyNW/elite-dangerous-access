@@ -75,7 +75,7 @@ Portable builds can check for and install updates directly from the `Latest` rel
 ## Essential Shortcuts
 
 - **`/`:** Open or close the ship dashboard (`F` Fuel, `S` Shields, `H` Hull/Heat, `P` Power Pips, `G` Ship Systems, `T` Target, `N` Nav/FSD, `L` Location/Docking, `C` Cargo, `M` Missions, `W` Warnings, `R` Comms, `A` Coordinates, `I`/`K` Help).
-- **`Left Alt` Flight Quick-Reads:** `S` speed and proximity, `D` target distance and ETA, `H` shields/hull/heat, `V` flight summary, `C` 3D compass/scoop beacon, `G` target direction and angle, `R` route and FSD readiness, `M` ship messages and damaged modules, `O` objectives, `P` planetary attitude and altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` combat target and weapons/hardpoints, `B` nearby stars/bodies and 3D radar contacts.
+- **`Left Alt` Flight Quick-Reads:** `S` speed and proximity, `D` destination distance and Supercruise ETA, or your next jump, `H` shields/hull/heat, `V` flight summary, `C` 3D compass/scoop beacon, `G` destination direction and angle, `R` route, next jump, fuel and FSD readiness, `M` ship messages and damaged modules, `O` objectives, `P` planetary attitude and altitude, `A` horizon audio beacon, `L` docking pad alignment, `T` target and weapons/hardpoints, `B` nearby stars/bodies and 3D radar contacts, `F` nearest star and fuel-scoop status, `E` hostile contact bearing and distance.
 - **Global Controls:** `Ctrl + Alt + F9` help, `Ctrl + Alt + F10` repeat last announcement, `Ctrl + Alt + F11` switch speech verbosity, `Ctrl + Alt + F12` stop mod (keeps the game running).
 
 For the full keyboard layout, starter-system walkthrough, and mission tips, read the [Player Tutorial](tutorial.md).
@@ -109,9 +109,10 @@ Want to build from source, inspect the architecture, run offline tests, or submi
 
 ## License
 
-- **Source Code:** Licensed under **GNU GPL v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). External contributions are welcome without a CLA.
+- **Source Code & Native Helpers:** Licensed under **GNU GPL v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE). Complete corresponding source code for the compiled C++ helpers (`elite-native-collector.exe`, `desktop-helper.exe`) is hosted at https://github.com/sheldon-im/elite-dangerous-access (GPLv3 §6(d)). External contributions are welcome without a CLA.
+- **Third-Party Components & Portable Runtime:** Bundled Python packages (`prismatoid` MPL-2.0, `wxPython` LGPL-2.0-or-later with WxWindows-exception-3.1 plus `libcairo`/`WebView2Loader`, `synthizer` Unlicense, `numpy`/`OpenBLAS`/`LAPACK`, `cffi`, `pycparser`) and the standalone CPython 3.11 runtime (`PSF-2.0`, OpenSSL, libffi, SQLite) are documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) ([한국어](THIRD-PARTY-NOTICES-kr.md)).
 - **Bundled Soundscape Audio:** The `.wav` files in `src/elite_access/assets/soundscape/` carry separate non-commercial attribution terms — see [ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md). Players may replace these `.wav` files with their own sounds anytime.
-- **Third-Party Library:** `vendor/nvda-controller` is licensed under **LGPL 2.1** — see [NOTICE.md](vendor/nvda-controller/NOTICE.md).
+- **Optional Legacy NVDA Controller Client:** `vendor/nvda-controller` (**LGPL 2.1**) is an optional legacy fallback path; no NVDA DLL or source archive is bundled by default because Prism (`prismatoid`) is the active speech backend — see [NOTICE.md](vendor/nvda-controller/NOTICE.md).
 
 ---
 

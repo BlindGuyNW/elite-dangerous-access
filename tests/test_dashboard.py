@@ -83,6 +83,26 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('켜짐', shield_msg)
         self.assertIn('확인 불가', shield_msg)
 
+    def test_docking_denied_reason_is_plain_and_noreason_is_left_out_ko_en(self):
+        self.engine.consume(self._obs('status', 'Status', {
+            'event': 'Status', 'timestamp': self.now.isoformat(), 'Flags': 1 << 24,
+        }))
+        self.dash.open()
+        for code, ko, en in (
+            ('NoSpace', '도킹 거부됨, 사유 빈 착륙 패드 없음', 'Docking denied, reason no free landing pad'),
+            ('BrandNewCode', '도킹 거부됨, 사유 BrandNewCode', 'Docking denied, reason BrandNewCode'),
+            ('NoReason', '도킹 거부됨', 'Docking denied'),
+        ):
+            self.now += timedelta(seconds=1)
+            self.engine.consume(self._obs('journal', 'DockingDenied', {
+                'event': 'DockingDenied', 'timestamp': self.now.isoformat(), 'Reason': code,
+            }))
+            for lang, expected, word in (('ko', ko, '사유'), ('en', en, 'reason')):
+                with self.subTest(code=code, lang=lang), use_language(lang):
+                    text = self.dash.handle_command('quick:location').messages[0].text
+                    self.assertIn(expected, text)
+                    self.assertEqual(word in text, code != 'NoReason')
+
     def test_explicit_ship_system_control_dispatches_verified_binding_or_reports_unbound(self):
         self.engine.consume(self._obs('status', 'Status', {
             'event': 'Status', 'timestamp': self.now.isoformat(),

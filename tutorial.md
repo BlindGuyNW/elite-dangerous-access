@@ -70,19 +70,21 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 
 1. `Left Alt + S`: Speed, throttle gauge, and proximity warning (`PROX`).
-2. `Left Alt + D`: Targeted destination distance and Supercruise ETA.
+2. `Left Alt + D`: Where you are heading. For a place in this system, its distance and Supercruise ETA. For another star system, "Next jump" with its name and distance. An object you have only selected nearby is read by `Left Alt + T`.
 3. `Left Alt + H`: Shields, hull, and heat.
 4. `Left Alt + V`: One-line flight summary.
 5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon.
-6. `Left Alt + G`: Spoken clock direction and up/down/left/right angle to target.
+6. `Left Alt + G`: Which way to turn, and how far, to face your destination. `Left Alt + D` says what the destination is.
 7. `Left Alt + R`: Current system, fuel %, next jump on your route (including whether the star is scoopable), and any FSD blockers (landing gear, cargo scoop, hardpoints, mass-lock, cooldown).
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.
 9. `Left Alt + O`: Active objectives and mission prompts.
 10. `Left Alt + P`: Planetary attitude, altitude, gravity, and landing guide.
 11. `Left Alt + A`: Toggle planetary horizon audio beacon.
 12. `Left Alt + L`: Manual landing-pad alignment status (inside stations and on exterior pads once docking is granted).
-13. `Left Alt + T`: Combat target (shields, hull, subsystem) and weapon/hardpoint/fire-group status.
+13. `Left Alt + T`: Target (name, distance, and shields, hull and subsystem for a ship) and weapon/hardpoint/fire-group status.
 14. `Left Alt + B`: Nearby stars/bodies and 3D radar contacts summary (hostiles, armed ships, locked target, nearest contact).
+15. `Left Alt + F`: Nearest star neutral 3D bearing (matching `Left Alt + G` degrees) with hazard-zone status, heat, fuel, scoopable star class, and active scoop rate.
+16. `Left Alt + E`: Hostile ship count and nearest hostile neutral 3D bearing, distance (`m`/`km` in normal space), closing/opening cue, and lock status (or armed ships separately when no hostiles are present).
 
 ### Global Controls
 - `Ctrl + Alt + F9`: Accessibility help.
@@ -102,6 +104,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
    - If the target system is behind you or off-center, follow the 3D alignment beacon and FSD alignment cues until you are centered on the destination.
 4. **Post-Jump Star Safety:** Right after arriving at the destination star, the mod automatically cuts throttle to **0% (`X`)** and turns on the 3D directional beacon so you can safely steer away from the star toward your next target (touching any flight key gives immediate manual control).
    - **Audio Polarity:** Follow the steady **low 3D guide tone** (when `Left Alt + C` is on) or the crisp **directional double-tick** (when `Left Alt + C` is off) toward safety.
+   - **Safe-Heat Fuel Scooping:** While actively scooping fuel in supercruise with verified heat **below 68%** and no overheating, `IMPACT`, or obscured target warning, automatic star-evasion speech and beacon detours relax into a calm, low-volume star-position soundscape so you can hold course and scoop smoothly. Full evasion resumes immediately if heat reaches **68%+**, heat telemetry is unavailable, overheating/`IMPACT`/obscured warnings trigger, or you stop scooping (and FSD-charge thermal warnings remain active whenever scooping).
    - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
@@ -164,6 +167,6 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 - **`PROX` & Obstacle Recovery:** If you hear `PROX` or your speed drops to `0` while throttle is up, stop forward thrust (`X`), reverse briefly, turn away using the obstacle avoidance callout, and then fly forward again.
 - **Interdiction:** If an NPC interdicts you in Supercruise, either follow the automatic 3D escape-vector beacon or cut throttle to **0% (`X`)** to submit (giving a much shorter FSD cooldown), put power pips into Systems and Engines, boost away, and jump (`Ctrl+J`) as soon as cooldown clears.
-- **Space Combat & Survival:** Press `Left Alt + T` for active combat target and weapon/hardpoint/fire-group status, `Left Alt + H` for shields/hull/heat, and `Left Alt + B` for nearby stars/bodies and 3D radar contacts (heat, oxygen, and interdiction alerts speak automatically). During normal-space ship combat, the manual audio crosshair automatically guides your aim with two-note stereo elevation cues and a steady lock-on tone when your target is in the firing cone.
+- **Space Combat & Survival:** Press `Left Alt + T` for your target and weapon/hardpoint/fire-group status, `Left Alt + H` for shields/hull/heat, `Left Alt + E` for hostile ship count, bearing, and distance, and `Left Alt + B` for nearby stars/bodies and 3D radar contacts (heat, oxygen, and interdiction alerts speak automatically). During normal-space ship combat, the manual audio crosshair automatically guides your aim with two-note stereo elevation cues and a steady lock-on tone when your target is in the firing cone.
 - **Ship Destruction (Insurance / Redeploy):** If your ship is destroyed, the mod reads the full Insurance / Redeploy screen—review your rebuy cost and choose **Redeploy** to respawn at your last station with your insured ship.
 - **Exiting Cleanly:** Press `Escape` -> **Exit to Main Menu** (or **Exit to Desktop**). Closing the accessibility launcher (`Alt+F4`) always leaves Elite Dangerous running safely.

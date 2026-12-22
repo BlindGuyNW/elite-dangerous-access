@@ -139,7 +139,7 @@ try {
     Write-Host '==> Stage standalone CPython 3.11 runtime'
     Copy-CleanTree -Source $managedPyDir -Destination $stagePythonDir `
         -ExcludeDirs @('__pycache__', 'test', 'tests', 'idlelib', 'tkinter', 'turtledemo', 'tcl', 'Tools', 'include') `
-        -ExcludeFiles @('*.pyc', '*.pyo', '*.pdb', 'EXTERNALLY-MANAGED')
+        -ExcludeFiles @('*.pyc', '*.pyo', '*.pdb', 'EXTERNALLY-MANAGED', 'tcl86t.dll', 'tk86t.dll', '_tkinter.pyd')
 
     $stagePythonExe = Join-Path $stagePythonDir 'python.exe'
     $stagePythonwExe = Join-Path $stagePythonDir 'pythonw.exe'
@@ -186,7 +186,7 @@ try {
         Where-Object { $_.Name -notlike 'test_*' -and $_.Name -notlike 're_*' } |
         ForEach-Object { Copy-Item -Path $_.FullName -Destination (Join-Path $stageNativeDir $_.Name) -Force }
 
-    foreach ($subDir in @('research-contracts', 'scaleform', 'ui_root', 'ship_state', 'data_flow')) {
+    foreach ($subDir in @('research-contracts', 'scaleform', 'ui_root', 'ship_state', 'data_flow', 'profiles')) {
         $srcSub = Join-Path $repoRoot "native\$subDir"
         if (Test-Path $srcSub) {
             Copy-CleanTree -Source $srcSub -Destination (Join-Path $stageNativeDir $subDir)
@@ -204,7 +204,8 @@ try {
 
     $vendorNvda = Join-Path $repoRoot 'vendor\nvda-controller'
     if (Test-Path $vendorNvda) {
-        Copy-CleanTree -Source $vendorNvda -Destination (Join-Path $stageRoot 'vendor\nvda-controller')
+        Copy-CleanTree -Source $vendorNvda -Destination (Join-Path $stageRoot 'vendor\nvda-controller') `
+            -ExcludeFiles @('*.pyc', '*.pyo', '*.dll', '*.gz', '*.zip')
     }
 
     $stageCollectorDir = Join-Path $stageRoot 'native\build'
@@ -226,7 +227,9 @@ try {
         'tutorial-kr.md',
         'CHANGELOG.md',
         'CHANGELOG-kr.md',
-        'LICENSE'
+        'LICENSE',
+        'THIRD-PARTY-NOTICES.md',
+        'THIRD-PARTY-NOTICES-kr.md'
     )) {
         $srcFile = Join-Path $repoRoot $topFile
         if (Test-Path $srcFile) {
@@ -395,6 +398,9 @@ assert callable(native.data_flow.is_native_data_flow_build_supported)
 import native.radar_bridge
 import native.docking_bridge
 import native.collision_bridge
+from native.build_profiles import load_build_profile
+_bp = load_build_profile("b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae")
+assert _bp is not None and _bp.game_version == "4.5.0.2", f"bundled build profile missing: {_bp!r}"
 from elite_access.ui import _resolve_collector_binary
 
 root = Path(sys.argv[1]).resolve()
@@ -415,6 +421,16 @@ actual_sha = compute_content_sha256(root)
 assert isinstance(expected_sha, str) and len(expected_sha) == 64 and actual_sha == expected_sha, (
     f"content_sha256 mismatch: {actual_sha!r} != {expected_sha!r}"
 )
+for notice_name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES-kr.md"):
+    assert (root / notice_name).is_file(), f"Missing required notice file: {notice_name}"
+for forbidden_tk in ("tcl86t.dll", "tk86t.dll", "_tkinter.pyd"):
+    assert not (root / "python" / "DLLs" / forbidden_tk).exists(), (
+        f"Unused Tcl/Tk binary leaked into bundle: {forbidden_tk}"
+    )
+nvda_dir = root / "vendor" / "nvda-controller"
+if nvda_dir.is_dir():
+    leaked_nvda = [p.name for p in nvda_dir.rglob("*") if p.suffix.lower() in {".dll", ".gz", ".zip"}]
+    assert not leaked_nvda, f"Unexpected binary/archive leaked into vendor/nvda-controller: {leaked_nvda}"
 print("SMOKE_OK", pkg, collector.name, sha[:12], prism_dll.name)
 '@
                     $smokeScriptPath = Join-Path $smokeDir '_smoke_check.py'

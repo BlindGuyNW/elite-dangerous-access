@@ -12,6 +12,7 @@ from ..combat_arbiter import (
     select_hostile_emitters,
 )
 from ..combat_audio import compute_crosshair_state, compute_pursuit_elevation_state
+from ..destination import current_destination
 from ..i18n import pick
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
@@ -745,6 +746,9 @@ class RadarCompassMixin:
         return None
 
     def _recent_destination_name(self) -> str | None:
+        destination, known = current_destination(self)
+        if destination is not None or known:
+            return destination.name if destination is not None else None
         df_loc = self.query_data_flow('location_route')
         if df_loc is not None and getattr(df_loc, 'destination_name', ''):
             return df_loc.destination_name

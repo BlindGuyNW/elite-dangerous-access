@@ -37,13 +37,15 @@ from native.scaleform.screens.cockpit_panels import (
 )
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
-from native.scaleform.screens.map_ui import _peek_map_ui_context
+from native.scaleform.screens.map_ui import _peek_map_bookmark_panel_state, _peek_map_ui_context
+from native.scaleform.screens.navigation import _peek_navigation_row
 from native.scaleform.screens.new_commander import (
     _NEW_COMMANDER_WIZARD_ROOTS, _peek_new_commander_wizard_context,
 )
 from native.scaleform.screens.missions_and_codex import (
     _MISSION_DETAILS_CLASSES, _collect_mission_details_texts,
     _peek_codex_context, _peek_livery_context, _peek_mission_board_context,
+    _peek_mission_board_wait_state,
 )
 from native.scaleform.screens.options_controls import _peek_options_context
 from native.scaleform.screens.outfitting import _resolve_outfitting_section_context
@@ -104,6 +106,7 @@ def _extract_focused_node_hit(
                 is_text_input = True
     input_value: str | None = None
     is_editing = False
+    is_wait_state = False
     extra_toggled: bool | None = None
     extra_expanded: bool | None = None
 
@@ -250,6 +253,16 @@ def _extract_focused_node_hit(
             section_label, popup_label, texts, description = _peek_map_ui_context(
                 graph, node, obj, short_cls, ancestors, section_label, popup_label, texts, description, cache,
             )
+            if popup_label is None:
+                prefer_bm_summary = (
+                    (node_name or '') in ('panelsViewStack', 'bookmarkList')
+                    or short_cls in ('BookmarkListPanelComponent', 'ViewStack')
+                    or (short_cls == 'VMenu' and (node_name or '') == '')
+                )
+                section_label, texts, description, is_wait_state = _peek_map_bookmark_panel_state(
+                    graph, node, obj, short_cls, ancestors, section_label, texts, description, cache,
+                    prefer_bookmark_summary=prefer_bm_summary,
+                )
 
     # Stage 2 root-scoped AS3-verified extractors.
     if root_class == 'LiveryApp':
@@ -265,9 +278,14 @@ def _extract_focused_node_hit(
             graph, node, short_cls, ancestors, section_label, texts, description, cache,
         )
     elif root_class == 'MissionBoardApp':
-        texts, description = _peek_mission_board_context(
-            graph, node, short_cls, ancestors, texts, description, cache,
-        )
+        wait_text = _peek_mission_board_wait_state(graph, ancestors, cache)
+        if wait_text is not None:
+            texts, description, is_wait_state = (wait_text,), None, True
+        else:
+            texts, description = _peek_mission_board_context(
+                graph, node, short_cls, ancestors, texts, description, cache,
+                check_wait_state=False,
+            )
     elif root_class == 'TradeCargoMenu2App':
         texts, description = _peek_trade_cargo_context(
             graph, node, short_cls, ancestors, texts, description, cache,
@@ -495,10 +513,16 @@ def _extract_focused_node_hit(
     if (
         not texts
         and not has_ctrl_fallback
+        and not is_wait_state
         and section_label is not None
         and short_cls not in ('LHSMenuButton', 'RHSMenuButton')
     ):
         for anc_node, anc_cls in reversed(ancestors):
+            if root_class == 'MapUIApp' and (
+                (anc_node.get('name') or '') in ('leftHandPanel', 'rightHandPanel')
+                or _short_class_name(anc_cls) in ('LeftHandPanel', 'RightHandPanel')
+            ):
+                continue
             sec_lbl, _ = _resolve_section_or_popup(anc_node.get('name'), anc_cls, root_class=root_class)
             if sec_lbl is not None and _short_class_name(anc_cls) not in _MISSION_DETAILS_CLASSES:
                 sec_texts, sec_desc = _collect_structured_texts(graph, anc_node, max_nodes=120)
@@ -531,7 +555,11 @@ def _extract_focused_node_hit(
     if focused_index is None and ancestors:
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
-    if is_text_input or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
+    if is_text_input or is_wait_state or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
+        if short_cls == 'LocationRow':
+            texts, extra_toggled = _peek_navigation_row(
+                graph, obj, texts, cache, ancestors=ancestors, index=focused_index,
+            )
         state_specs = _build_state_specs(
             short_cls,
             root_class,
@@ -560,6 +588,18 @@ def _extract_focused_node_hit(
         expanded = states.get('_expanded')
         if extra_expanded is not None:
             expanded = extra_expanded
+        if root_class == 'MapUIApp' and short_cls in ('LHSMenuButton', 'RHSMenuButton'):
+            # MapUIApp drawer buttons inherit Toggle solely to highlight open menus.
+            # Level-1 MenuButtonsAndPanelListComponent sets allowMultipleSelection=true
+            # and flips _toggled on focus move alone before Space opens the subpanel.
+            toggled = None
+            in_level1_menu_list = _find_ancestor(
+                ancestors,
+                classes=('MenuButtonsAndPanelListComponent',),
+                names=('menuButtonsList', 'menuBtnsLevel1'),
+            ) is not None
+            if extra_expanded is None and toggled_raw is True and not in_level1_menu_list:
+                expanded = True
         return {
             'section_name': section_name,
             'section_label': section_label,
@@ -576,6 +616,7 @@ def _extract_focused_node_hit(
             'input_value': input_value,
             'is_editing': is_editing,
             'slot_id': outfitting_slot_id,
+            'is_wait_state': is_wait_state,
             'class_path': tuple(
                 c for c in (_short_class_name(a_cls) for _a, a_cls in ancestors) if c
             ) + ((short_cls,) if short_cls else ()),

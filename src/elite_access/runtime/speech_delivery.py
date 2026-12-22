@@ -523,6 +523,8 @@ class SpeechDeliveryMixin:
         self._radar_monitor_interval_s = 0.35
         self._latest_heat_pct = None
         self._latest_heat_pct_mono = 0.0
+        self._pending_jump_star_class = None
+        self._current_system_star_class = None
         self._star_blocks_forward_path = False
         self._ship_destroyed = False
         self._drain_queue(self._collision_samples)

@@ -90,6 +90,9 @@ _SCALEFORM_INLINE_HTML_RE = re.compile(
     r'</?(?:font|b|i|u|a|img|span|textformat|tab|strong|em)(?:\s+[^<>]*)?/?>',
     re.IGNORECASE,
 )
+_SCALEFORM_ICON_GLYPH_TOKEN_RE = re.compile(
+    r'\[(?:StoreNew|(?:x360|xb1|ps4|x52|hts4)[A-Za-z0-9_+-]+)\]'
+)
 def _sanitize_scaleform_text(raw: Any, *, drop_symbols: bool = True) -> str | None:
     """Strip Scaleform HTML markup and unresolved Frontier localization expressions."""
     if not isinstance(raw, str) or '\0' in raw:
@@ -100,6 +103,8 @@ def _sanitize_scaleform_text(raw: Any, *, drop_symbols: bool = True) -> str | No
         text = _SCALEFORM_INLINE_HTML_RE.sub('', text)
     if '&' in text:
         text = html.unescape(text)
+    if '[' in text:
+        text = _SCALEFORM_ICON_GLYPH_TOKEN_RE.sub(' ', text)
     norm = clean_frontier_text(text.replace('\r\n', '\n').replace('\r', '\n'))
     if not norm or norm.startswith('$'):
         return None
@@ -158,7 +163,12 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         and prev_obs.root_class == obs.root_class
         and prev_obs.screen_label == obs.screen_label
     )
-    same_section = same_root and prev_obs.section_name == obs.section_name
+    same_section = same_root and prev_obs.section_name == obs.section_name and not (
+        # A cockpit tab can keep one generated name ('instance1120') while its label settles.
+        obs.screen_kind == 'cockpit_panel'
+        and prev_obs.section_label and obs.section_label
+        and prev_obs.section_label != obs.section_label
+    )
     same_popup = same_root and prev_obs.popup_label == obs.popup_label
 
     # Concise live-typing echo when staying inside the same focused text input control:

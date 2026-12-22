@@ -42,6 +42,8 @@ FLIGHT_HOTKEY_MAP: dict[str, str] = {
     'l': 'docking_status',
     't': 'combat_status',
     'b': 'radar_status',
+    'f': 'star_status',
+    'e': 'hostile_status',
 }
 
 

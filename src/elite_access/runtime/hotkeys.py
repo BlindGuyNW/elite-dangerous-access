@@ -5,6 +5,7 @@ import time
 
 from ..combat_arbiter import format_beacon_mode_label
 from ..dashboard import SCOOPABLE_STAR_CLASSES
+from ..destination import build_destination_readout
 from ..enhanced_beacon import format_turn_directive
 from ..flight_monitor import format_route_readiness
 from ..fuel_estimate import format_fuel_runtime
@@ -19,6 +20,13 @@ class HotkeysMixin:
     def _hotkey_out_of_game_blocked(self) -> bool:
         fn = getattr(self, '_has_explicit_out_of_game_evidence', None)
         return bool(callable(fn) and fn())
+
+    def _refresh_destination(self) -> bool:
+        """Read the locked destination afresh, so a hotkey never names the previous one."""
+        if isinstance(self.provider, UIProvider):
+            self.provider.request_ship_state_snapshot(timeout=0.5)
+            return bool(self._refresh_owner_after_blocking_call())
+        return True
 
     def _handle_compass_angle_hotkey(self):
         if self._hotkey_out_of_game_blocked():
@@ -85,12 +93,7 @@ class HotkeysMixin:
         elif eff_source in ('cargo_scoop', 'location_pointer') and effective.target_name:
             dest_name = effective.target_name
         else:
-            dest_name = self._recent_destination_name()
-            if not dest_name:
-                ship_snap = self._latest_ship_state_snapshot()
-                nav_t = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
-                if nav_t is not None and getattr(nav_t, 'target_name', ''):
-                    dest_name = nav_t.target_name
+            dest_name = None  # Left Alt + D names the destination.
         lock_hint = self._radar_lock_key_hint() if eff_source == 'radar_contact' else None
         text = format_turn_directive(
             display_snap,
@@ -246,12 +249,7 @@ class HotkeysMixin:
             elif eff_source in ('cargo_scoop', 'location_pointer') and effective.target_name:
                 dest_name = effective.target_name
             else:
-                dest_name = self._recent_destination_name()
-                if not dest_name:
-                    ship_snap = self._latest_ship_state_snapshot()
-                    nav_t = getattr(ship_snap, 'nav_target', None) if ship_snap is not None else None
-                    if nav_t is not None and getattr(nav_t, 'target_name', ''):
-                        dest_name = nav_t.target_name
+                dest_name = None  # Left Alt + D names the destination.
             lock_hint = self._radar_lock_key_hint() if eff_source == 'radar_contact' else None
             direction = format_turn_directive(
                 display_snap,
@@ -603,6 +601,32 @@ class HotkeysMixin:
             'radar': snap.to_record() if snap is not None else None,
         })
 
+    def _handle_star_status_hotkey(self) -> None:
+        if self._hotkey_out_of_game_blocked() or self.engine is None:
+            return
+        from ..radar_readouts import build_star_status_readout
+
+        text, snap = build_star_status_readout(self, max_age_s=2.5)
+        msg = self.engine.make_message(text, 55, f'hud:star_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
+        self.record('system', 'star_status_read', {
+            'text': text,
+            'radar': snap.to_record() if snap is not None else None,
+        })
+
+    def _handle_hostile_status_hotkey(self) -> None:
+        if self._hotkey_out_of_game_blocked() or self.engine is None:
+            return
+        from ..radar_readouts import build_hostile_status_readout
+
+        text, snap = build_hostile_status_readout(self, max_age_s=2.5)
+        msg = self.engine.make_message(text, 55, f'hud:hostile_status:{time.monotonic_ns()}', scope='hud_query')
+        self.deliver([msg])
+        self.record('system', 'hostile_status_read', {
+            'text': text,
+            'radar': snap.to_record() if snap is not None else None,
+        })
+
     def _handle_combat_status_hotkey(self) -> None:
         if self._hotkey_out_of_game_blocked():
             return
@@ -687,6 +711,12 @@ class HotkeysMixin:
         if topic == 'radar_status':
             self._handle_radar_status_hotkey()
             return
+        if topic == 'star_status':
+            self._handle_star_status_hotkey()
+            return
+        if topic == 'hostile_status':
+            self._handle_hostile_status_hotkey()
+            return
         from native.scaleform.hud.telemetry_format import format_hud_telemetry
 
         _recent_value = self._read_valid_state
@@ -697,6 +727,8 @@ class HotkeysMixin:
         docked = _recent_value('vehicle.docked') is True
         supercruise = _recent_value('flight.supercruise') is True
 
+        if topic == 'distance' and not self._refresh_destination():
+            return
         req_topic = 'summary' if (topic == 'distance' and supercruise) else topic
         snap = None
         if isinstance(self.provider, UIProvider):
@@ -707,14 +739,18 @@ class HotkeysMixin:
             self.dashboard.set_hud_snapshot(snap)
 
         flight_mon = getattr(self, 'flight_monitor', None)
-        text = format_hud_telemetry(
-            snap,
-            topic,
-            destination_fallback=dest_fallback,
-            docked=docked,
-            supercruise=supercruise,
-            receding=bool(getattr(flight_mon, 'supercruise_receding', False)),
-        )
+        receding = bool(getattr(flight_mon, 'supercruise_receding', False))
+        if topic == 'distance':
+            text = build_destination_readout(self, snap, supercruise=supercruise, receding=receding)
+        else:
+            text = format_hud_telemetry(
+                snap,
+                topic,
+                destination_fallback=dest_fallback,
+                docked=docked,
+                supercruise=supercruise,
+                receding=receding,
+            )
         sc_mon = getattr(self, 'ship_computer_monitor', None)
         if topic in ('speed', 'summary') and not docked and sc_mon is not None and sc_mon.proximity_active():
             text = f"{text}, {pick('근접 경고 중', 'proximity warning')}"

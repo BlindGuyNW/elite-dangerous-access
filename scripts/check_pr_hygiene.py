@@ -1,0 +1,242 @@
+"""Stdlib-only PR hygiene checks for EliteDangerousAccess CI and local verification.
+
+Enforces three mechanical quality gates on the diff between ``--base`` and ``--head``:
+1. Production Python module 800-line ceiling (strict for new and <=800-line modules;
+   automatic +20 net-line growth ratchet over merge-base for pre-existing >800-line modules).
+2. Bilingual English/Korean documentation pair synchronization.
+3. Safety and hygiene scans on added lines (no memory-write APIs, no OCR/vision imports,
+   no hardcoded personal Windows user paths, and no private RE imports in the public repo).
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+MAX_PROD_MODULE_LINES = 800
+LEGACY_GROWTH_TOLERANCE = 20
+ROOT_ENTRY_SCRIPTS: frozenset[str] = frozenset({'access.py', 'access_gui.py', 'research.py'})
+
+BILINGUAL_DOC_PAIRS: tuple[tuple[str, str], ...] = (
+    ('README.md', 'README-kr.md'),
+    ('AGENTS.md', 'AGENTS-kr.md'),
+    ('CODE-QA.md', 'CODE-QA-kr.md'),
+    ('developer-guide.md', 'developer-guide-kr.md'),
+    ('tutorial.md', 'tutorial-kr.md'),
+    ('CHANGELOG.md', 'CHANGELOG-kr.md'),
+    ('THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-NOTICES-kr.md'),
+    ('docs/KNOWN-ISSUES.md', 'docs/KNOWN-ISSUES-kr.md'),
+    ('docs/ROADMAP.md', 'docs/ROADMAP-kr.md'),
+)
+
+_FORBIDDEN_MEM_WRITE_RE = re.compile(
+    r'\b(?:WriteProcessMemory|VirtualAllocEx|CreateRemoteThread|NtWriteVirtualMemory)\b'
+)
+_FORBIDDEN_OCR_IMPORT_RE = re.compile(
+    r'^\s*(?:import|from)\s+(?:pytesseract|easyocr|paddleocr|cv2|torch|onnxruntime)\b'
+)
+_HARDCODED_USER_PATH_RE = re.compile(
+    r'[A-Za-z]:[\\/]Users[\\/](?!<user>|<name>|example|test)[A-Za-z0-9._\-]+',
+    re.IGNORECASE,
+)
+_FORBIDDEN_PRIVATE_RE_IMPORT_RE = re.compile(
+    r'^\s*(?:'
+    r'(?:import|from)\s+(?:native\.)?(?:re_native_recipes|re_radar_recipes|re_scaleform[A-Za-z0-9_]*)\b'
+    r'|from\s+native\s+import\s+[^#\n]*\b(?:re_native_recipes|re_radar_recipes|re_scaleform[A-Za-z0-9_]*)\b'
+    r')'
+)
+
+_MEM_WRITE_EXTS = frozenset({'.py', '.cpp', '.c', '.h', '.hpp', '.ps1'})
+_USER_PATH_EXTS = frozenset({'.py', '.md', '.ps1', '.yml', '.yaml', '.json'})
+
+
+def _git(repo_root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ['git', '-C', str(repo_root), *args],
+        text=True,
+        capture_output=True,
+        encoding='utf-8',
+        errors='replace',
+        check=check,
+    )
+
+
+def _norm_rel(path: str) -> str:
+    return path.replace('\\', '/').lstrip('./')
+
+
+def _is_prod_python(rel: str) -> bool:
+    norm = _norm_rel(rel)
+    if not norm.endswith('.py'):
+        return False
+    if norm in ROOT_ENTRY_SCRIPTS:
+        return True
+    if norm.startswith('src/'):
+        return True
+    if norm.startswith('native/'):
+        name = Path(norm).name
+        if name.startswith('test_') or norm.startswith('native/tools/'):
+            return False
+        return True
+    return False
+
+
+def _is_scan_exempt(rel: str) -> bool:
+    norm = _norm_rel(rel)
+    if norm.startswith(('tests/', '.github/', 'native/tools/')):
+        return True
+    if norm == 'scripts/check_pr_hygiene.py':
+        return True
+    if norm.startswith('native/') and Path(norm).name.startswith('test_'):
+        return True
+    return False
+
+
+def _count_lines(text: str) -> int:
+    if not text:
+        return 0
+    return len(text.splitlines())
+
+
+def _diff_range(repo_root: Path, base: str, head: str) -> str:
+    probe = _git(repo_root, 'merge-base', base, head, check=False)
+    return f'{base}...{head}' if probe.returncode == 0 else f'{base}..{head}'
+
+
+def _collect_changed_files(repo_root: Path, diff_spec: str) -> list[tuple[str, str]]:
+    res = _git(repo_root, 'diff', '--name-status', diff_spec)
+    items: list[tuple[str, str]] = []
+    for line in res.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split('\t')
+        status = parts[0][0]
+        rel = parts[-1]
+        items.append((status, _norm_rel(rel)))
+    return items
+
+
+def _collect_added_lines(repo_root: Path, diff_spec: str, rel: str) -> list[str]:
+    res = _git(repo_root, 'diff', '--unified=0', diff_spec, '--', rel, check=False)
+    added: list[str] = []
+    for line in res.stdout.splitlines():
+        if line.startswith('+') and not line.startswith('+++'):
+            added.append(line[1:])
+    return added
+
+
+def _git_merge_base(repo_root: Path, base: str, head: str) -> str:
+    res = _git(repo_root, 'merge-base', base, head, check=False)
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip()
+    return base
+
+
+def _git_line_count(repo_root: Path, ref: str, rel: str) -> int | None:
+    res = _git(repo_root, 'show', f'{ref}:{rel}', check=False)
+    if res.returncode != 0:
+        return None
+    return _count_lines(res.stdout)
+
+
+def check_hygiene(
+    repo_root: Path,
+    base: str,
+    head: str,
+    *,
+    is_public: bool | None = None,
+) -> list[str]:
+    """Return a list of hygiene violation strings (empty when clean)."""
+    repo_root = repo_root.resolve()
+    if is_public is None:
+        is_public = not (repo_root / 'research.py').exists()
+
+    merge_base = _git_merge_base(repo_root, base, head)
+    diff_spec = _diff_range(repo_root, base, head)
+    changed = _collect_changed_files(repo_root, diff_spec)
+    changed_paths = {rel for status, rel in changed if status != 'D'}
+    changed_all = {rel for _, rel in changed}
+    violations: list[str] = []
+
+    # 1. Production Python 800-line ceiling and automatic legacy-file growth ratchet.
+    for status, rel in changed:
+        if status == 'D' or not _is_prod_python(rel):
+            continue
+        file_path = repo_root / rel
+        if head == 'HEAD' and file_path.is_file():
+            cur_lines = _count_lines(file_path.read_text(encoding='utf-8', errors='replace'))
+        else:
+            git_lines = _git_line_count(repo_root, head, rel)
+            if git_lines is not None:
+                cur_lines = git_lines
+            elif file_path.is_file():
+                cur_lines = _count_lines(file_path.read_text(encoding='utf-8', errors='replace'))
+            else:
+                continue
+        if cur_lines <= MAX_PROD_MODULE_LINES:
+            continue
+        base_lines = _git_line_count(repo_root, merge_base, rel)
+        if base_lines is not None and base_lines > MAX_PROD_MODULE_LINES:
+            if cur_lines > base_lines + LEGACY_GROWTH_TOLERANCE:
+                violations.append(
+                    f'[line-ratchet] {rel}: {cur_lines} lines grew by +{cur_lines - base_lines} over '
+                    f'legacy baseline {base_lines} (max +{LEGACY_GROWTH_TOLERANCE} net lines above '
+                    f'{MAX_PROD_MODULE_LINES}-line ceiling). Extract new logic into a helper module.'
+                )
+        else:
+            violations.append(
+                f'[line-limit] {rel}: {cur_lines} lines exceeds the {MAX_PROD_MODULE_LINES}-line ceiling. '
+                'Split cohesive helpers into a companion module.'
+            )
+
+    # 2. Bilingual English/Korean documentation pair sync.
+    for en_doc, ko_doc in BILINGUAL_DOC_PAIRS:
+        if not ((repo_root / en_doc).is_file() and (repo_root / ko_doc).is_file()):
+            continue
+        en_changed = en_doc in changed_all
+        ko_changed = ko_doc in changed_all
+        if en_changed and not ko_changed:
+            violations.append(f'[bilingual-docs] {en_doc} changed without companion {ko_doc}.')
+        elif ko_changed and not en_changed:
+            violations.append(f'[bilingual-docs] {ko_doc} changed without companion {en_doc}.')
+
+    # 3. Safety and hygiene scans on added lines.
+    for rel in sorted(changed_paths):
+        if _is_scan_exempt(rel):
+            continue
+        ext = Path(rel).suffix.lower()
+        added_lines = _collect_added_lines(repo_root, diff_spec, rel)
+        for line in added_lines:
+            if ext in _MEM_WRITE_EXTS and _FORBIDDEN_MEM_WRITE_RE.search(line):
+                violations.append(f'[read-only-violation] {rel}: forbidden memory-write API in added line: {line.strip()}')
+            if ext == '.py' and _FORBIDDEN_OCR_IMPORT_RE.search(line):
+                violations.append(f'[no-ocr-violation] {rel}: forbidden OCR/vision import in added line: {line.strip()}')
+            if ext in _USER_PATH_EXTS and _HARDCODED_USER_PATH_RE.search(line):
+                violations.append(f'[personal-path] {rel}: hardcoded Windows user path in added line: {line.strip()}')
+            if is_public and ext == '.py' and _FORBIDDEN_PRIVATE_RE_IMPORT_RE.search(line):
+                violations.append(f'[public-export-safety] {rel}: private RE import in added line: {line.strip()}')
+
+    return violations
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description='Check PR hygiene rules against a git diff.')
+    parser.add_argument('--base', required=True, help='Base git ref or commit SHA')
+    parser.add_argument('--head', default='HEAD', help='Head git ref or commit SHA')
+    parser.add_argument('--repo-root', default='.', help='Path to git repository root')
+    args = parser.parse_args(argv)
+
+    violations = check_hygiene(Path(args.repo_root), args.base, args.head)
+    if violations:
+        print(f'PR hygiene check failed with {len(violations)} violation(s):')
+        for v in violations:
+            print(f'  - {v}')
+        return 1
+    print(f'PR hygiene check passed ({args.base}..{args.head}).')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

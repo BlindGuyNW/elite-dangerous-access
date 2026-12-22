@@ -75,7 +75,7 @@ Python이나 개발 도구를 따로 설치할 필요가 없습니다.
 ## 핵심 단축키 한눈에 보기
 
 - **`/`:** 함선 대시보드 열기/닫기 (`F` 연료, `S` 보호막, `H` 선체·열, `P` 전력 배분, `G` 함선 시스템, `T` 표적, `N` 항법·FSD, `L` 위치·도킹, `C` 화물, `M` 미션, `W` 경고, `R` 통신, `A` 좌표, `I`/`K` 도움말).
-- **`왼쪽 Alt` 비행 즉시 읽기:** `S` 속도·근접 경고, `D` 목적지 거리·도달 시간, `H` 보호막·선체·열, `V` 한 줄 요약, `C` 3D 나침반·스쿠프 비콘, `G` 목적지 방향·각도, `R` 항로·FSD 준비, `M` 함선 메시지·손상 모듈, `O` 목표, `P` 행성 자세·고도, `A` 수평 유도음, `L` 도킹 패드 정렬, `T` 전투 표적·무기·하드포인트 상태, `B` 주변 항성·천체 및 3D 레이더 접촉.
+- **`왼쪽 Alt` 비행 즉시 읽기:** `S` 속도·근접 경고, `D` 목적지 거리·슈퍼크루즈 도달 시간 또는 다음 도약, `H` 보호막·선체·열, `V` 한 줄 요약, `C` 3D 나침반·스쿠프 비콘, `G` 목적지 방향·각도, `R` 항로 다음 성계·연료·FSD 준비, `M` 함선 메시지·손상 모듈, `O` 목표, `P` 행성 자세·고도, `A` 수평 유도음, `L` 도킹 패드 정렬, `T` 표적·무기·하드포인트 상태, `B` 주변 항성·천체 및 3D 레이더 접촉, `F` 가까운 항성 방향·연료 보충 상태, `E` 적대 표적 방향·거리.
 - **전역 제어:** `Ctrl + Alt + F9` 도움말, `Ctrl + Alt + F10` 마지막 안내 다시 듣기, `Ctrl + Alt + F11` 안내량 전환, `Ctrl + Alt + F12` 모드 중지(게임 유지).
 
 전체 키 배치, 초보자 성계 첫 비행, 단계별 미션 진행법은 [플레이어 튜토리얼](tutorial-kr.md)에서 확인할 수 있습니다.
@@ -109,9 +109,10 @@ Live 플레이 중 이 옵션을 켜 두시면 별도 업로더 프로그램을 
 
 ## 라이선스
 
-- **소스 코드:** **GNU GPL v3.0 이상 (`GPL-3.0-or-later`)**이 적용됩니다([LICENSE](LICENSE) 참고). 별도 CLA 없이 외부 기여를 환영합니다.
+- **소스 코드 및 네이티브 도우미:** **GNU GPL v3.0 이상 (`GPL-3.0-or-later`)**이 적용됩니다([LICENSE](LICENSE) 참고). 컴파일된 C++ 도우미(`elite-native-collector.exe`, `desktop-helper.exe`)의 완전한 대응 소스 코드는 https://github.com/sheldon-im/elite-dangerous-access 에 공개되어 있습니다(GPLv3 §6(d)). 별도 CLA 없이 외부 기여를 환영합니다.
+- **제3자 구성 요소 및 포터블 런타임:** 동봉된 Python 패키지(`prismatoid` MPL-2.0, `wxPython` LGPL-2.0-or-later with WxWindows-exception-3.1 및 `libcairo`/`WebView2Loader`, `synthizer` Unlicense, `numpy`/`OpenBLAS`/`LAPACK`, `cffi`, `pycparser`)와 독립형 CPython 3.11 런타임(`PSF-2.0`, OpenSSL, libffi, SQLite)의 상세 고지 사항은 [THIRD-PARTY-NOTICES-kr.md](THIRD-PARTY-NOTICES-kr.md) ([English](THIRD-PARTY-NOTICES.md))에서 확인할 수 있습니다.
 - **동봉 사운드스케이프 오디오:** `src/elite_access/assets/soundscape/`의 `.wav` 파일은 별도의 비상업적 출처 표기 조건이 적용됩니다([ATTRIBUTION.md](src/elite_access/assets/soundscape/ATTRIBUTION.md) 참고). 원하시는 `.wav` 파일로 자유롭게 교체할 수 있습니다.
-- **서드파티 라이브러리:** `vendor/nvda-controller`는 **LGPL 2.1**이 적용됩니다([NOTICE.md](vendor/nvda-controller/NOTICE.md) 참고).
+- **선택적 레거시 NVDA Controller Client:** `vendor/nvda-controller`(**LGPL 2.1**)는 선택적 레거시 폴백 경로입니다. 기본 음성 출력 백엔드는 Prism(`prismatoid`)이므로 NVDA DLL 및 소스 아카이브는 기본으로 동봉되지 않습니다([NOTICE.md](vendor/nvda-controller/NOTICE.md) 참고).
 
 ---
 

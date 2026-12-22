@@ -6,6 +6,8 @@ import re
 import time
 from types import SimpleNamespace
 
+from native.ui_root.formatters import is_mission_board_wait_snapshot
+
 from ..protocol import SpeechLease, SpeechMessage
 from .collector_loader import _root_hub_mod
 
@@ -31,6 +33,10 @@ class TransitionsMixin:
         if (getattr(prev_obs, 'root_class', None) != 'MainMenuApp'
                 or getattr(snapshot, 'root_class', None) != 'MainMenuApp'):
             return False
+        if (getattr(snapshot, 'control_name', None) is None
+                and getattr(snapshot, 'control_class', None) == 'MainMenuApp'
+                and getattr(prev_obs, 'control_class', None) != 'MainMenuApp'):
+            return True
         prev_cls = (getattr(prev_obs, 'control_class', None) or '').rsplit('::', 1)[-1]
         cur_cls = (getattr(snapshot, 'control_class', None) or '').rsplit('::', 1)[-1]
         if prev_cls != 'HMenuGlowButton' or cur_cls != 'HMenuGlowButton':
@@ -65,7 +71,7 @@ class TransitionsMixin:
             'screen_kind', 'root_class', 'section_name', 'popup_label',
             'control_name', 'control_class', 'texts', 'description',
             'slot_id', 'enabled', 'toggled', 'expanded',
-            'is_text_input', 'input_value', 'is_editing',
+            'is_text_input', 'input_value', 'is_editing', 'is_wait_state',
         ):
             if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
                 return False
@@ -82,7 +88,7 @@ class TransitionsMixin:
             'screen_kind', 'root_class', 'screen_label', 'section_name', 'section_label',
             'popup_label', 'control_name', 'control_class', 'texts', 'focused_index',
             'slot_id', 'enabled', 'toggled', 'expanded',
-            'is_text_input', 'input_value', 'is_editing',
+            'is_text_input', 'input_value', 'is_editing', 'is_wait_state',
         ):
             if getattr(prev_obs, attr, None) != getattr(snapshot, attr, None):
                 return False
@@ -235,14 +241,16 @@ class TransitionsMixin:
                 if isinstance(t, str) and t.strip()
             ]
             cur_is_zero_placeholder = ('0' in cur_txts[1:] and '/0' in cur_txts[1:])
-            if 'missioncategorybutton' in ctl_cls and not cur_is_zero_placeholder:
+            cur_is_wait = is_mission_board_wait_snapshot(snapshot)
+            if 'missioncategorybutton' in ctl_cls and not cur_is_zero_placeholder and not cur_is_wait:
                 if (prev_obs is not None
                         and getattr(prev_obs, 'root_class', None) == 'MissionBoardApp'):
                     prev_txts = [
                         t.strip() for t in (getattr(prev_obs, 'texts', ()) or ())
                         if isinstance(t, str) and t.strip()
                     ]
-                    if '0' in prev_txts[1:] and '/0' in prev_txts[1:]:
+                    prev_is_wait = is_mission_board_wait_snapshot(prev_obs)
+                    if prev_is_wait or ('0' in prev_txts[1:] and '/0' in prev_txts[1:]):
                         return True
                 mb_cached = getattr(last_ui_root, 'mission_board', None)
                 mb_cats = getattr(mb_cached, 'categories', ()) or ()
@@ -289,6 +297,7 @@ class TransitionsMixin:
                 if ti_changed:
                     self.publication_ready.set()
                 self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+                self._last_observed_reason = self._reason
                 return False
             if self._is_nav_distance_only_refresh(self._prev_announced, snapshot):
                 self._transition_candidate_sig = None
@@ -305,6 +314,7 @@ class TransitionsMixin:
                 if ti_changed:
                     self.publication_ready.set()
                 self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+                self._last_observed_reason = self._reason
                 return False
             baseline = self._prev_announced if self._prev_announced is not None else self._current_snapshot
             mb_hydrating = self._needs_mission_board_entry_hydrate(baseline, snapshot)
@@ -339,6 +349,7 @@ class TransitionsMixin:
             if ti_changed:
                 self.publication_ready.set()
             self._reason, self._error_type = f'ui_focus:{snapshot.screen_kind}', None
+            self._last_observed_reason = self._reason
             is_outf = getattr(snapshot, 'root_class', None) == 'Outfitting3App'
             intra_outf_return = bool(is_outf and self._prev_announced is None and self._outfitting_header_announced)
             prev_for_format = (
