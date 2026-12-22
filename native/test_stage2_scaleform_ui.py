@@ -670,7 +670,9 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
             ('Steel Menhir', 26, 'megaship', '메가쉽'),
             ("Pilots' Memorial", 5, None, None),
             ('Nav Beacon', 21, None, None),
-            ('Orna', 29, None, None),
+            ('Hollatja', 0, 'star system', '성계'),
+            ('Orna', 29, 'star system', '성계'),
+            ('Dromi', 48, 'star system', '성계'),
             ('Future place', 999, None, None),
         )
         for lang in ('en', 'ko'):

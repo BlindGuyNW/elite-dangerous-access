@@ -16,9 +16,11 @@ from native.scaleform.models import UIReadAborted, UISessionCache
 
 # LocationRow._data.type is an icon number. Build b1e9c86c picks it from the location type in the
 # function at RVA 0x4700370. Its case order matches the $TDType_* names chosen at RVA 0x2b0a0xx.
-# Left out on purpose: 5 and 13 cover several kinds of place, 0, 29 and 48 are star systems (their
-# distance is in Ly), and 21, 23 and 24 are places whose row name already says what they are.
+# Left out on purpose: 5 and 13 cover several kinds of place, and 21, 23 and 24 are places whose row
+# name already says what they are. Star systems are named because only "Ly" set them apart from the
+# star of the current system, and a system out of range shows "EXCESS MASS" with no distance.
 _LOCATION_TYPES: dict[int, tuple[str, str]] = {
+    0: ('성계', 'star system'),
     1: ('항성', 'star'),
     2: ('행성 또는 위성', 'planet or moon'),
     3: ('소행성 벨트', 'asteroid belt'),
@@ -35,10 +37,12 @@ _LOCATION_TYPES: dict[int, tuple[str, str]] = {
     26: ('메가쉽', 'megaship'),
     27: ('시설', 'installation'),
     28: ('착륙 가능한 행성 또는 위성', 'landable planet or moon'),
+    29: ('성계', 'star system'),
     32: ('함대 항공모함', 'fleet carrier'),
     44: ('함대 항공모함', 'fleet carrier'),
     46: ('정착지', 'settlement'),
     47: ('정착지', 'settlement'),
+    48: ('성계', 'star system'),
     49: ('비행대대 항공모함', 'squadron carrier'),
     50: ('비행대대 항공모함', 'squadron carrier'),
     51: ('도데카헤드론 스테이션', 'dodecahedron station'),
