@@ -198,6 +198,7 @@ class DashboardKeyGate:
             self._suppressed_vks.clear()
             self._held_flight_repeat_vks.clear()
             self._flight_repeat_active = False
+            self._line_reader_active = False
             self._boost_override_until = 0.0
         if was_open:
             self.commands.put('force_close')
