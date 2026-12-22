@@ -43,14 +43,27 @@ def _light_years(a: dict | None, b: dict) -> float | None:
     return distance if math.isfinite(distance) and distance > 0.0 else None
 
 
+def _is_locked(nav_target: Any) -> bool:
+    locked_id = getattr(nav_target, 'locked_target_id', None)
+    return type(locked_id) is int and locked_id >= 0
+
+
+def _is_cleared(nav_target: Any) -> bool:
+    """True when game memory lists this system's targets and none of them is locked."""
+    count = getattr(nav_target, 'system_target_count', 0)
+    return (type(count) is int and count > 0 and not _is_locked(nav_target)
+            and not _text(getattr(nav_target, 'target_name', '')))
+
+
 def resolve_destination(
     nav_target: Any, status_destination: Any, nav_route: Any, current_system: str | None,
 ) -> Destination | None:
     """Name the locked destination, using the official files when game memory gives only its address."""
+    if _is_cleared(nav_target):
+        return None  # Status.json can still hold the destination that was just cleared.
     status = status_destination if isinstance(status_destination, dict) else {}
     name, system = '', None
-    locked_id = getattr(nav_target, 'locked_target_id', -1)
-    if type(locked_id) is int and locked_id >= 0:
+    if _is_locked(nav_target):
         name = _text(getattr(nav_target, 'target_name', ''))
         address = getattr(nav_target, 'body_address', 0)
         if type(address) is int and address > 0:
@@ -68,14 +81,21 @@ def resolve_destination(
     if hop_name and current_system and hop_name.casefold() != current_system.casefold():
         here = next((e for e in entries if _text(e.get('StarSystem')).casefold() == current_system.casefold()), None)
         return Destination(name or hop_name, True, _light_years(here, hop))
+    name = name or hop_name
     return Destination(name) if name else None
 
 
-def _read_status_destination(path: Path | None) -> tuple[bool, dict | None]:
-    """Return whether Status.json could be read, and its Destination."""
+def _read_status_destination(worker: Any) -> tuple[bool, dict | None]:
+    """Return whether Status.json could be read, and its Destination. An unchanged file is not read again."""
+    path = getattr(worker, '_status_json_path', None)
     if path is None:
         return False, None
     try:
+        stat = Path(path).stat()
+        key = (str(path), stat.st_mtime_ns, stat.st_size)
+        cached = getattr(worker, '_status_destination_cache', None)
+        if cached is not None and cached[0] == key:
+            return True, cached[1]
         raw = Path(path).read_bytes()
         data = json.loads(raw.decode('utf-8-sig')) if 0 < len(raw) <= _MAX_STATUS_BYTES else None
     except (OSError, ValueError):
@@ -83,19 +103,22 @@ def _read_status_destination(path: Path | None) -> tuple[bool, dict | None]:
     if not isinstance(data, dict):
         return False, None
     destination = data.get('Destination')
-    return True, destination if isinstance(destination, dict) else None
+    destination = destination if isinstance(destination, dict) else None
+    worker._status_destination_cache = (key, destination)
+    return True, destination
 
 
 def current_destination(worker: Any) -> tuple[Destination | None, bool]:
-    """Return the worker's destination, and whether any source could have told us of one."""
+    """Return the worker's destination, and whether None really means that there is none."""
     ship = worker._latest_ship_state_snapshot()
     nav_target = getattr(ship, 'nav_target', None) if ship is not None else None
-    readable, status = _read_status_destination(getattr(worker, '_status_json_path', None))
+    readable, status = _read_status_destination(worker)
     snapshot = getattr(getattr(worker, 'engine', None), 'companion_snapshot', None)
     route = snapshot('NavRoute') if callable(snapshot) else None
     system = worker._read_valid_state('location.system')
     destination = resolve_destination(nav_target, status, route, system if isinstance(system, str) else None)
-    return destination, nav_target is not None or readable
+    # A locked destination that cannot be named is unknown, not absent.
+    return destination, (nav_target is not None or readable) and (destination is not None or not _is_locked(nav_target))
 
 
 def format_destination_readout(

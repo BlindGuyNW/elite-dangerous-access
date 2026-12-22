@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from elite_access.combat_survival_monitor import CombatSurvivalMonitor
 from elite_access.destination import (
@@ -27,8 +28,8 @@ STATION_TARGETED = HudTelemetrySnapshot(
 )
 
 
-def _nav(address=OTEGINE, name='', locked=12029):
-    return SimpleNamespace(locked_target_id=locked, target_name=name, body_address=address)
+def _nav(address=OTEGINE, name='', locked=12029, count=85):
+    return SimpleNamespace(locked_target_id=locked, target_name=name, body_address=address, system_target_count=count)
 
 
 class ResolveDestinationTests(unittest.TestCase):
@@ -45,6 +46,15 @@ class ResolveDestinationTests(unittest.TestCase):
         here = _nav(address=(40 << 55) | ORNA)
         self.assertEqual(resolve_destination(here, old, ROUTE, 'Orna'), Destination('Fuzong Base'))
         self.assertEqual(resolve_destination(_nav(address=0, name='Mawson Dock'), old, None, 'Orna').name, 'Mawson Dock')
+
+    def test_cleared_destination_is_gone_before_the_status_file_catches_up(self):
+        old = {'System': ORNA, 'Body': 40, 'Name': 'Fuzong Base'}
+        self.assertIsNone(resolve_destination(_nav(locked=-1, address=0), old, ROUTE, 'Orna'))
+        # Without a target list, memory cannot say that nothing is locked.
+        self.assertEqual(resolve_destination(_nav(locked=-1, address=0, count=0), old, ROUTE, 'Orna').name, 'Fuzong Base')
+
+    def test_route_name_is_kept_while_the_current_system_is_unknown(self):
+        self.assertEqual(resolve_destination(_nav(), None, ROUTE, None), Destination('Otegine'))
 
     def test_status_file_alone_works_and_arrival_is_not_a_next_jump(self):
         status = {'System': OTEGINE, 'Body': 0, 'Name': 'Otegine'}
@@ -114,6 +124,30 @@ class WorkerDestinationTests(unittest.TestCase):
                 build_destination_readout(worker, STATION_TARGETED, supercruise=False, receding=False),
                 'Next jump, Otegine, 4.49 light years',
             )
+
+    def test_every_key_agrees_that_a_cleared_destination_is_gone(self):
+        worker = self._worker(_nav(locked=-1, address=0))
+        worker.query_data_flow = lambda _domain: SimpleNamespace(destination_name='Fuzong Base')
+        self.assertIsNone(worker._recent_destination_name())
+        with use_language('en'):
+            self.assertEqual(
+                build_destination_readout(worker, STATION_TARGETED, supercruise=False, receding=False), 'No destination',
+            )
+        # A locked place that no source can name is unknown, not absent.
+        worker = self._worker(_nav(address=12345))
+        self.assertEqual(current_destination(worker), (None, False))
+
+    def test_unchanged_status_file_is_read_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'Status.json'
+            path.write_text(json.dumps({'Destination': {'System': ORNA, 'Name': 'Fuzong Base'}}), encoding='utf-8')
+            worker = self._worker(None, path)
+            with patch.object(Path, 'read_bytes', autospec=True, side_effect=Path.read_bytes) as read:
+                for _ in range(3):
+                    self.assertEqual(current_destination(worker)[0], Destination('Fuzong Base'))
+                self.assertEqual(read.call_count, 1)
+                path.write_text(json.dumps({'Destination': {'System': ORNA, 'Name': 'Schouten Hope'}}), encoding='utf-8')
+                self.assertEqual(current_destination(worker)[0], Destination('Schouten Hope'))
 
     def test_status_file_is_optional_and_bad_files_are_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
