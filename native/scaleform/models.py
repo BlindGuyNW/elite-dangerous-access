@@ -299,6 +299,7 @@ class HudTelemetrySnapshot:
     target_name: str | None = None
     target_type: str | None = None
     target_distance: str | None = None
+    cruise_name: str | None = None
     cruise_distance: str | None = None
     cruise_speed: str | None = None
     cruise_alignment: str | None = None
@@ -331,6 +332,7 @@ class HudTelemetrySnapshot:
             'target_name': self.target_name,
             'target_type': self.target_type,
             'target_distance': self.target_distance,
+            'cruise_name': self.cruise_name,
             'cruise_distance': self.cruise_distance,
             'cruise_speed': self.cruise_speed,
             'cruise_alignment': self.cruise_alignment,
