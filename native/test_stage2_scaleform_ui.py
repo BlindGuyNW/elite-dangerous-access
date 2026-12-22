@@ -3540,6 +3540,411 @@ class Part3Stage2RootsAndExtractorsTests(unittest.TestCase):
                 buy_btn = format_ui_focus(s_buy, prev_obs=s1)
                 self.assertEqual(buy_btn, 'Fish, Buy, 1 / 26, 461 Cr')
 
+    def test_map_bookmark_panel_hydration_empty_count_button_and_panel_chrome(self):
+        # 1. Hydrating panelsViewStack -> BookmarkListPanelComponent with empty bookmarkList & hidden emptyState
+        def _make_bm_graph(*, empty_visible=False, rows=(), focus_on='panelsViewStack', use_bm_cls=True,
+                           empty_title='No bookmarks', empty_desc='Save a system to find it quickly.'):
+            nodes = {
+                0x01: _n(0x01, 'leftHandPanel'),
+                0x02: _n(0x02, 'panelsViewStack'),
+                0x03: _n(0x03, 'bmListPanel'),
+                0x04: _n(0x04, 'bookmarkList'),
+                0x05: _n(0x05, 'emptyState', visible=empty_visible),
+                0x06: _n(0x06, 'emptyTitle', kind='text'),
+                0x07: _n(0x07, 'emptyDescription', kind='text'),
+            }
+            objs = {
+                0x01: _o(0x01, 'map.components::LeftHandPanel', values={'_isChildFocused': True}),
+                0x02: _o(0x02, 'core.components::ViewStack',
+                         values={'_visibleIndex': 0, '_isFocused': focus_on == 'panelsViewStack',
+                                 '_isChildFocused': focus_on != 'panelsViewStack'}),
+                0x03: _o(0x03, 'map.components::BookmarkListPanelComponent',
+                         values={'_isFocused': focus_on == 'bmListPanel',
+                                 '_isChildFocused': focus_on in ('bookmarkList', 'row0')}),
+                0x04: _o(0x04, 'core.components::VMenu',
+                         values={'_isFocused': focus_on == 'bookmarkList',
+                                 '_isChildFocused': focus_on == 'row0'}),
+                0x05: _o(0x05, 'core.components::VBox',
+                         values={'includeInLayoutAndVisible': empty_visible}),
+            }
+            row_nodes = []
+            children = {
+                0x01: [nodes[0x02]],
+                0x02: [nodes[0x03]],
+                0x03: [nodes[0x04], nodes[0x05]],
+                0x05: [nodes[0x06], nodes[0x07]],
+            }
+            texts = {0x06: empty_title, 0x07: empty_desc}
+            for idx, rlabel in enumerate(rows):
+                rn_addr = 0x20 + idx * 2
+                rt_addr = rn_addr + 1
+                nodes[rn_addr] = _n(rn_addr, f'row{idx}')
+                nodes[rt_addr] = _n(rt_addr, 'labelField', kind='text')
+                objs[rn_addr] = _o(
+                    rn_addr,
+                    'map.components::BookmarkButton' if use_bm_cls else 'core.components::Box',
+                    values={'_isFocused': (focus_on == 'row0' and idx == 0)},
+                )
+                children[rn_addr] = [nodes[rt_addr]]
+                texts[rt_addr] = rlabel
+                row_nodes.append(nodes[rn_addr])
+            children[0x04] = row_nodes
+            return _FakeGraph(nodes, objs, children, texts), nodes
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # Scenario 1: Hydrating empty bookmarkList with hidden emptyState -> is_wait_state=True, no fake 'No items'.
+                g_hyd, n_hyd = _make_bm_graph(empty_visible=False, rows=(), focus_on='panelsViewStack')
+                hit_hyd = _walk_focus_tree(g_hyd, n_hyd[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_hyd)
+                self.assertTrue(hit_hyd['is_wait_state'])
+                self.assertEqual(hit_hyd['texts'], ())
+                self.assertNotIn('항목 없음', hit_hyd['texts'])
+                self.assertNotIn('No items', hit_hyd['texts'])
+
+                # Scenario 1b: read_active_ui_focus preserves is_wait_state=True snapshot instead of dropping it to None.
+                map_root = _o(0x50, 'MapUIApp')
+                chosen = (2, 'MapUIApp', 'map_ui', ROOT_PRIORITY['MapUIApp'][2], g_hyd, {'root': '0x50'}, map_root)
+                fake_sess = SimpleNamespace(
+                    game={'pid': 1}, build_id=BUILD_ID, module_base=0x1000, supports_fast_packet=False,
+                    begin=lambda *a, **k: None,
+                )
+                fake_end = {'validated': True, 'identity_and_file_verified_at_end': True, 'elapsed_ms': 1}
+                with (
+                    patch('native.scaleform.focus.identity_key', return_value=(1,)),
+                    patch('native.scaleform.focus._select_active_root', return_value=chosen),
+                    patch('native.scaleform.focus._read_focus_via_focus_manager', return_value=hit_hyd),
+                    patch('native.scaleform.focus._finish_packet', return_value=fake_end),
+                ):
+                    snap = read_active_ui_focus(fake_sess, game={'pid': 1}, gui_focus=6)
+                self.assertIsNotNone(snap)
+                self.assertTrue(snap.is_wait_state)
+                self.assertEqual(snap.texts, ())
+
+                # Scenario 2: Visible emptyState -> real emptyTitle / emptyDescription, is_wait_state=False.
+                g_empty, n_empty = _make_bm_graph(empty_visible=True, rows=(), focus_on='panelsViewStack')
+                hit_empty = _walk_focus_tree(g_empty, n_empty[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_empty)
+                self.assertFalse(hit_empty['is_wait_state'])
+                self.assertEqual(hit_empty['texts'], ('No bookmarks', 'Save a system to find it quickly.'))
+
+                # Scenario 3: Populated bookmarkList (plural & singular) with container focus -> count + press-Down cue.
+                g_pop2, n_pop2 = _make_bm_graph(empty_visible=False, rows=('Sol', 'Achenar'), focus_on='panelsViewStack')
+                hit_pop2 = _walk_focus_tree(g_pop2, n_pop2[0x01], root_class='MapUIApp')
+                self.assertFalse(hit_pop2['is_wait_state'])
+                expected_2 = '북마크 2개, 아래 키로 선택' if lang == 'ko' else '2 bookmarks, press Down to select'
+                self.assertEqual(hit_pop2['texts'], (expected_2,))
+
+                g_pop1, n_pop1 = _make_bm_graph(empty_visible=False, rows=('Sol',), focus_on='bookmarkList', use_bm_cls=False)
+                hit_pop1 = _walk_focus_tree(g_pop1, n_pop1[0x01], root_class='MapUIApp')
+                self.assertFalse(hit_pop1['is_wait_state'])
+                expected_1 = '북마크 1개, 아래 키로 선택' if lang == 'ko' else '1 bookmark, press Down to select'
+                self.assertEqual(hit_pop1['texts'], (expected_1,))
+
+                # Scenario 4: Focused BookmarkButton preserves its own label and does not overwrite with count cue.
+                g_btn, n_btn = _make_bm_graph(empty_visible=False, rows=('Sol', 'Achenar'), focus_on='row0')
+                hit_btn = _walk_focus_tree(g_btn, n_btn[0x01], root_class='MapUIApp')
+                self.assertFalse(hit_btn['is_wait_state'])
+                self.assertEqual(hit_btn['texts'], ('Sol',))
+
+                # Scenario 5: Unrelated empty container under leftHandPanel / rightHandPanel never fabricates 'No items'.
+                for panel_name, panel_cls in (('leftHandPanel', 'LeftHandPanel'), ('rightHandPanel', 'RightHandPanel')):
+                    u_nodes = {0x01: _n(0x01, panel_name), 0x02: _n(0x02, 'emptyHolder')}
+                    u_objs = {
+                        0x01: _o(0x01, f'map.components::{panel_cls}', values={'_isChildFocused': True}),
+                        0x02: _o(0x02, 'core.components::VMenu', values={'_isFocused': True}),
+                    }
+                    u_graph = _FakeGraph(u_nodes, u_objs, {0x01: [u_nodes[0x02]], 0x02: []}, {})
+                    u_hit = _walk_focus_tree(u_graph, u_nodes[0x01], root_class='MapUIApp')
+                    self.assertIsNotNone(u_hit)
+                    self.assertFalse(u_hit['is_wait_state'])
+                    self.assertEqual(u_hit['texts'], ())
+
+    def test_map_bookmark_panel_hardening_bfs_truncation_budget_and_popup_guard(self):
+        from native.scaleform.screens import map_ui as map_ui_mod
+
+        skip_names = (
+            'vScrollbar', 'backgroundIconAsset', 'lhsHeader', 'emptyState',
+            'background', 'track', 'thumb', 'hitBox',
+        )
+
+        def _make_list_panel_graph(*, pre_skip=0, row_count=0, row_cls='map.components::BookmarkButton',
+                                   with_row_text=True, focus_on='bookmarkList'):
+            nodes = {
+                0x01: _n(0x01, 'leftHandPanel'),
+                0x02: _n(0x02, 'panelsViewStack'),
+                0x03: _n(0x03, 'bmListPanel'),
+                0x04: _n(0x04, 'bookmarkList'),
+            }
+            objs = {
+                0x01: _o(0x01, 'map.components::LeftHandPanel', values={'_isChildFocused': True}),
+                0x02: _o(0x02, 'core.components::ViewStack',
+                         values={'_visibleIndex': 0, '_isFocused': False, '_isChildFocused': True}),
+                0x03: _o(0x03, 'map.components::BookmarkListPanelComponent',
+                         values={'_isFocused': False, '_isChildFocused': True}),
+                0x04: _o(0x04, 'core.components::VMenu',
+                         values={'_isFocused': focus_on == 'bookmarkList', '_isChildFocused': False}),
+            }
+            children = {0x01: [nodes[0x02]], 0x02: [nodes[0x03]], 0x03: [nodes[0x04]]}
+            texts = {}
+            list_children = []
+            for i in range(pre_skip):
+                addr = 0x100 + i
+                nodes[addr] = _n(addr, skip_names[i % len(skip_names)])
+                objs[addr] = _o(addr, 'core.components::Box')
+                list_children.append(nodes[addr])
+            for i in range(row_count):
+                r_addr = 0x200 + i * 2
+                t_addr = r_addr + 1
+                nodes[r_addr] = _n(r_addr, f'row{i}')
+                objs[r_addr] = _o(r_addr, row_cls)
+                if with_row_text:
+                    nodes[t_addr] = _n(t_addr, 'labelField', kind='text')
+                    children[r_addr] = [nodes[t_addr]]
+                    texts[t_addr] = f'Bookmark {i}'
+                else:
+                    children[r_addr] = []
+                list_children.append(nodes[r_addr])
+            children[0x04] = list_children
+            return _FakeGraph(nodes, objs, children, texts), nodes
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # (a) >20 skipped chrome children before BookmarkButton rows do not exhaust max_nodes=48.
+                g_skip, n_skip = _make_list_panel_graph(pre_skip=24, row_count=4)
+                self.assertEqual(
+                    map_ui_mod._count_visible_bookmark_rows(g_skip, n_skip[0x04], None, max_nodes=48, max_depth=3),
+                    (4, False),
+                )
+                hit_skip = _walk_focus_tree(g_skip, n_skip[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_skip)
+                self.assertFalse(hit_skip['is_wait_state'])
+                exp_skip = '북마크 4개, 아래 키로 선택' if lang == 'ko' else '4 bookmarks, press Down to select'
+                self.assertEqual(hit_skip['texts'], (exp_skip,))
+
+                # (b) >32 visible BookmarkButton rows sets truncated=True and announces 32+.
+                g_trunc, n_trunc = _make_list_panel_graph(row_count=35)
+                self.assertEqual(
+                    map_ui_mod._count_visible_bookmark_rows(g_trunc, n_trunc[0x04], None, max_nodes=48, max_depth=3),
+                    (32, True),
+                )
+                hit_trunc = _walk_focus_tree(g_trunc, n_trunc[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_trunc)
+                self.assertFalse(hit_trunc['is_wait_state'])
+                exp_trunc = '북마크 32개 이상, 아래 키로 선택' if lang == 'ko' else '32+ bookmarks, press Down to select'
+                self.assertEqual(hit_trunc['texts'], (exp_trunc,))
+
+                # (c) Fallback non-BookmarkButton containers stay strictly bounded to <= max_nodes (12 x 4 = 48).
+                real_collect = map_ui_mod._collect_named_texts
+                for with_text, exp_count in ((False, 0), (True, 12)):
+                    g_fb, n_fb = _make_list_panel_graph(
+                        row_count=15, row_cls='core.components::Box', with_row_text=with_text,
+                    )
+                    calls = []
+
+                    def _spy_collect(graph, node, *, max_nodes=48, _calls=calls, _real=real_collect):
+                        _calls.append((node['address'], max_nodes))
+                        return _real(graph, node, max_nodes=max_nodes)
+
+                    with patch.object(map_ui_mod, '_collect_named_texts', side_effect=_spy_collect):
+                        res = map_ui_mod._count_visible_bookmark_rows(
+                            g_fb, n_fb[0x04], None, max_nodes=48, max_depth=3,
+                        )
+                    self.assertEqual(res, (exp_count, True))
+                    self.assertEqual(len(calls), 12)
+                    self.assertTrue(all(m == 4 for _, m in calls))
+                    self.assertLessEqual(sum(m for _, m in calls), 48)
+                    if with_text:
+                        hit_fb = _walk_focus_tree(g_fb, n_fb[0x01], root_class='MapUIApp')
+                        self.assertFalse(hit_fb['is_wait_state'])
+                        exp_fb = '북마크 12개 이상, 아래 키로 선택' if lang == 'ko' else '12+ bookmarks, press Down to select'
+                        self.assertEqual(hit_fb['texts'], (exp_fb,))
+
+                # (d1) BookmarkManagementPopup with empty bookmarkList child keeps popup text and is_wait_state=False.
+                p_nodes = {
+                    0x01: _n(0x01, 'content'),
+                    0x02: _n(0x02, 'bookmarkManagementPopup'),
+                    0x03: _n(0x03, 'tabToolTip', kind='text'),
+                    0x04: _n(0x04, 'bookmarkList'),
+                }
+                p_objs = {
+                    0x01: _o(0x01, 'components::Content', values={'_isChildFocused': True}),
+                    0x02: _o(0x02, 'map.popups::BookmarkManagementPopup', values={'_isChildFocused': True}),
+                    0x04: _o(0x04, 'core.components::VMenu', values={'_isFocused': True}),
+                }
+                p_graph = _FakeGraph(
+                    p_nodes, p_objs,
+                    {0x01: [p_nodes[0x02]], 0x02: [p_nodes[0x03], p_nodes[0x04]], 0x04: []},
+                    {0x03: 'Manage Bookmarks'},
+                )
+                p_hit = _walk_focus_tree(p_graph, p_nodes[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(p_hit)
+                self.assertEqual(p_hit['popup_label'], POPUP_LABELS['BookmarkManagementPopup'])
+                self.assertFalse(p_hit['is_wait_state'])
+                self.assertEqual(p_hit['texts'], ('Manage Bookmarks',))
+
+                # (d2) Differently-named VMenu ('filterMenu') under BookmarkListPanelComponent is not overwritten.
+                f_nodes = {
+                    0x01: _n(0x01, 'leftHandPanel'),
+                    0x02: _n(0x02, 'panelsViewStack'),
+                    0x03: _n(0x03, 'bmListPanel'),
+                    0x04: _n(0x04, 'bookmarkList'),
+                    0x05: _n(0x05, 'row0'),
+                    0x06: _n(0x06, 'labelField', kind='text'),
+                    0x07: _n(0x07, 'filterMenu'),
+                    0x08: _n(0x08, 'labelField', kind='text'),
+                }
+                f_objs = {
+                    0x01: _o(0x01, 'map.components::LeftHandPanel', values={'_isChildFocused': True}),
+                    0x02: _o(0x02, 'core.components::ViewStack', values={'_visibleIndex': 0, '_isChildFocused': True}),
+                    0x03: _o(0x03, 'map.components::BookmarkListPanelComponent', values={'_isChildFocused': True}),
+                    0x04: _o(0x04, 'core.components::VMenu', values={'_isFocused': False}),
+                    0x05: _o(0x05, 'map.components::BookmarkButton'),
+                    0x07: _o(0x07, 'core.components::VMenu', values={'_isFocused': True}),
+                }
+                f_graph = _FakeGraph(
+                    f_nodes, f_objs,
+                    {
+                        0x01: [f_nodes[0x02]], 0x02: [f_nodes[0x03]],
+                        0x03: [f_nodes[0x04], f_nodes[0x07]],
+                        0x04: [f_nodes[0x05]], 0x05: [f_nodes[0x06]], 0x07: [f_nodes[0x08]],
+                    },
+                    {0x06: 'Sol', 0x08: 'All bookmarks'},
+                )
+                f_hit = _walk_focus_tree(f_graph, f_nodes[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(f_hit)
+                self.assertFalse(f_hit['is_wait_state'])
+                self.assertEqual(f_hit['texts'], ('All bookmarks',))
+
+    def test_map_bookmark_panel_tolerates_builtin_sprite_traits_and_filters_fallback_rows(self):
+        from native.scaleform.screens import map_ui as map_ui_mod
+
+        class _BuiltinTraitsGraph(_FakeGraph):
+            def class_name(self, obj):
+                if obj['class'] is None:
+                    raise ValueError('classname_traits_type_unverified')
+                return obj['class']
+
+        skip_names = (
+            'vScrollbar', 'backgroundIconAsset', 'lhsHeader', 'emptyState',
+            'background', 'track', 'thumb', 'hitBox',
+        )
+
+        def _make_sprite_graph(*, panel_cls, rows, focus_on='bookmarkList'):
+            nodes = {
+                0x01: _n(0x01, 'leftHandPanel'),
+                0x02: _n(0x02, 'panelsViewStack'),
+                0x03: _n(0x03, 'bmListPanel'),
+                0x04: _n(0x04, 'bookmarkList'),
+                0x05: _n(0x05, '_content'),
+            }
+            objs = {
+                0x01: _o(0x01, 'map.components::LeftHandPanel', values={'_isChildFocused': True}),
+                0x02: _o(0x02, 'core.components::ViewStack',
+                         values={'_visibleIndex': 0, '_isFocused': focus_on == 'panelsViewStack',
+                                 '_isChildFocused': focus_on != 'panelsViewStack'}),
+                0x03: _o(0x03, panel_cls,
+                         values={'_isFocused': False, '_isChildFocused': focus_on == 'bookmarkList'}),
+                0x04: _o(0x04, 'core.components::VMenu',
+                         values={'_isFocused': focus_on == 'bookmarkList', '_isChildFocused': False}),
+                0x05: _o(0x05, None),  # built-in Flash Sprite raising classname_traits_type_unverified
+            }
+            children = {
+                0x01: [nodes[0x02]],
+                0x02: [nodes[0x03]],
+                0x03: [nodes[0x04]],
+                0x04: [nodes[0x05]],
+            }
+            texts = {}
+            row_nodes = []
+            for idx, rlabel in enumerate(rows):
+                r_addr = 0x20 + idx * 2
+                t_addr = r_addr + 1
+                nodes[r_addr] = _n(r_addr, f'row{idx}')
+                nodes[t_addr] = _n(t_addr, 'labelField', kind='text')
+                objs[r_addr] = _o(r_addr, 'map.components::BookmarkButton')
+                children[r_addr] = [nodes[t_addr]]
+                texts[t_addr] = rlabel
+                row_nodes.append(nodes[r_addr])
+            children[0x05] = row_nodes
+            return _BuiltinTraitsGraph(nodes, objs, children, texts), nodes
+
+        for lang in ('ko', 'en'):
+            with self.subTest(lang=lang), use_language(lang):
+                # (a1) Built-in Flash Sprite wrapper inside bookmarkList does not raise and counts BookmarkButton rows.
+                g_bm2, n_bm2 = _make_sprite_graph(
+                    panel_cls='map.components::BookmarkListPanelComponent',
+                    rows=('Sol', 'Achenar'),
+                    focus_on='bookmarkList',
+                )
+                self.assertEqual(map_ui_mod._count_visible_bookmark_rows(g_bm2, n_bm2[0x04], None), (2, False))
+                hit_bm2 = _walk_focus_tree(g_bm2, n_bm2[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_bm2)
+                self.assertFalse(hit_bm2['is_wait_state'])
+                exp_2 = '북마크 2개, 아래 키로 선택' if lang == 'ko' else '2 bookmarks, press Down to select'
+                self.assertEqual(hit_bm2['texts'], (exp_2,))
+
+                # (a2) Built-in Flash Sprite child inside panelsViewStack wrapping bookmarkList + Sprite + BookmarkButton.
+                g_vs1, n_vs1 = _make_sprite_graph(
+                    panel_cls=None,
+                    rows=('Sol',),
+                    focus_on='panelsViewStack',
+                )
+                hit_vs1 = _walk_focus_tree(g_vs1, n_vs1[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_vs1)
+                self.assertFalse(hit_vs1['is_wait_state'])
+                exp_1 = '북마크 1개, 아래 키로 선택' if lang == 'ko' else '1 bookmark, press Down to select'
+                self.assertEqual(hit_vs1['texts'], (exp_1,))
+
+                # (b) >32 skipped chrome children ahead of non-BookmarkButton fallback rows still detects rows and truncates >12.
+                fb_nodes = {
+                    0x01: _n(0x01, 'leftHandPanel'),
+                    0x02: _n(0x02, 'panelsViewStack'),
+                    0x03: _n(0x03, 'bmListPanel'),
+                    0x04: _n(0x04, 'bookmarkList'),
+                }
+                fb_objs = {
+                    0x01: _o(0x01, 'map.components::LeftHandPanel', values={'_isChildFocused': True}),
+                    0x02: _o(0x02, 'core.components::ViewStack',
+                             values={'_visibleIndex': 0, '_isFocused': False, '_isChildFocused': True}),
+                    0x03: _o(0x03, 'map.components::BookmarkListPanelComponent',
+                             values={'_isFocused': False, '_isChildFocused': True}),
+                    0x04: _o(0x04, 'core.components::VMenu',
+                             values={'_isFocused': True, '_isChildFocused': False}),
+                }
+                fb_children = {0x01: [fb_nodes[0x02]], 0x02: [fb_nodes[0x03]], 0x03: [fb_nodes[0x04]]}
+                fb_texts = {}
+                list_children = []
+                for i in range(36):
+                    addr = 0x100 + i
+                    fb_nodes[addr] = _n(addr, skip_names[i % len(skip_names)])
+                    fb_objs[addr] = _o(addr, 'core.components::Box')
+                    list_children.append(fb_nodes[addr])
+                for i in range(15):
+                    r_addr = 0x200 + i * 2
+                    t_addr = r_addr + 1
+                    fb_nodes[r_addr] = _n(r_addr, f'row{i}')
+                    fb_nodes[t_addr] = _n(t_addr, 'labelField', kind='text')
+                    fb_objs[r_addr] = _o(r_addr, 'core.components::Box')
+                    fb_children[r_addr] = [fb_nodes[t_addr]]
+                    fb_texts[t_addr] = f'Bookmark {i}'
+                    list_children.append(fb_nodes[r_addr])
+                fb_children[0x04] = list_children
+                g_fb = _FakeGraph(fb_nodes, fb_objs, fb_children, fb_texts)
+
+                visible_rows = map_ui_mod._visible_row_children(g_fb, fb_nodes[0x04])
+                self.assertEqual(len(visible_rows), 15)
+                self.assertEqual(visible_rows[0]['name'], 'row0')
+                self.assertEqual(
+                    map_ui_mod._count_visible_bookmark_rows(g_fb, fb_nodes[0x04], None, max_nodes=48, max_depth=3),
+                    (12, True),
+                )
+                hit_fb = _walk_focus_tree(g_fb, fb_nodes[0x01], root_class='MapUIApp')
+                self.assertIsNotNone(hit_fb)
+                self.assertFalse(hit_fb['is_wait_state'])
+                exp_fb = '북마크 12개 이상, 아래 키로 선택' if lang == 'ko' else '12+ bookmarks, press Down to select'
+                self.assertEqual(hit_fb['texts'], (exp_fb,))
+
 
 if __name__ == '__main__':
     unittest.main()
