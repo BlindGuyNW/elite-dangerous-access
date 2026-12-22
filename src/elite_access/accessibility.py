@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable
 
+from .docking_reasons import docking_denied_reason
 from .i18n import format_credits, pick, position_text, t
 from .protocol import Observation, ProtocolError, SemanticState, SpeechLease, SpeechMessage, parse_timestamp
 from .state_catalog import StateCatalog, StateEntry, _canonical_digest, _parse_ts
@@ -794,7 +795,7 @@ class AccessibilityEngine:
                 else pick("도킹이 허가됐습니다", "Docking granted")
             )
         elif event == "DockingDenied":
-            reason = self._display(data, "Reason")
+            reason = docking_denied_reason(self._display(data, "Reason"))
             text = (
                 t("도킹 거부, {reason}", "Docking denied, {reason}", reason=reason)
                 if reason

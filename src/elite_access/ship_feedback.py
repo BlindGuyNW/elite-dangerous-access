@@ -137,7 +137,8 @@ class ShipOperationFeedback:
             ),
             WARNING, 'ship:npc_warning', True,
         ),
-        (('$STATION_docking_denied',), FOCUS, 'ship:station_notice', False),
+        # The bare '$STATION_docking_denied;' only repeats the DockingDenied event. Longer forms add a reason.
+        (('$STATION_docking_denied_',), FOCUS, 'ship:station_notice', False),
         (('$STATION_NoFireZone_entered', '$STATION_NoFireZone_exited'), INFO, 'ship:nofire_zone', False),
         (
             ('$Police_StartScan', '$Police_ArrivedAtInvestigation', '$Police_ThankYouPassedStopAndSearch'),
@@ -145,7 +146,7 @@ class ShipOperationFeedback:
         ),
     )
 
-    # Routine NPC/docking chatter suppressed in normal mode (keeps $STATION_docking_denied allowed).
+    # Routine NPC/docking chatter suppressed in normal mode.
     _RECEIVE_TEXT_SUPPRESS_PREFIXES: tuple[str, ...] = (
         '$COMMS_entered',
         '$STATION_docking_granted',
