@@ -746,9 +746,9 @@ class RadarCompassMixin:
         return None
 
     def _recent_destination_name(self) -> str | None:
-        destination, _known = current_destination(self)
-        if destination is not None:
-            return destination.name
+        destination, known = current_destination(self)
+        if destination is not None or known:
+            return destination.name if destination is not None else None
         df_loc = self.query_data_flow('location_route')
         if df_loc is not None and getattr(df_loc, 'destination_name', ''):
             return df_loc.destination_name
