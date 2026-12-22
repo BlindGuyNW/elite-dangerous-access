@@ -572,6 +572,39 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
                     self.assertEqual(word in speech, expected is True)
                     self.assertEqual(mission_word in speech, mission)
 
+    def test_navigation_row_names_known_location_types_and_stays_silent_on_others(self):
+        from native.scaleform.screens.navigation import _peek_navigation_row
+
+        g = _FakeGraph({}, {}, {}, {})
+        # Name, icon number seen in game, expected English and Korean type (None means silent).
+        cases = (
+            ('Dromi', 1, 'star', '항성'),
+            ('Dromi 2', 2, 'planet or moon', '행성 또는 위성'),
+            ('Dromi 3 a', 28, 'landable planet or moon', '착륙 가능한 행성 또는 위성'),
+            ('Dimery Prospect', 7, 'outpost', '전초기지'),
+            ('Aitkins Hub', 9, 'planetary port', '행성 항구'),
+            ('Mawson Dock', 20, 'Coriolis station', '코리올리 스테이션'),
+            ('Steel Menhir', 26, 'megaship', '메가쉽'),
+            ("Pilots' Memorial", 5, None, None),
+            ('Nav Beacon', 21, None, None),
+            ('Orna', 29, None, None),
+            ('Future place', 999, None, None),
+        )
+        for lang in ('en', 'ko'):
+            for name, kind, en, ko in cases:
+                with self.subTest(lang=lang, name=name), use_language(lang):
+                    texts, selected = _peek_navigation_row(
+                        g, {'values': {'_data': {'type': kind}}}, (name, '932Ls'), None,
+                    )
+                    label = en if lang == 'en' else ko
+                    self.assertEqual(texts, (name, label, '932Ls') if label else (name, '932Ls'))
+                    self.assertIsNone(selected)
+        with use_language('en'):
+            self.assertEqual(
+                _peek_navigation_row(g, {'values': {'_data': {'type': 14}}}, ('Rock Asteroid Base', '1Ls'), None)[0],
+                ('Rock Asteroid Base', '1Ls'),
+            )
+
     def test_outfitting_slots_screen_group_tooltip_and_group_name_win_over_icon_labels(self):
         nodes = {
             0x10: _n(0x10, 'slotsScreen'),

@@ -3931,9 +3931,17 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
             struct.pack_into('<Q', vrows, 2 * 32 + 16, raw_value)
             mem[vals_addr] = bytes(vrows)
             flags = _read_dynamic_object_strings(
-                _MemGraph(), item, '_data', ('subLabel', 'label'), None, booleans=True,
+                _MemGraph(), item, '_data', ('subLabel', 'label'), None, scalars=True,
             )
             self.assertEqual(flags, {} if expected is None else {'subLabel': expected})
+        # Integers use the low 4 bytes, with the same stale bytes above them.
+        struct.pack_into('<I', vrows, 2 * 32, 2)  # kInt
+        struct.pack_into('<Q', vrows, 2 * 32 + 16, 0x238_0000001C)
+        mem[vals_addr] = bytes(vrows)
+        self.assertEqual(
+            _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel',), None, scalars=True),
+            {'subLabel': 28},
+        )
         self.assertEqual(
             _read_dynamic_object_strings(_MemGraph(), item, '_data', ('subLabel', 'label'), None),
             {'label': 'Allegiance'},

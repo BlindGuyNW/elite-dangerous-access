@@ -24,7 +24,7 @@ from native.scaleform.labels import (
     POPUP_LABELS, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
     _control_fallback_label, _short_class_name,
 )
-from native.scaleform.memory import _read_dynamic_object_strings, _read_field_fast, _read_fields_fast
+from native.scaleform.memory import _read_field_fast, _read_fields_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
 from native.scaleform.screens._batch import _read_string_fields_fast
 from native.scaleform.screens.avatar_commander import (
@@ -38,6 +38,7 @@ from native.scaleform.screens.cockpit_panels import (
 from native.scaleform.screens.death_rebuy import _peek_death_insurance_context
 from native.scaleform.screens.map_panels import _peek_map_button_details, _peek_map_rhs_summary
 from native.scaleform.screens.map_ui import _peek_map_bookmark_panel_state, _peek_map_ui_context
+from native.scaleform.screens.navigation import _peek_navigation_row
 from native.scaleform.screens.new_commander import (
     _NEW_COMMANDER_WIZARD_ROOTS, _peek_new_commander_wizard_context,
 )
@@ -556,14 +557,7 @@ def _extract_focused_node_hit(
 
     if is_text_input or is_wait_state or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
         if short_cls == 'LocationRow':
-            # Navigation rows never set _toggled and show these states only as colours and icons.
-            row_flags = _read_dynamic_object_strings(
-                graph, obj, '_data', ('isTargetLocation', 'isMissionObjective'), cache, booleans=True,
-            )
-            if row_flags.get('isTargetLocation'):
-                extra_toggled = True
-            if texts and row_flags.get('isMissionObjective'):
-                texts = texts + (_pick('임무 목표', 'mission objective'),)
+            texts, extra_toggled = _peek_navigation_row(graph, obj, texts, cache)
         state_specs = _build_state_specs(
             short_cls,
             root_class,
