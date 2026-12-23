@@ -188,6 +188,20 @@ def _format_target_combat_parts(
     return parts
 
 
+def format_shield_value(shield_text: str | None, shields_up: bool | None = None) -> str | None:
+    """Word the shields. While they are down, the cockpit's percent is how far their restart has got.
+
+    They come on when it reaches 100 and then start at half strength, so the percent alone sounds like
+    nearly full shields when there are none.
+    """
+    if shields_up is not False:
+        return _t('보호막 {}', 'Shields {}', shield_text) if shield_text else None
+    m = re.search(r'[0-9]+(?:\.[0-9]+)?', shield_text or '')
+    if m is None or float(m.group()) <= 0.0:
+        return _pick('보호막 꺼짐', 'Shields down')
+    return _t('보호막 꺼짐, 재가동 중, {}', 'Shields down, restarting, {}', shield_text)
+
+
 def format_hud_telemetry(
     snapshot: HudTelemetrySnapshot | None,
     topic: str,
@@ -196,6 +210,7 @@ def format_hud_telemetry(
     docked: bool = False,
     supercruise: bool = False,
     receding: bool = False,
+    shields_up: bool | None = None,
 ) -> str:
     """Format a verified HudTelemetrySnapshot into concise bilingual NVDA flight telemetry.
 
@@ -274,8 +289,9 @@ def format_hud_telemetry(
 
     if topic == 'vitals':
         parts = []
-        if snapshot.shield_text:
-            parts.append(_t('보호막 {}', 'Shields {}', snapshot.shield_text))
+        shield_str = format_shield_value(snapshot.shield_text, shields_up)
+        if shield_str:
+            parts.append(shield_str)
         if snapshot.hull_text:
             parts.append(_t('선체 {}', 'Hull {}', snapshot.hull_text))
         if snapshot.heat_text:
@@ -310,8 +326,9 @@ def format_hud_telemetry(
             parts.append(speed_str if is_reversing_speed else _t('속도 {}', 'Speed {}', speed_str))
         if docked and (snapshot.speed_text in {'0', '0.0', None}):
             parts.append(_pick('도킹 중', 'Docked'))
-        if snapshot.shield_text:
-            parts.append(_t('보호막 {}', 'Shields {}', snapshot.shield_text))
+        shield_str = format_shield_value(snapshot.shield_text, shields_up)
+        if shield_str:
+            parts.append(shield_str)
         if snapshot.hull_text:
             parts.append(_t('선체 {}', 'Hull {}', snapshot.hull_text))
         if snapshot.heat_text:

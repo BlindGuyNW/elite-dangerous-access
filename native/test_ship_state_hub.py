@@ -361,7 +361,7 @@ class TestShipStateHub(unittest.TestCase):
         self.assertAlmostEqual(snap.fuel.main_capacity, 2.0, places=3)
         self.assertAlmostEqual(snap.fuel.burn_rate_t_per_hr, 0.424008, places=3)
         self.assertIsNotNone(snap.heat)
-        self.assertAlmostEqual(snap.heat.heat_percent, 57.31, places=1)
+        self.assertAlmostEqual(snap.heat.heat_percent, 38.2, places=1)
         self.assertAlmostEqual(snap.heat.thermal_energy, 80.24, places=2)
         self.assertAlmostEqual(snap.heat.thermal_capacity, 140.0, places=2)
         self.assertIsNotNone(snap.cargo)
@@ -389,11 +389,11 @@ class TestShipStateHub(unittest.TestCase):
 
         ko_txt = format_ship_telemetry_summary(snap, lang='ko')
         en_txt = format_ship_telemetry_summary(snap, lang='en')
-        self.assertIn('열 57%', ko_txt)
+        self.assertIn('열 38%', ko_txt)
         self.assertIn('화물 2/6t', ko_txt)
         self.assertIn('속도 120m/s', ko_txt)
         self.assertIn('스캔 감지됨', ko_txt)
-        self.assertIn('heat 57%', en_txt)
+        self.assertIn('heat 38%', en_txt)
         self.assertIn('cargo 2/6t', en_txt)
         self.assertIn('speed 120 m/s', en_txt)
         self.assertIn('scan detected', en_txt)
@@ -438,7 +438,7 @@ class TestShipStateHub(unittest.TestCase):
 
         self.assertIn('85', sum_items['sum.flight'])
         self.assertTrue('스캔' in sum_items['sum.warnings'] or 'scan' in sum_items['sum.warnings'].lower())
-        self.assertIn('57%', ship_items['ship.hull'])
+        self.assertIn('38%', ship_items['ship.hull'])
         self.assertIn('0.42', ship_items['ship.fuel'])
         self.assertIn('2', cm_items['cm.cargo'])
         self.assertIn('6', cm_items['cm.cargo'])
@@ -525,7 +525,7 @@ class TestShipStateHub(unittest.TestCase):
         self.assertAlmostEqual(snap.fuel.main_current, 1.5276, places=3)
         self.assertAlmostEqual(snap.fuel.main_capacity, 2.0, places=3)
         self.assertIsNotNone(snap.heat)
-        self.assertAlmostEqual(snap.heat.heat_percent, 56.97, places=1)
+        self.assertAlmostEqual(snap.heat.heat_percent, 37.98, places=1)
         self.assertIsNotNone(snap.docking)
         self.assertEqual(snap.docking.phase, 3)
         self.assertEqual(snap.docking.mode, MODE_PAD_ACTIVE)
@@ -574,6 +574,15 @@ class TestShipStateHub(unittest.TestCase):
         self.assertIn('16.5c', format_ship_telemetry_summary(snap, lang='ko'))
         self.assertIn('16.5c', format_ship_telemetry_summary(snap, lang='en'))
         self.assertEqual(sess.scan_calls, [])
+
+    def test_heat_is_on_the_cockpits_scale(self) -> None:
+        from native.ship_state.views import ShipHeatView
+
+        # (what the cockpit showed, the ship's own number) from a run up to overheating on 2026-12-23
+        for shown, ratio in ((27, 0.400), (49, 0.732), (66, 0.990), (100, 1.506), (113, 1.691), (68, 1.005)):
+            heat = ShipHeatView(heat_ratio=ratio)
+            self.assertLess(abs(heat.heat_percent - shown), 1.5)
+            self.assertEqual(heat.overheating, shown >= 100)
 
     def test_full_power_top_speed_is_read_only_on_the_build_it_is_known_for(self) -> None:
         from unittest.mock import patch

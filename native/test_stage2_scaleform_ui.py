@@ -168,6 +168,21 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             snap = HudTelemetrySnapshot(speed_text='69', throttle_desired=0.3009, throttle_top=0.7273, validated=True)
             self.assertEqual(format_hud_telemetry(snap, 'speed'), 'Speed 69 m/s, Throttle 41%')
 
+    def test_shields_that_are_down_never_sound_full(self):
+        def said(text, up, topic='vitals'):
+            return format_hud_telemetry(HudTelemetrySnapshot(shield_text=text, hull_text='100%', validated=True), topic, shields_up=up)
+
+        with use_language('en'):
+            self.assertEqual(said('96%', False), 'Shields down, restarting, 96%, Hull 100%')
+            self.assertEqual(said('0%', False), 'Shields down, Hull 100%')
+            self.assertEqual(said('OFF', False), 'Shields down, Hull 100%')
+            self.assertEqual(said(None, False), 'Shields down, Hull 100%')
+            self.assertEqual(said('50%', True), 'Shields 50%, Hull 100%')
+            self.assertEqual(said('50%', None), 'Shields 50%, Hull 100%')
+            self.assertIn('Shields down, restarting, 96%', said('96%', False, 'all'))
+        with use_language('ko'):
+            self.assertEqual(said('96%', False), '보호막 꺼짐, 재가동 중, 96%, 선체 100%')
+
     def test_hud_is_reversing_and_telemetry_ko_en_parity(self):
         rev = HudTelemetrySnapshot(speed_text='130', throttle_desired=-0.5, target_name='Coelho Station', target_distance='2.4km', validated=True)
         fwd = HudTelemetrySnapshot(speed_text='130', throttle_desired=0.5, shield_text='100%', hull_text='95%', heat_text='38%', validated=True)

@@ -1096,6 +1096,13 @@ class ShipDashboard:
                 by_id.get('vehicle.shields_up'),
                 bool_labels=(pick('켜짐', 'up'), pick('꺼짐', 'down')),
             )
+            shields_entry = by_id.get('vehicle.shields_up')
+            if self._entry_current(shields_entry) and state_entry_value(shields_entry) is False:
+                # While the shields are down, the percent is how far their restart has got, not their strength.
+                restarting = any(ch in '123456789' for ch in shield_val) and '%' in shield_val
+                shield_line = t('꺼짐, 재가동 중, {val}', 'down, restarting, {val}', val=shield_val) if restarting else shields_up_txt
+            else:
+                shield_line = t('{up} (연속 잔량 {val})', '{up} (strength {val})', up=shields_up_txt, val=shield_val)
             overheat_txt = self._status_text(
                 by_id.get('warning.overheating'),
                 bool_labels=(pick('발생', 'active'), pick('없음', 'none')),
@@ -1105,7 +1112,7 @@ class ShipDashboard:
                 DashboardItem(
                     'ship.shields',
                     pick('보호막', 'Shields'),
-                    t('{up} (연속 잔량 {val})', '{up} (strength {val})', up=shields_up_txt, val=shield_val),
+                    shield_line,
                 ),
                 DashboardItem(
                     'ship.hull',

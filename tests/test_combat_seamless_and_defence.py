@@ -364,7 +364,7 @@ class SeamlessBeaconAndDefenceFallbackTests(unittest.TestCase):
         ship_snap = ShipStateSnapshot(
             captured_mono=time.monotonic(),
             defence=ShipDefenceView(hull_ratio=0.88, shield_ratio=0.72, shields_up=True),
-            heat=ShipHeatView(heat_ratio=0.42),
+            heat=ShipHeatView(heat_ratio=0.63),
         )
         dash = ShipDashboard(eng, ship_state_snapshot_getter=lambda: ship_snap)
         dash.set_hud_snapshot(SimpleNamespace(shield_text='Recharging', hull_text=None, heat_text=None))

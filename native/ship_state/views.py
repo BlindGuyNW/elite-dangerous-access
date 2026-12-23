@@ -40,9 +40,16 @@ class ShipFuelView:
         return max(0.0, min(100.0, (self.main_current / self.main_capacity) * 100.0))
 
 
+HEAT_RATIO_AT_100_PERCENT = 1.5
+
+
 @dataclass(frozen=True)
 class ShipHeatView:
-    """Live 1-hop ``VesselHeatComponent`` + ``HeatManager`` thermal state."""
+    """Live 1-hop ``VesselHeatComponent`` + ``HeatManager`` thermal state.
+
+    ``heat_ratio`` is the ship's own number, which is 1.5 when the cockpit shows 100 percent and the game
+    reports overheating. Measured from 27 to 113 percent on 2026-12-23. ``heat_percent`` is on the cockpit's scale.
+    """
 
     heat_ratio: float
     thermal_energy: float | None = None
@@ -50,11 +57,11 @@ class ShipHeatView:
 
     @property
     def heat_percent(self) -> float:
-        return self.heat_ratio * 100.0
+        return self.heat_ratio / HEAT_RATIO_AT_100_PERCENT * 100.0
 
     @property
     def overheating(self) -> bool:
-        return self.heat_ratio >= 1.0
+        return self.heat_ratio >= HEAT_RATIO_AT_100_PERCENT
 
 
 @dataclass(frozen=True)

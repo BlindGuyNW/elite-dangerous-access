@@ -1586,7 +1586,7 @@ class NativeRootHubTests(unittest.TestCase):
         ship_snap = ShipStateSnapshot(
             status=None,
             engine=ShipEngineView(speed_m_s=145.4, throttle_ratio=0.5),
-            heat=ShipHeatView(heat_ratio=1.08),
+            heat=ShipHeatView(heat_ratio=1.62),
             nav_target=ShipNavTargetView(
                 locked_target_id=7,
                 target_name='Coelho Station',

@@ -83,6 +83,22 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('켜짐', shield_msg)
         self.assertIn('확인 불가', shield_msg)
 
+    def test_shields_that_are_restarting_are_not_given_as_strength(self):
+        from native.scaleform.models import HudTelemetrySnapshot
+
+        for flags, shield, line in (
+            (1 << 24, '96%', 'down, restarting, 96%'),
+            (1 << 24, '0%', 'down'),
+            ((1 << 24) | (1 << 3), '50%', 'up (strength 50%)'),
+        ):
+            with self.subTest(shield=shield), use_language('en'):
+                self.engine.consume(self._obs('status', 'Status', {
+                    'event': 'Status', 'timestamp': self.now.isoformat(), 'Flags': flags,
+                }))
+                self.dash.set_hud_snapshot(HudTelemetrySnapshot(shield_text=shield, validated=True))
+                items = {it.id: it.value_text for it in self.dash._build_category_items('ship')}
+                self.assertEqual(items['ship.shields'], line)
+
     def test_docking_denied_reason_is_plain_and_noreason_is_left_out_ko_en(self):
         self.engine.consume(self._obs('status', 'Status', {
             'event': 'Status', 'timestamp': self.now.isoformat(), 'Flags': 1 << 24,

@@ -772,6 +772,7 @@ class HotkeysMixin:
                 docked=docked,
                 supercruise=supercruise,
                 receding=receding,
+                shields_up=_recent_value('vehicle.shields_up'),
             )
         sc_mon = getattr(self, 'ship_computer_monitor', None)
         if topic in ('speed', 'summary') and not docked and sc_mon is not None and sc_mon.proximity_active():
