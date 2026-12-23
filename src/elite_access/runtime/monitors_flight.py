@@ -63,6 +63,9 @@ class FlightMonitorsMixin:
                 break
             if snap is None:
                 continue
+            settle = getattr(self, 'alarm_settle', None)
+            if settle is not None:
+                snap = settle.apply(snap, time.monotonic())
             self._last_generic_hud_message = getattr(snap, 'generic_message', None)
             p_state = getattr(snap, 'proximity_alarm_state', None)
             latest_prox_level = int(p_state) if isinstance(p_state, int) and p_state > 0 else 0
