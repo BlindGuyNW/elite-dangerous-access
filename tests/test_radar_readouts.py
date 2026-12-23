@@ -472,6 +472,9 @@ class RadarReadoutsTests(unittest.TestCase):
             def reset(self) -> None:
                 pass
 
+            def on_flight_mode_event(self, event: str) -> None:
+                pass
+
         class _NullEngine:
             last_rejection = None
 
