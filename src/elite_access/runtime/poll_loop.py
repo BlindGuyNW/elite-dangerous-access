@@ -281,6 +281,10 @@ class PollLoopMixin:
                         coalesce = getattr(self, '_coalesce_last_mono', None)
                         if isinstance(coalesce, dict):
                             coalesce.clear()
+                    settle = getattr(self, 'alarm_settle', None)
+                    if settle is not None:
+                        settle.on_journal_event(ev_kind, time.monotonic())
+                    self.flight_monitor.on_flight_mode_event(ev_kind)
                     if ev_kind == 'SupercruiseDestinationDrop':
                         self._last_sc_destination_drop = True
                     elif ev_kind in ('LoadGame', 'Died', 'Resurrect', 'Docked', 'SupercruiseEntry', 'FSDJump'):
