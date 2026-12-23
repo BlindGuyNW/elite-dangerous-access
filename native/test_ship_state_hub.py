@@ -603,6 +603,27 @@ class TestShipStateHub(unittest.TestCase):
             struct.pack_into('<f', sess._heap[slab], 0x80 + 0x698, 0.0)
             self.assertIsNone(ShipStateHub().read_snapshot(sess, sess.game).engine.full_speed_m_s)
 
+    def test_turning_speed_comes_from_the_engine(self) -> None:
+        from unittest.mock import patch
+        from native.ship_state import constants
+
+        sess = _build_full_ship_session()
+        eng_sp = {sp.name: sp for sp in KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[VERIFIED_BUILD]}['EngineSystem']
+        slab = struct.unpack('<Q', sess.module_batch([(eng_sp.pool_rva + eng_sp.slab_offset, 8)])[0])[0]
+        heap = sess._heap[slab]
+        self.assertIsNone(ShipStateHub().read_snapshot(sess, sess.game).engine.turning_deg_s)
+        with patch.dict(constants._ENG_TOP_SPEED_OFF_BY_BUILD, {VERIFIED_BUILD: 0x750}), \
+                patch.dict(constants._ENG_TURNING_OFFS_BY_BUILD, {VERIFIED_BUILD: (0xB20, 0x788)}):
+            struct.pack_into('<3f', heap, 0x80 + 0x788, 39.1317, 110.3714, 17.0574)
+            # Shares and throttle ratio as recorded on 2026-12-23, and how fast the ship's nose really turned
+            for shares, ratio, real in (((1.0, 0.0, 0.0), 0.9879, 38.18), ((0.0, -1.0, 0.0), 0.9976, 16.84), ((0.0, 0.0, 0.0), 0.9, 0.0)):
+                struct.pack_into('<3f', heap, 0x80 + 0xB20, *shares)
+                struct.pack_into('<f', heap, 0x80 + constants._ENG_THROTTLE_RATIO_OFF, ratio)
+                self.assertAlmostEqual(ShipStateHub().read_snapshot(sess, sess.game).engine.turning_deg_s, real, delta=0.6)
+            for bad in (float('nan'), 40.0):
+                struct.pack_into('<3f', heap, 0x80 + 0xB20, bad, 0.0, 0.0)
+                self.assertIsNone(ShipStateHub().read_snapshot(sess, sess.game).engine.turning_deg_s)
+
     def test_nav_target_location_and_supercruise_approach_1hop(self) -> None:
         """Verify LocationTargetingSystem bitset map + CockpitHUD ref-strings + XOR cruise approach."""
         sess = _build_full_ship_session()

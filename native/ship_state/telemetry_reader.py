@@ -43,6 +43,7 @@ from .constants import (
     _ENG_THROTTLE_RATIO_OFF,
     _ENG_TOP_MARK_OFF,
     _ENG_TOP_SPEED_OFF_BY_BUILD,
+    _ENG_TURNING_OFFS_BY_BUILD,
     _FSD_CHARGE_DURATION_OFF,
     _FSD_CHARGE_ELAPSED_OFF,
     _FSD_COOLDOWN_DURATION_OFF,
@@ -576,7 +577,9 @@ class ShipTelemetryReaderMixin:
 
         # 4b. EngineSystem (real-time speed including Supercruise m/s -> c, plus throttle/speed ratio)
         top_off = _ENG_TOP_SPEED_OFF_BY_BUILD.get(str(build_id))
-        eng_read = _read_verified('EngineSystem', 0x6C0 if top_off is None else top_off + 8)
+        turn_offs = _ENG_TURNING_OFFS_BY_BUILD.get(str(build_id), ()) if top_off is not None else ()
+        eng_read = _read_verified(
+            'EngineSystem', 0x6C0 if top_off is None else max((top_off + 8, *(off + 16 for off in turn_offs))))
         if eng_read is not None and _entity_matches(eng_read[1]):
             _, buf = eng_read
             spd_ms = _clean_float(struct.unpack_from('<f', buf, _ENG_SPEED_MS_OFF)[0], min_v=0.0, max_v=1e14)
@@ -588,12 +591,20 @@ class ShipTelemetryReaderMixin:
                 mark = _clean_float(struct.unpack_from('<f', buf, _ENG_TOP_MARK_OFF)[0], min_v=0.05, max_v=1.05)
                 if top_spd is not None and mark is not None:
                     full_spd = top_spd / mark
+            turning: float | None = None
+            if turn_offs and thr_r is not None and len(buf) >= max(turn_offs) + 12:
+                shares = struct.unpack_from('<3f', buf, turn_offs[0])
+                top_pitch, top_roll, top_turn = struct.unpack_from('<3f', buf, turn_offs[1])
+                tops = (top_pitch, top_turn, top_roll)
+                if all(abs(share) <= 1.5 for share in shares) and all(0.5 <= top <= 720.0 for top in tops):
+                    turning = math.hypot(*(share * top for share, top in zip(shares, tops))) * thr_r
             if spd_ms is not None:
                 engine_view = ShipEngineView(
                     speed_m_s=spd_ms,
                     throttle_ratio=thr_r,
                     speed_ratio=spd_r,
                     full_speed_m_s=full_spd,
+                    turning_deg_s=turning,
                 )
 
         # 5. ShipHyperdriveComponent

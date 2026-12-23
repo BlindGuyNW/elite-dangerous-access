@@ -348,7 +348,7 @@ class TurnCountdownMonitor:
             self._last_move_mono = now
             self._anchor_off = off
         elif _is_finite_number(angular_speed_deg_s) and float(angular_speed_deg_s) >= 6.0:
-            # 1-hop ShipPhysicsComponent confirms active ship rotation during slow deliberate turns
+            # The engine says that the ship is still turning, however slowly
             self._moving = True
             self._last_move_mono = now
 

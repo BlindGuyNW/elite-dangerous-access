@@ -636,7 +636,7 @@ class EnhancedBeaconSyncMixin:
                         detour_entered=(False if preserve_escape_vec else solution.detour_entered),
                         path_just_cleared=cd_path_clear,
                         verbosity=verbosity,
-                        angular_speed_deg_s=ship_angular_speed_deg_s(ship_physics),
+                        angular_speed_deg_s=ship_angular_speed_deg_s(getattr(ship_snap, 'engine', None)),
                         # The ticks and the tone already say where a targeted ship is.
                         say_directions=detour_now or not self._beacon_points_at_ship(effective_cmp),
                     )

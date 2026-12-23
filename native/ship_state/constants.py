@@ -228,6 +228,12 @@ _ENG_TOP_MARK_OFF = 0x698
 _ENG_TOP_SPEED_OFF_BY_BUILD: dict[str, int] = {
     'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x750,
 }
+# How fast the ship turns. The first offset holds three shares of its top turning speeds, from -1 to 1, for pitch,
+# turn and roll. The second holds those top speeds in degrees per second, for pitch, roll and turn. They apply at the
+# best speed, so the throttle ratio above scales them. Compared with the ship's real turning on 2026-12-23.
+_ENG_TURNING_OFFS_BY_BUILD: dict[str, tuple[int, int]] = {
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': (0xB20, 0x788),
+}
 _SPEED_OF_LIGHT_M_S = 299_792_458.0
 
 # Verified DefenceSystem (0x5FA7A20) & ShipPersonalisationComponent (0x5FAAF30) offsets
@@ -515,7 +521,11 @@ def _component_subspan_for_build(
         )
     if comp_name == 'EngineSystem' and build_id in _ENG_TOP_SPEED_OFF_BY_BUILD:
         top_off = _ENG_TOP_SPEED_OFF_BY_BUILD[build_id]
-        return (top_off + 8, (*_COMPONENT_SUBSPANS[comp_name][1], (top_off, 4)))
+        turning = _ENG_TURNING_OFFS_BY_BUILD.get(build_id, ())
+        return (
+            max((top_off + 8, *(off + 16 for off in turning))),
+            (*_COMPONENT_SUBSPANS[comp_name][1], (top_off, 4), *((off, 12) for off in turning)),
+        )
     return _COMPONENT_SUBSPANS.get(comp_name)
 
 

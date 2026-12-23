@@ -844,16 +844,7 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
         self.assertEqual(cue[2], 'beacon:detour_enter')
 
     def test_angular_velocity_suppresses_premature_settle_during_slow_turn(self):
-        phys_turning = ShipPhysicsView(
-            ship_pos=(0.0, 0.0, 0.0),
-            ship_right=(1.0, 0.0, 0.0),
-            ship_up=(0.0, 1.0, 0.0),
-            ship_forward=(0.0, 0.0, 1.0),
-            linear_velocity=(0.0, 0.0, 0.0),
-            angular_velocity=(0.0, 0.20, 0.0),  # ~11.46 deg/s
-            speed_m_s=0.0,
-        )
-        ang_dps = ship_angular_speed_deg_s(phys_turning)
+        ang_dps = ship_angular_speed_deg_s(ShipEngineView(speed_m_s=0.0, turning_deg_s=11.46))
         self.assertIsNotNone(ang_dps)
         self.assertGreater(ang_dps, 10.0)
 
@@ -867,6 +858,24 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
         # Once rotation stops (0 deg/s) and settle_delay elapses, settle readout fires cleanly!
         cue = mon.update(s1, angular_speed_deg_s=0.0, now_mono=11.05)
         self.assertIsNotNone(cue)
+        self.assertEqual(cue[2], 'beacon:turn_settle')
+
+    def test_final_angle_is_spoken_although_the_ship_body_still_turns(self):
+        """The ship body's copy stays unchanged for minutes. While it said "turning", the angle after a stop was never spoken."""
+        stale_body = ShipPhysicsView(
+            ship_pos=(0.0, 0.0, 0.0), ship_right=(1.0, 0.0, 0.0), ship_up=(0.0, 1.0, 0.0), ship_forward=(0.0, 0.0, 1.0),
+            linear_velocity=(0.0, 0.0, 0.0), angular_velocity=(0.0, 0.30, 0.0), speed_m_s=0.0)
+        self.assertIsNone(ship_angular_speed_deg_s(stale_body))
+        stopped = ship_angular_speed_deg_s(ShipEngineView(speed_m_s=0.0, turning_deg_s=0.0))
+        self.assertEqual(stopped, 0.0)
+        mon = TurnCountdownMonitor(step_cooldown_s=0.35, settle_delay_s=0.35)
+
+        def ahead(angle):
+            return CompassSnapshot(active=True, in_front=True, vector=(0.5, 0.8, 0.0), azimuth_deg=angle, elevation_deg=0.0,
+                                   off_axis_deg=angle, aligned=False, validated=True)
+        self.assertIsNone(mon.update(ahead(40.0), angular_speed_deg_s=20.0, now_mono=10.0))
+        self.assertIsNone(mon.update(ahead(35.0), angular_speed_deg_s=20.0, now_mono=10.1))
+        cue = mon.update(ahead(35.0), angular_speed_deg_s=stopped, now_mono=10.6)
         self.assertEqual(cue[2], 'beacon:turn_settle')
 
     def test_nav_target_safe_disengage_and_bilingual_directive(self):
@@ -932,16 +941,7 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
         self.assertGreater(scale_sc, 1.2)
 
         # Hyperspace angular velocity spike (>360 deg/s) returns None instead of blocking settle
-        phys_spike = ShipPhysicsView(
-            ship_pos=(0.0, 0.0, 0.0),
-            ship_right=(1.0, 0.0, 0.0),
-            ship_up=(0.0, 1.0, 0.0),
-            ship_forward=(0.0, 0.0, 1.0),
-            linear_velocity=(0.0, 0.0, 0.0),
-            angular_velocity=(233.8, 0.0, 0.0),
-            speed_m_s=0.0,
-        )
-        self.assertIsNone(ship_angular_speed_deg_s(phys_spike))
+        self.assertIsNone(ship_angular_speed_deg_s(ShipEngineView(speed_m_s=0.0, turning_deg_s=13398.0)))
 
     def test_radar_contact_directive_preserves_lock_hint_and_callback_safety_and_wav_guards(self):
         import queue
