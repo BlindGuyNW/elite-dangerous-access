@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'src'))
 
+from elite_access.trace import _validate_and_freeze_payload
 from elite_access.combat_arbiter import (
     FIXED_CONE_ENTER_DEG,
     GIMBAL_CONE_ENTER_DEG,
@@ -905,7 +906,9 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
             def _resolve_live_compass_snapshot(self, snap, **_kw): return snap
             def _fresh_heat_pct(self): return None
             def deliver(self, msgs): self.delivered.extend(msgs)
-            def record(self, *_a, **_kw): pass
+            def record(self, source, kind, payload, **_kw):
+                _validate_and_freeze_payload(payload)  # the real log's check, which stops the mod when it fails
+                self.recorded = [*getattr(self, 'recorded', ()), (kind, payload)]
 
         mods_list = [
             {'Slot': 'MediumHardpoint1', 'Item': 'hpt_railgun_fixed_medium'},
@@ -923,8 +926,11 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
             rt.provider._h = SimpleNamespace(
                 target_name='Pirate', target_distance='1.2 km', legal_plate_text=None,
                 target_shield_pct=100, target_hull_text='100%', shield_text='30%', hull_text='100%', heat_text='106%',
+                speed_text='64', speed_bars=6, turn_zone=(4, 10),
             )
             rt._poll_combat_tactical_monitor()
+            gauges = [p['gauge'] for k, p in rt.recorded if k == 'combat_tactical_alert']
+            self.assertEqual(gauges[-1], {'speed': '64', 'bars': 6, 'blue_zone': [4, 10]})
             scb = [m.text for m in rt.delivered if m.key.startswith('combat:scb_window')]
             heat = [m.text for m in rt.delivered if m.key.startswith('combat:overheat_heatsink')]
             self.assertTrue(scb and 'Shift+V' in scb[0] and 'Shift+X' in scb[0])

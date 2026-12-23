@@ -780,7 +780,11 @@ class TacticalMonitorsMixin:
             self.record('system', 'combat_tactical_alert', {
                 'alerts': [{'text': t0, 'priority': p0, 'key': k0} for t0, p0, k0 in res.alerts],
                 'sfx': list(res.sfx_events),
-                'gauge': {k: getattr(hud_snap, k, None) for k in ('speed_text', 'speed_bars', 'turn_zone')},
+                'gauge': {
+                    'speed': getattr(hud_snap, 'speed_text', None),
+                    'bars': getattr(hud_snap, 'speed_bars', None),
+                    'blue_zone': list(getattr(hud_snap, 'turn_zone', None) or ()),  # the log refuses tuples
+                },
                 'cone': {'enter': cone.enter_deg, 'mount': cone.mount_kind, 'source': cone.source},
             })
 
