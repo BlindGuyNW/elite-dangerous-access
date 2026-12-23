@@ -310,6 +310,11 @@ class GunFollowsTargetTests(unittest.TestCase):
         # 00:41:06: 25 degrees off the nose with the gun turned onto the ship. These shots hit.
         far = self._look(25.0, 28.5, follows=True, lead_deg=28.0)
         self.assertTrue(far.gimbal_tracking and far.gimbal_seen)
+        self.assertAlmostEqual(far.gimbal_miss_m or 0.0, 5.2, delta=0.1)
+        # The ship crosses fast and the gun trails its aim point by 8 degrees, 84 m at 600 m.
+        late = self._look(17.5, 12.9, follows=True, lead_deg=20.9)
+        self.assertTrue(late.gimbal_tracking)
+        self.assertAlmostEqual(late.gimbal_miss_m or 0.0, 83.8, delta=0.5)
         # 00:42:22: 12 degrees off, but the gun points straight ahead. 42 rounds, no hit.
         idle = self._look(11.9, 0.1, follows=False, lead_deg=16.0)
         self.assertFalse(idle.gimbal_tracking)

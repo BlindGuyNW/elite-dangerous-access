@@ -302,14 +302,16 @@ class AutoMountAndRangeTests(unittest.TestCase):
 
     def test_shots_are_logged_with_distance_and_aim(self):
         records = []
-        monitor = SimpleNamespace(record=lambda _src, kind, data: records.append((kind, data)), _last_crosshair_locked=True)
+        monitor = SimpleNamespace(record=lambda _src, kind, data: records.append((kind, data)), _last_crosshair_locked=True,
+                                  _latest_radar_snap=SimpleNamespace(gimbal_tracking=True, gimbal_miss_m=3.14))
         monitor._aim_record = lambda *a: TacticalMonitorsMixin._aim_record(monitor, *a)
         for text in ('47/1740', '47/1740', '40/1740', 'RELOADING', '90/1690', '88/1690'):
             snap = SimpleNamespace(hardpoints=(SimpleNamespace(status_text=text),))
             TacticalMonitorsMixin._record_shots(monitor, snap, SimpleNamespace(off_axis_deg=4.26), '820m')
         self.assertEqual([(k, d['fired']) for k, d in records], [('combat_shots', 7), ('combat_shots', 2)])
         self.assertEqual(records[0][1], {
-            'fired': 7, 'left': 1780, 'distance': '820m', 'off_axis_deg': 4.3, 'on_target_tone': True})
+            'fired': 7, 'left': 1780, 'distance': '820m', 'off_axis_deg': 4.3,
+            'gun_follows': True, 'gun_miss_m': 3.1, 'on_target_tone': True})
 
     def test_select_hostile_emitters_excludes_locked_target(self):
         rad = SimpleNamespace(

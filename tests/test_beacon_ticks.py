@@ -285,6 +285,9 @@ class CombatHandoverTests(unittest.TestCase):
         gun = runtime._latest_radar_snap
         gun.gimbal_seen, gun.gimbal_tracking = True, True
         self.assertTrue(look(25.0)[1].locked)
+        for miss_m, on in ((19.0, True), (21.0, False), (12.0, False), (9.0, True), (None, True)):
+            gun.gimbal_miss_m = miss_m  # a gun that trails a crossing ship is not on it yet
+            self.assertEqual(look(25.0)[1] is not None, on, miss_m)
         gun.gimbal_tracking = False
         self.assertEqual(look(5.0), (ticking, None))
         gun.gimbal_seen = False

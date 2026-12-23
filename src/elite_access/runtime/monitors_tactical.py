@@ -783,9 +783,13 @@ class TacticalMonitorsMixin:
     def _aim_record(self, compass: Any, distance_text: str | None) -> dict:
         """Where the target was, for working out later at what range and angle shots land."""
         off = getattr(compass, 'off_axis_deg', None)
+        rad = getattr(self, '_latest_radar_snap', None)
+        miss = getattr(rad, 'gimbal_miss_m', None)
         return {
             'distance': distance_text,
             'off_axis_deg': round(float(off), 1) if isinstance(off, (int, float)) else None,
+            'gun_follows': bool(getattr(rad, 'gimbal_tracking', False)),
+            'gun_miss_m': round(float(miss), 1) if isinstance(miss, (int, float)) else None,
             'on_target_tone': bool(getattr(self, '_last_crosshair_locked', False)),
         }
 

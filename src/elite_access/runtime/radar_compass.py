@@ -9,6 +9,8 @@ from ..combat_arbiter import (
     FIXED_CONE_ENTER_DEG,
     GIMBAL_CONE_ENTER_DEG,
     GIMBAL_CONE_EXIT_DEG,
+    GUN_OFF_TARGET_M,
+    GUN_ON_TARGET_M,
     evaluate_beacon_mode,
     select_hostile_emitters,
 )
@@ -454,12 +456,14 @@ class RadarCompassMixin:
         return (has_hostile, has_armed, target_is_ship, target_is_hostile)
 
     def _gun_follows_target(self) -> bool | None:
-        """Whether a gimballed gun is turned onto the target right now, or None when that is unreadable."""
+        """Whether a gimballed gun is on its aim point right now, or None when that is unreadable."""
         rad = getattr(self, '_latest_radar_snap', None)
         age = time.monotonic() - float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0)
         if rad is None or age > 1.0 or not getattr(rad, 'gimbal_seen', False):
             return None
-        return bool(getattr(rad, 'gimbal_tracking', False))
+        miss_m = getattr(rad, 'gimbal_miss_m', None)
+        limit = GUN_OFF_TARGET_M if getattr(self, '_last_crosshair_locked', False) else GUN_ON_TARGET_M
+        return bool(getattr(rad, 'gimbal_tracking', False)) and (miss_m is None or miss_m <= limit)
 
     def _push_effective_compass_to_assists(
         self,

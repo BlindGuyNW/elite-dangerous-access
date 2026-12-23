@@ -109,6 +109,7 @@ class SensorSnapshot:
     lead_distance_m: float | None = None
     lead_offset_deg: float | None = None
     gimbal_tracking: bool = False
+    gimbal_miss_m: float | None = None
     gimbal_seen: bool = False
 
     @property
@@ -485,6 +486,7 @@ def read_sensor_snapshot(
     lead_distance_m: float | None = None
     lead_offset_deg: float | None = None
     gimbal_tracking = False
+    gimbal_miss_m: float | None = None
     gimbal_seen = False
     locked_c = next((c for c in contacts if c.is_locked), None)
     if (
@@ -519,6 +521,7 @@ def read_sensor_snapshot(
                 lead_distance_m = gs.lead_distance_m
                 lead_offset_deg = gs.lead_offset_deg
                 gimbal_tracking = bool(gs.gimbal_tracking)
+                gimbal_miss_m = gs.gimbal_miss_m
                 gimbal_seen = bool(gs.gimbal_seen)
         except Exception:
             pass
@@ -534,5 +537,6 @@ def read_sensor_snapshot(
         lead_distance_m=lead_distance_m,
         lead_offset_deg=lead_offset_deg,
         gimbal_tracking=gimbal_tracking,
+        gimbal_miss_m=gimbal_miss_m,
         gimbal_seen=gimbal_seen,
     )

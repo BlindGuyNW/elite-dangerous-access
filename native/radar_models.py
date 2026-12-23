@@ -284,6 +284,7 @@ class RadarSnapshot:
     lead_position: tuple[float, float, float] | None = None
     lead_offset_deg: float | None = None
     gimbal_tracking: bool = False
+    gimbal_miss_m: float | None = None
     gimbal_seen: bool = False
     view_count: int = 0
     pair_count: int = 0

@@ -133,6 +133,7 @@ class GunsightSnapshot:
     lead_offset_deg: float | None = None
     gimbal_tracking: bool = False
     weapon_reticle_count: int = 0
+    gimbal_miss_m: float | None = None  # how far the gun points from the lead marker, at the target's distance
     gimbal_seen: bool = False  # a gimballed gun's aim was readable, so tracking=False means it is not following
 
 
@@ -217,12 +218,21 @@ def classify_gunsight_nodes(
                 break
     # A gun that follows its target gets a second reticle on its line of fire. That holds even when
     # the gun swings further off the nose than the check above allows (28 degrees, build b1e9c86c).
-    if not gimbal_tracking and valid_tgt_unit is not None:
+    gimbal_miss_m: float | None = None
+    if valid_tgt_unit is not None:
         small = [n for n in vis if n.mode == (0, 0) and _is_finite_number(n.scale[0]) and 0.04 <= n.scale[0] <= 0.14]
-        gimbal_tracking = any(
-            _angle_between_deg(a.unit_xyz, b.unit_xyz) <= 0.5 and _angle_between_deg(a.unit_xyz, valid_tgt_unit) <= 18.0
-            for i, a in enumerate(small) for b in small[:i]
-        )
+        on_line = next((
+            (a, b) for i, a in enumerate(small) for b in small[:i]
+            if _angle_between_deg(a.unit_xyz, b.unit_xyz) <= 0.5
+            and _angle_between_deg(a.unit_xyz, valid_tgt_unit) <= 18.0
+        ), None)
+        if on_line is not None:
+            gimbal_tracking = True
+            # What is left is the lead marker. A gun that swings after a fast crossing ship trails it.
+            markers = [n for n in small if n is not on_line[0] and n is not on_line[1]]
+            if markers and valid_tgt_dist is not None:
+                miss_deg = min(_angle_between_deg(on_line[0].unit_xyz, n.unit_xyz) for n in markers)
+                gimbal_miss_m = math.radians(miss_deg) * valid_tgt_dist
     gimbal_seen = gimbal_tracking or any(
         _is_finite_number(g.off_axis_deg) and g.off_axis_deg < 2.2 for g in gimbal_reticles
     )
@@ -235,6 +245,7 @@ def classify_gunsight_nodes(
         lead_offset_deg=round(lead_off, 2) if lead_off is not None else None,
         gimbal_tracking=gimbal_tracking,
         weapon_reticle_count=weapon_count,
+        gimbal_miss_m=gimbal_miss_m,
         gimbal_seen=gimbal_seen,
     )
 
