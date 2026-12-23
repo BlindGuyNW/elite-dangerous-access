@@ -34,8 +34,9 @@ RANGE_ENTER_FALLBACK_M = 3000.0
 RANGE_EXIT_FALLBACK_M = 3800.0
 # The game calls a multi-cannon in range out to 4 km, but its shots take 1.5 s to cover 2.4 km and
 # a turning ship is gone by then. For guns with slow shots, "in range" means close enough to hit.
-SLOW_SHOT_ENTER_M = 1000.0
-SLOW_SHOT_EXIT_M = 1200.0
+# In a recorded fight, shots fired from about 1.4 km inwards took hull off a Sidewinder.
+SLOW_SHOT_ENTER_M = 1500.0
+SLOW_SHOT_EXIT_M = 1700.0
 _SLOW_SHOT_WEAPONS = ('cannon', 'fragment', 'plasmaaccelerator')
 
 _WEAPON_IN_RANGE_CODES = frozenset({3, 14, 19, 21, 23, 26})

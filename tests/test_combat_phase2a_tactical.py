@@ -265,9 +265,10 @@ class AutoMountAndRangeTests(unittest.TestCase):
         self.assertFalse(look('2.40km', 'Multi-Cannon'))
         self.assertTrue(look('0.95km', 'Multi-Cannon'))
         self.assertTrue(look('850m', 'Multi-Cannon'))
-        self.assertTrue(look('1.10km', 'Multi-Cannon', was=True))
-        self.assertFalse(look('1.10km', 'Multi-Cannon'))
-        self.assertFalse(look('1.30km', 'Multi-Cannon', was=True))
+        self.assertTrue(look('1.27km', 'Multi-Cannon'))  # took 2% off the hull there
+        self.assertTrue(look('1.60km', 'Multi-Cannon', was=True))
+        self.assertFalse(look('1.60km', 'Multi-Cannon'))
+        self.assertFalse(look('1.80km', 'Multi-Cannon', was=True))
         self.assertFalse(look(None, 'Multi-Cannon'))
         # A laser arrives at once, so with one in the fire group the game's own range stands.
         self.assertTrue(look('2.40km', 'Pulse Laser'))
