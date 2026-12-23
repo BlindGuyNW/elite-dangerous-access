@@ -254,8 +254,12 @@ class TurnCountdownMonitor:
         aligned_suppress_deg: float = 9.0,
         angular_speed_deg_s: float | None = None,
         now_mono: float | None = None,
+        say_directions: bool = True,
     ) -> tuple[str, int, str] | None:
-        """Process one guided compass tick; return optional ``(text, priority, key)``."""
+        """Process one guided compass tick; return optional ``(text, priority, key)``.
+
+        ``say_directions=False`` keeps the angles unspoken; detours and a cleared path are still spoken.
+        """
         now = time.monotonic() if now_mono is None else float(now_mono)
         if snapshot is None or not getattr(snapshot, 'active', False):
             if path_just_cleared:
@@ -321,6 +325,12 @@ class TurnCountdownMonitor:
         self._was_detour = detour_active
 
         if verbosity == 'quiet':
+            return None
+
+        if not say_directions:
+            self._moving = False
+            self._last_step_bucket = None
+            self._anchor_off = self._milestone_ref_off = off
             return None
 
         if aligned or off <= aligned_suppress_deg:

@@ -267,6 +267,20 @@ class SeamlessBeaconAndDefenceFallbackTests(unittest.TestCase):
         rt_nav._evaluate_enhanced_beacon(compass_snap=SimpleNamespace(active=True, source='compass', in_front=True, off_axis_deg=10.0), enqueue_speech=False)
         self.assertEqual(rt_nav.collider_soundscape.chimes, 1)
 
+        # Spoken angles stay for places, and go for a ship on radar even with hardpoints in.
+        for source, is_ship, spoken in (
+            ('compass', False, True), ('radar_target', False, True),
+            ('radar_target', True, False), ('radar_contact', False, False),
+        ):
+            with self.subTest(source=source, is_ship=is_ship):
+                asked = []
+                rt = _DummyEnh()
+                rt.spatial_beacon.enabled = True
+                rt.turn_countdown = SimpleNamespace(update=lambda _snap, **kw: asked.append(kw['say_directions']))
+                rt._radar_combat_flags = lambda: (False, False, is_ship, False)
+                rt._evaluate_enhanced_beacon(compass_snap=SimpleNamespace(active=True, source=source, in_front=True, off_axis_deg=80.0))
+                self.assertEqual(asked, [spoken])
+
     def test_issue123_defence_system_fallback_tactical_dashboard_and_hostile_hud_upgrade(self):
         # 1. Tactical monitor falls back to ShipStateHub DefenceSystem when HUD shield/hull text is None or non-numeric
         class _FakeProvider(UIProvider):

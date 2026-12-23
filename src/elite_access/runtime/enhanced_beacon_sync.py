@@ -82,6 +82,14 @@ class EnhancedBeaconSyncMixin:
         )
         snd.play_impact(pos, intensity=intensity)
 
+    def _beacon_points_at_ship(self, compass: Any) -> bool:
+        """True when the beacon guides to a ship on radar, so spoken angles would only talk over a fight."""
+        source = getattr(compass, 'source', None)
+        if source == 'radar_contact':  # the beacon picks only ships by itself
+            return True
+        flags = getattr(self, '_radar_combat_flags', None)
+        return source == 'radar_target' and callable(flags) and bool(flags()[2])
+
     def _note_turn_countdown_manual_read(self) -> None:
         enh_lock = getattr(self, '_enhanced_lock', None)
         countdown = getattr(self, 'turn_countdown', None)
@@ -620,14 +628,17 @@ class EnhancedBeaconSyncMixin:
             ):
                 countdown = getattr(self, 'turn_countdown', None)
                 if countdown is not None:
+                    detour_now = False if preserve_escape_vec else solution.detour_active
                     cue = countdown.update(
                         effective_cmp,
-                        detour_active=(False if preserve_escape_vec else solution.detour_active),
+                        detour_active=detour_now,
                         detour_kind=(None if preserve_escape_vec else solution.detour_kind),
                         detour_entered=(False if preserve_escape_vec else solution.detour_entered),
                         path_just_cleared=cd_path_clear,
                         verbosity=verbosity,
                         angular_speed_deg_s=ship_angular_speed_deg_s(ship_physics),
+                        # The ticks and the tone already say where a targeted ship is.
+                        say_directions=detour_now or not self._beacon_points_at_ship(effective_cmp),
                     )
                     eq = getattr(self, '_enhanced_speech_queue', None)
                     if cue is not None and eq is not None:

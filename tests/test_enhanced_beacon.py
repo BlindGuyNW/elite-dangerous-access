@@ -808,6 +808,27 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
         self.assertEqual(sol_close.telemetry_source, 'ship_state_hub')
         self.assertGreater(sol_close.colliders[0].threat, sol_recede.colliders[0].threat)
 
+    def test_no_spoken_angles_for_a_targeted_ship_but_detours_stay(self):
+        def snap(off):
+            return CompassSnapshot(active=True, in_front=off < 90, azimuth_deg=float(off), elevation_deg=0.0,
+                                   off_axis_deg=float(off), aligned=False, validated=True)
+
+        def fly(**kw):
+            mon, said, now = TurnCountdownMonitor(step_cooldown_s=0.35, settle_delay_s=0.35), [], 10.0
+            for off in (125, 100, 80, 62, 58, 44, 44, 44, 44):
+                now += 0.5
+                said.append(mon.update(snap(off), now_mono=now, **kw))
+            return mon, [c for c in said if c], now
+
+        self.assertTrue(fly()[1])
+        mon, said, now = fly(say_directions=False)
+        self.assertEqual(said, [])
+        # Back on a place to fly to: turning is spoken again, with nothing left over from the fight
+        self.assertIsNone(mon.update(snap(44), now_mono=now + 0.5))
+        self.assertEqual(mon.update(snap(28), now_mono=now + 1.0)[2], 'beacon:countdown:30')
+        cue = mon.update(snap(28), detour_active=True, detour_entered=True, say_directions=False, now_mono=now + 1.5)
+        self.assertEqual(cue[2], 'beacon:detour_enter')
+
     def test_angular_velocity_suppresses_premature_settle_during_slow_turn(self):
         phys_turning = ShipPhysicsView(
             ship_pos=(0.0, 0.0, 0.0),
