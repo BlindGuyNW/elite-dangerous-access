@@ -709,7 +709,7 @@ class FlightStateMonitor:
                     elif dist_km > SAFE_DISENGAGE_MAX_DIST_KM and not supercruise_assist:
                         self._sc_safe_zone_near_announced = False
                         advice = self._approach_speed.update(
-                            eta_s, now, can_overshoot=speed_kms > SAFE_DISENGAGE_MAX_SPEED_KMS,
+                            eta_s, dist_km, now, can_overshoot=speed_kms > SAFE_DISENGAGE_MAX_SPEED_KMS,
                             hud_warning=warn_text is not None,
                         )
                         if advice is not None:
