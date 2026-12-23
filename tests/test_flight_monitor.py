@@ -319,13 +319,13 @@ class FlightMonitorTests(unittest.TestCase):
             HudTelemetrySnapshot(target_name='Coelho Station', cruise_distance='10.0Ls', speed_text='1.00c', throttle_desired=1.0, validated=True),
             supercruise=True, docked=False, now_mono=3.0,
         )
-        self.assertEqual([t for t, _, _ in a_prep], ['도달 약 10초, 지금 스로틀을 75%로 줄이세요'])
+        self.assertEqual([t for t, _, _ in a_prep], ['감속, 스로틀을 75%로 줄이세요'])
 
         a_seven = mon.update(
             HudTelemetrySnapshot(target_name='Coelho Station', cruise_distance='7.0Ls', speed_text='1.00c', throttle_desired=1.0, validated=True),
             supercruise=True, docked=False, now_mono=4.0,
         )
-        self.assertEqual([t for t, _, _ in a_seven], ['도달 7초, 지금 스로틀을 75%로 줄이세요'])
+        self.assertEqual([t for t, _, _ in a_seven], [])
 
         a_over = mon.update(
             HudTelemetrySnapshot(target_name='Coelho Station', cruise_distance='4.5Ls', speed_text='1.00c', throttle_desired=1.0, validated=True),
@@ -363,7 +363,7 @@ class FlightMonitorTests(unittest.TestCase):
             HudTelemetrySnapshot(target_name='Mawson Dock', cruise_distance='5.3Ls', speed_text='1.00c', throttle_desired=1.0, validated=True),
             supercruise=True, docked=False, now_mono=2.0,
         )
-        self.assertEqual([t for t, _, _ in a_53], ['도달 7초, 지금 스로틀을 75%로 줄이세요'])
+        self.assertEqual([t for t, _, _ in a_53], ['감속, 스로틀을 75%로 줄이세요'])
 
         for bad_star in ('BH', 'AEBE', 'MS'):
             txt = format_route_readiness(
@@ -468,13 +468,13 @@ class FlightMonitorTests(unittest.TestCase):
                 HudTelemetrySnapshot(target_name='Coelho Station', cruise_distance='10.0Ls', speed_text='1.00c', throttle_desired=1.0, validated=True),
                 supercruise=True, docked=False, now_mono=2.0,
             )
-            self.assertEqual([t for t, _, _ in a_prep], ['ETA about 10 seconds, set throttle to 75% now'])
+            self.assertEqual([t for t, _, _ in a_prep], ['Slow down, set throttle to 75%'])
 
             a_7 = mon.update(
                 HudTelemetrySnapshot(target_name='Coelho Station', cruise_distance='7.0Ls', speed_text='1.00c', throttle_desired=1.0, validated=True),
                 supercruise=True, docked=False, now_mono=3.0,
             )
-            self.assertEqual([t for t, _, _ in a_7], ['ETA 7 seconds, set throttle to 75% now'])
+            self.assertEqual([t for t, _, _ in a_7], [])
 
             a_near = mon.update(
                 HudTelemetrySnapshot(target_name='Coelho Station', cruise_distance='900km', speed_text='500km/s', throttle_desired=0.75, validated=True),
