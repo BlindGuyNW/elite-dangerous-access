@@ -90,7 +90,7 @@ class DestinationReadoutTests(unittest.TestCase):
         for dest in (Destination('Fuzong Base'), Destination('Otegine', True, 4.49), None):
             with self.subTest(dest=dest), use_language('en'):
                 text = format_destination_readout(dest, hud, supercruise=True)
-                self.assertTrue(text.startswith('Fuzong Base, distance 782 light seconds, ETA about'), text)
+                self.assertTrue(text.startswith('Fuzong Base, distance 782 light seconds, 26 seconds at current speed'), text)
         jump = HudTelemetrySnapshot(target_name='Dromi', target_distance='7.00Ly', cruise_name='Dromi',
                                     cruise_distance='7.00Ly', validated=True)
         self._both('Next jump, Dromi, 7.00 light years', '다음 도약, Dromi, 7.00 광년', None, jump)

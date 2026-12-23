@@ -9,38 +9,49 @@ from elite_access.i18n import use_language
 from native.scaleform.models import HudTelemetrySnapshot
 
 
-def _fly(etas, step=1.0, distances=None, **kwargs):
+def _fly(figures, step=1.0, **kwargs):
     coach = ApproachSpeedCoach()
     kwargs.setdefault('can_overshoot', True)
-    distances = distances or [100_000.0 - i for i in range(len(etas))]
-    alerts = [coach.update(eta, km, i * step, **kwargs) for i, (eta, km) in enumerate(zip(etas, distances))]
-    return [alert[2].removeprefix('flight:eta_') if alert else None for alert in alerts]
+    alerts = [coach.update(figure, i * step, **kwargs) for i, figure in enumerate(figures)]
+    return [alert[2].removeprefix('flight:') if alert else None for alert in alerts]
+
+
+# Seconds at current speed, once a second, from a hand-flown approach to Coelho Station with one
+# throttle move, from 100% to 62%. The ship dropped at the station on the first pass.
+GOOD_APPROACH = [
+    54.5, 45.4, 38.3, 32.6, 28.0, 24.2, 21.0, 18.2, 15.8, 14.2, 12.2, 11.0, 9.8, 10.1, 11.2, 11.6, 11.8, 11.3, 10.3,
+    8.8, 7.8, 7.6, 7.6, 7.5, *[7.6] * 30, 7.5, 7.7, 7.5, 7.5, 7.5, 7.4, 7.4, 7.4, 7.2, 7.1,
+]
 
 
 class ApproachSpeedCoachTests(unittest.TestCase):
-    def test_falling_eta_is_told_to_slow_down_then_to_stop(self):
-        self.assertEqual(_fly([14, 10, 7, 4.8]), [None, 'slow_down', None, 'overspeed'])
+    def test_recorded_good_approach_hears_two_lines(self):
+        spoken = _fly(GOOD_APPROACH)
+        self.assertEqual([line for line in spoken if line], ['slow_down', 'speed_right'])
+        self.assertEqual(GOOD_APPROACH[spoken.index('slow_down')], 11.0)
 
-    def test_steady_eta_near_seven_is_right_once(self):
-        self.assertEqual(_fly([9, 7.6, 7.4, 7.3, 7.3, 7.2]), ['slow_down', None, 'right', None, None, None])
+    def test_last_seconds_before_a_drop_are_quiet(self):
+        coach = ApproachSpeedCoach()
+        for i, figure in enumerate((9.0, 7.6, 7.5)):
+            coach.update(figure, float(i), can_overshoot=True)
+        self.assertIsNone(coach.update(6.5, 20.0, can_overshoot=False))
 
-    def test_easing_the_throttle_does_not_repeat_the_line(self):
-        # Four "set throttle to 75%" lines were spoken in 34 seconds on a flight like this.
-        self.assertEqual(_fly([10, 25, 10, 8.5, 30, 28, 10, 14, 10], step=2.0).count('slow_down'), 1)
+    def test_falling_figure_is_told_to_slow_down_then_too_fast(self):
+        self.assertEqual(_fly([14, 10, 7, 4.8]), [None, 'slow_down', None, 'too_fast'])
 
-    def test_advice_returns_after_a_long_slow_stretch_or_after_backing_off(self):
-        self.assertEqual(_fly([10] + [40] * 7 + [10], step=2.0).count('slow_down'), 2)
-        self.assertEqual(_fly([10, 9, 10.5, 9], distances=[1000.0, 900.0, 5000.0, 4500.0]).count('slow_down'), 2)
+    def test_speeding_up_again_is_told_to_slow_down_again(self):
+        self.assertEqual(_fly([10, 7.6, 7.5, 7.5, 6.4], step=3.0), ['slow_down', None, 'speed_right', None, 'slow_down'])
+        self.assertEqual(_fly([10, 20, 25, 10], step=3.0).count('slow_down'), 2)
+        self.assertEqual(_fly([10, 20, 10, 20, 10], step=1.0).count('slow_down'), 1, 'never twice within 8 seconds')
 
-    def test_too_fast_warning_waits_while_slowing_then_says_when_speed_is_right(self):
+    def test_too_fast_waits_while_slowing_then_says_when_speed_is_right(self):
         self.assertEqual(
             _fly([7, 4.5, 4.0, 4.4, 5.0, 5.9, 6.8, 7.0], step=2.0),
-            ['slow_down', 'overspeed', None, None, None, None, 'recovered', None],
+            ['slow_down', 'too_fast', None, None, None, None, 'speed_right', None],
         )
-        self.assertEqual(_fly([7, 4.5, 40], step=2.0)[-1], 'recovered')
 
-    def test_too_fast_warning_repeats_when_nothing_changes(self):
-        self.assertEqual(_fly([7, 4.5, 4.4, 4.3, 4.2, 4.1], step=2.0).count('overspeed'), 2)
+    def test_too_fast_repeats_when_nothing_changes(self):
+        self.assertEqual(_fly([7, 4.5, 4.4, 4.3, 4.2, 4.1], step=2.0).count('too_fast'), 2)
 
     def test_slow_ship_and_hud_warning_are_left_alone(self):
         self.assertEqual(_fly([7, 4.5], can_overshoot=False), ['slow_down', None])
@@ -51,8 +62,8 @@ class FlightMonitorAdviceTests(unittest.TestCase):
     def test_low_desired_value_no_longer_means_already_slow(self):
         # Recorded on build b1e9c86c near Dromi 3 a. The value read 0.53 while the ship overshot.
         for lang, expected in (
-            ('en', ['Slow down, set throttle to 75%', 'Too fast, set throttle to zero']),
-            ('ko', ['감속, 스로틀을 75%로 줄이세요', '접근 과속, 스로틀을 0으로 줄이세요']),
+            ('en', ['Slow down, 10 seconds at current speed', 'Too fast, 5 seconds at current speed']),
+            ('ko', ['감속하세요, 현재 속도로 10초', '접근 과속, 현재 속도로 5초']),
         ):
             with self.subTest(lang=lang), use_language(lang):
                 mon, spoken = FlightStateMonitor(), []
