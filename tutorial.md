@@ -119,9 +119,9 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
    - Turn on `Left Alt + C` (3D compass beacon). It ticks from the direction of your destination, and the kind of tick tells you what to do:
       - **Two quick rising notes:** the destination is above your nose. Pitch up.
       - **A lower ping:** it is below your nose. Pitch down.
-      - **A hollow beep:** the height is right. Turn left or right, towards the sound.
+      - **A hollow "beep beep":** the height is right. Turn left or right, towards the sound. This one keeps the same pace.
       - **A short, rough buzz:** it is behind you. The tick after the buzz says whether it is also above or below. A buzz alone means either way will bring you round.
-      - Ticks go from about one a second to 20 a second as you close in. When you are lined up dead ahead, a rising two-tone chime plays and the ticks stop.
+      - The above and below ticks go from about one a second to 20 a second as you near the right height. When you are lined up dead ahead, a rising two-tone chime plays and the beacon goes quiet.
       - When you chase a ship in combat, the beacon plays a steady low tone in place of the ticks.
    - Accelerate to 100% (`Shift+4`). Listen for the figure **"seconds at current speed"**, which is the distance divided by your speed right now. Sighted pilots read the same figure on screen and keep it near **7**. It is a speed check. The ship slows all the way in, so the figure stays near 7 for up to a minute on a good approach. Ease the throttle back at **"Slow down"** (about 75%, or `Shift+3`, is a good start) and hold it once you hear **"Speed is right"**. At **"Too fast"**, cut the throttle to zero (`X`) until your speed is right again. It also says the distance as you pass 1 light second, then 100, 10, 5 and 1 megameters, then 500 kilometers. It stays silent while Supercruise Assist is flying.
    - When you hear **`Press Left Ctrl+J to disengage`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.

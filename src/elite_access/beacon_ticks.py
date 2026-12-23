@@ -3,8 +3,9 @@
 A target in front plays one tick for its height against the nose:
 - 'above' (two quick rising notes) or 'below' (a full, lower ping), from about one a
   second when far off to ``FASTEST_HZ`` just before level;
-- 'level' (a hollow console beep) once the height is right, speeding up the same way as
-  the target comes to the centre from the left or right.
+- 'level' (a hollow console beep) once the height is right, in a fixed "beep beep" rhythm.
+  It never speeds up, so faster ticking only ever means height. The side it comes from
+  says which way to turn.
 A target behind plays 'behind' (a short, rough buzz) at a fixed pace, followed by the 'above' or
 'below' tick unless it is level. High always means the target is above the nose.
 
@@ -22,16 +23,17 @@ from ._spatial_synth import SAMPLE_RATE, _encode_wav_mono
 
 LEVEL_DEG = 5.0            # height that counts as level
 LEVEL_HYSTERESIS_DEG = 1.5
-CENTER_DEG = 6.5           # matches the beacon's lined-up cone
 FAR_DEG = 60.0             # slowest ticking from here outwards
 SLOWEST_HZ = 1.2
 FASTEST_HZ = 20.0
 BEHIND_PERIOD_S = 0.9
 BEHIND_TICK_DELAY_S = 0.3
-HOLD_PERIOD_S = 0.33       # on course around an obstacle, where no chime may play
+LEVEL_PERIOD_S = 0.8       # one "beep beep" and its pause
+LEVEL_PAIR_DELAY_S = 0.14
 
 _TICK_SECONDS = 0.36
 _MASTER_GAIN = 0.8
+_FULL_TICK_GAP_S = 0.3     # from this gap upwards a tick rings out in full
 _WAV_PEAK = 0.9
 # Gaps that get their own shortened copy, so fast ticks fade before the next one starts.
 FADE_GAPS_S = (0.05, 0.065, 0.085, 0.11, 0.15, 0.2, 0.27)
@@ -83,14 +85,14 @@ class Tick:
     @property
     def fade_index(self) -> int:
         """Index into the tick's WAV list: the longest shortened copy that fits, or the full one."""
-        if self.gap_s >= 0.3:
+        if self.gap_s >= _FULL_TICK_GAP_S:
             return len(FADE_GAPS_S)
         return max((i for i, gap in enumerate(FADE_GAPS_S) if gap <= self.gap_s + 1e-6), default=0)
 
 
-def tick_rate_hz(angle_deg: float, near_deg: float) -> float:
-    """Ticks per second for an angle: slow at ``FAR_DEG``, climbing steeply towards ``near_deg``."""
-    closeness = 1.0 - max(0.0, min(1.0, (abs(angle_deg) - near_deg) / (FAR_DEG - near_deg)))
+def tick_rate_hz(elevation_deg: float) -> float:
+    """Ticks per second for a height: slow at ``FAR_DEG``, climbing steeply towards level."""
+    closeness = 1.0 - max(0.0, min(1.0, (abs(elevation_deg) - LEVEL_DEG) / (FAR_DEG - LEVEL_DEG)))
     return SLOWEST_HZ * (FASTEST_HZ / SLOWEST_HZ) ** (closeness ** 1.3)
 
 
@@ -116,36 +118,42 @@ class TickPlanner:
             self._zone = 'above' if elevation_deg > 0.0 else 'below'
         return self._zone
 
-    def plan(
-        self, now: float, *, elevation_deg: float, off_axis_deg: float, in_front: bool, hold: bool = False,
-    ) -> Tick | None:
-        """Return the tick due at ``now``, if any, and set ``next_due`` for the caller's timer."""
+    def plan(self, now: float, *, elevation_deg: float, in_front: bool, hold: bool = False) -> Tick | None:
+        """Return the tick due at ``now``, if any, and set ``next_due`` for the caller's timer.
+
+        ``hold`` plays the level rhythm whatever the height, for a ship already on course.
+        """
         zone = self._update_zone(elevation_deg)
-        mode = ('hold' if hold else zone) if in_front else 'behind'
+        mode = ('level' if hold else zone) if in_front else 'behind'
         if mode != self._mode:
             self.reset()
             self._mode = mode
         if mode == 'behind':
-            if self._follow_up_at is not None and now >= self._follow_up_at:
-                self._follow_up_at = None
-                self.next_due = self._last + BEHIND_PERIOD_S
-                if zone != 'level':
-                    return Tick(zone, BEHIND_PERIOD_S)
-            if self._advance(now, BEHIND_PERIOD_S):
-                self._follow_up_at = self._last + BEHIND_TICK_DELAY_S
-                self.next_due = self._follow_up_at
-                return Tick('behind', BEHIND_PERIOD_S)
-            if self._follow_up_at is not None:
-                self.next_due = self._follow_up_at
-            return None
-        if mode == 'hold':
-            gap = HOLD_PERIOD_S
-        elif mode == 'level':
-            gap = 1.0 / tick_rate_hz(off_axis_deg, CENTER_DEG)
-        else:
-            gap = 1.0 / tick_rate_hz(elevation_deg, LEVEL_DEG)
-        if self._advance(now, gap):
-            return Tick('level' if mode == 'hold' else mode, gap)
+            follow_up = None if zone == 'level' else Tick(zone, BEHIND_PERIOD_S)
+            return self._plan_pair(
+                now, Tick('behind', BEHIND_PERIOD_S), follow_up, BEHIND_TICK_DELAY_S, BEHIND_PERIOD_S,
+            )
+        if mode == 'level':
+            beep = Tick('level', _FULL_TICK_GAP_S)
+            return self._plan_pair(now, beep, beep, LEVEL_PAIR_DELAY_S, LEVEL_PERIOD_S)
+        gap = 1.0 / tick_rate_hz(elevation_deg)
+        return Tick(mode, gap) if self._advance(now, gap) else None
+
+    def _plan_pair(
+        self, now: float, first: Tick, second: Tick | None, delay: float, period: float,
+    ) -> Tick | None:
+        """Two sounds ``delay`` apart, repeating every ``period``. ``second`` may be silent."""
+        if self._follow_up_at is not None and now >= self._follow_up_at:
+            self._follow_up_at = None
+            self.next_due = self._last + period
+            if second is not None:
+                return second
+        if self._advance(now, period):
+            self._follow_up_at = self._last + delay
+            self.next_due = self._follow_up_at
+            return first
+        if self._follow_up_at is not None:
+            self.next_due = self._follow_up_at
         return None
 
     def _advance(self, now: float, gap: float) -> bool:

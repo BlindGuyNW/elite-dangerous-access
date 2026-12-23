@@ -55,23 +55,29 @@ class _TickBackend:
 
 class TickPlannerTests(unittest.TestCase):
     def test_rate_climbs_steeply_from_slow_to_fast(self):
-        rates = [tick_rate_hz(angle, 5.0) for angle in (90, 60, 40, 20, 10, 5)]
+        rates = [tick_rate_hz(angle) for angle in (90, 60, 40, 20, 10, 5)]
         self.assertEqual(rates, sorted(rates))
         self.assertAlmostEqual(rates[0], beacon_ticks.SLOWEST_HZ)
         self.assertAlmostEqual(rates[1], beacon_ticks.SLOWEST_HZ)
         self.assertAlmostEqual(rates[-1], beacon_ticks.FASTEST_HZ)
         self.assertGreater(rates[4] - rates[3], rates[3] - rates[2])
-        self.assertEqual(tick_rate_hz(-20, 5.0), tick_rate_hz(20, 5.0))
+        self.assertEqual(tick_rate_hz(-20), tick_rate_hz(20))
 
-    def test_height_picks_the_tick_and_level_uses_the_side_angle(self):
+    def test_height_picks_the_tick(self):
         for elevation, name in ((25.0, 'above'), (-25.0, 'below'), (4.0, 'level'), (-4.0, 'level')):
             with self.subTest(elevation=elevation):
-                played = _run(TickPlanner(), 1.0, elevation_deg=elevation, off_axis_deg=30.0, in_front=True)
+                played = _run(TickPlanner(), 1.0, elevation_deg=elevation, in_front=True)
                 self.assertEqual({tick for _at, tick in played}, {name})
-        far = _run(TickPlanner(), 1.0, elevation_deg=0.0, off_axis_deg=60.0, in_front=True)
-        near = _run(TickPlanner(), 1.0, elevation_deg=0.0, off_axis_deg=8.0, in_front=True)
-        self.assertLessEqual(len(far), 2)
-        self.assertGreaterEqual(len(near), 16)
+
+    def test_level_is_a_fixed_double_beep(self):
+        played = _run(TickPlanner(), 1.7, elevation_deg=0.0, in_front=True)
+        self.assertEqual({tick for _at, tick in played}, {'level'})
+        gaps = [b[0] - a[0] for a, b in zip(played, played[1:])]
+        pair = beacon_ticks.LEVEL_PAIR_DELAY_S
+        pause = beacon_ticks.LEVEL_PERIOD_S - pair
+        self.assertEqual(len(gaps), 4)
+        for gap, expected in zip(gaps, (pair, pause, pair, pause)):
+            self.assertAlmostEqual(gap, expected, delta=0.005)
 
     def test_level_zone_does_not_flicker_at_its_edge(self):
         planner = TickPlanner()
@@ -79,32 +85,32 @@ class TickPlannerTests(unittest.TestCase):
         self.assertEqual(zones, ['above', 'above', 'above', 'level', 'level', 'level', 'above'])
 
     def test_fast_ticks_are_evenly_spaced(self):
-        played = _run(TickPlanner(), 1.0, elevation_deg=5.01, off_axis_deg=30.0, in_front=True)
+        played = _run(TickPlanner(), 1.0, elevation_deg=5.01, in_front=True)
         gaps = [b[0] - a[0] for a, b in zip(played, played[1:])]
         self.assertGreaterEqual(len(played), 19)
         self.assertLess(max(gaps) - min(gaps), 0.005)
 
     def test_moving_closer_does_not_wait_for_an_old_slow_gap(self):
         planner = TickPlanner()
-        self.assertIsNotNone(planner.plan(10.0, elevation_deg=60.0, off_axis_deg=60.0, in_front=True))
-        self.assertIsNone(planner.plan(10.1, elevation_deg=60.0, off_axis_deg=60.0, in_front=True))
-        self.assertIsNotNone(planner.plan(10.12, elevation_deg=8.0, off_axis_deg=60.0, in_front=True))
+        self.assertIsNotNone(planner.plan(10.0, elevation_deg=60.0, in_front=True))
+        self.assertIsNone(planner.plan(10.1, elevation_deg=60.0, in_front=True))
+        self.assertIsNotNone(planner.plan(10.12, elevation_deg=8.0, in_front=True))
 
     def test_behind_plays_its_own_sound_then_the_height_tick(self):
         for elevation, name in ((35.0, 'above'), (-35.0, 'below')):
             with self.subTest(elevation=elevation):
-                played = _run(TickPlanner(), 1.3, elevation_deg=elevation, off_axis_deg=150.0, in_front=False)
+                played = _run(TickPlanner(), 1.3, elevation_deg=elevation, in_front=False)
                 self.assertEqual([tick for _at, tick in played], ['behind', name, 'behind', name])
                 self.assertAlmostEqual(played[1][0], beacon_ticks.BEHIND_TICK_DELAY_S, delta=0.004)
                 self.assertAlmostEqual(played[2][0], beacon_ticks.BEHIND_PERIOD_S, delta=0.004)
-        level = _run(TickPlanner(), 1.2, elevation_deg=0.0, off_axis_deg=170.0, in_front=False)
+        level = _run(TickPlanner(), 1.2, elevation_deg=0.0, in_front=False)
         self.assertEqual([tick for _at, tick in level], ['behind', 'behind'])
 
     def test_coming_round_to_the_front_drops_the_waiting_tick(self):
         planner = TickPlanner()
-        planner.plan(10.0, elevation_deg=35.0, off_axis_deg=100.0, in_front=False)
-        self.assertEqual(planner.plan(10.05, elevation_deg=-35.0, off_axis_deg=80.0, in_front=True).name, 'below')
-        self.assertIsNone(planner.plan(10.2, elevation_deg=-35.0, off_axis_deg=80.0, in_front=True))
+        planner.plan(10.0, elevation_deg=35.0, in_front=False)
+        self.assertEqual(planner.plan(10.05, elevation_deg=-35.0, in_front=True).name, 'below')
+        self.assertIsNone(planner.plan(10.2, elevation_deg=-35.0, in_front=True))
 
 
 class TickSoundTests(unittest.TestCase):
@@ -177,10 +183,11 @@ class TickBeaconTests(unittest.TestCase):
         self.assertEqual(self._steps(), set())
         self.assertEqual(self.backend.chimes, 1)
 
-    def test_obstacle_detour_on_course_ticks_calmly_without_a_chime(self):
-        self.beacon.update_compass(_snap(1.0, 3.0), suppress_lock_chime=True)
+    def test_obstacle_detour_on_course_beeps_without_a_chime(self):
+        # 6 degrees up is outside the level zone, but on course it must not tick for height.
+        self.beacon.update_compass(_snap(6.0, 6.2), suppress_lock_chime=True)
         self.assertEqual(self._steps(0.5), {'level'})
-        self.assertLessEqual(len(self.backend.ticks), 2)
+        self.assertEqual(len(self.backend.ticks), 2)
         self.assertEqual(self.backend.chimes, 0)
 
     def test_combat_pursuit_keeps_the_tone(self):

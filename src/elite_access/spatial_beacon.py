@@ -688,7 +688,6 @@ class SpatialCompassBeacon:
                     tick = self._planner.plan(
                         time.perf_counter(),
                         elevation_deg=self._target_el_deg,
-                        off_axis_deg=self._target_off_deg,
                         in_front=self._target_in_front,
                         hold=self._suppress_lock_chime and self._target_off_deg <= self._align_enter_deg,
                     )
