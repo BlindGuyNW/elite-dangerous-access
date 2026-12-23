@@ -407,17 +407,11 @@ class CombatTacticalMonitor:
                             'combat:target_lost',
                         ))
 
-        if not combat_active or not hardpoints:
-            self._reset_turn_zone()
-        if not combat_active:
-            self._rear_state = False
-            self._rear_since = None
-            return out
-
-        effective_locked = self._was_target_locked
-
         # Blue zone: the speed where the ship turns best, as the game marks it on the speed gauge.
-        aiming = effective_locked and hardpoints and not quiet
+        # Spoken for any targeted ship, scanned or not and with hardpoints in or out, as the fork's owner asked.
+        if not self._was_target_locked:
+            self._reset_turn_zone()
+        aiming = self._was_target_locked and not quiet
         turn_state = self._update_turn_zone(now, speed_bars if aiming else None, turn_zone)
         if turn_state is not None:
             out.alerts.append((
@@ -426,6 +420,13 @@ class CombatTacticalMonitor:
                 FOCUS + 4,
                 f'combat:turn_{turn_state}',
             ))
+
+        if not combat_active:
+            self._rear_state = False
+            self._rear_since = None
+            return out
+
+        effective_locked = self._was_target_locked
 
         # 2. Track target identity switches cleanly (ignore transient 'Scanning...' transitions)
         t_key = clean_name.casefold() if (clean_name and not is_scanning_name) else None

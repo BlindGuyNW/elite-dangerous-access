@@ -383,14 +383,22 @@ class BlueZoneSpeechTests(unittest.TestCase):
         steps = [(0, 14, (4, 10)), (1, 14, (4, 10)), (2, 14, (5, 15)), (3, 14, (5, 15))]
         self.assertEqual([k for _, k in self._run(steps)], ['combat:turn_fast', 'combat:turn_blue'])
 
-    def test_silent_without_target_hardpoints_or_gauge(self):
+    def test_silent_without_target_or_gauge(self):
         steps = [(t, 0, (4, 10)) for t in range(4)]
         self.assertEqual(self._run(steps, target_locked=False), [])
-        self.assertEqual(self._run(steps, hardpoints=False), [])
         self.assertEqual(self._run(steps, verbosity='quiet'), [])
         self.assertEqual(self._run([(t, None, (4, 10)) for t in range(4)]), [])
         self.assertEqual(self._run([(t, 5, None) for t in range(4)]), [])
         self.assertEqual(self._run([(t, -3, (4, 10)) for t in range(4)]), [])
+
+    def test_works_with_hardpoints_in_on_a_ship_that_is_not_hostile(self):
+        steps = [(t, 0, (4, 10)) for t in range(4)]
+        self.assertEqual(self._run(steps, hardpoints=False, combat_active=False), [(1, 'combat:turn_slow')])
+
+    def test_a_new_target_hears_the_speed_again(self):
+        z, off = (4, 10), {'target_locked': False}
+        steps = [(0, 6, z), (1, 6, z), (2, 6, z, off), (3, 6, z, off), (4, 6, z), (5, 6, z)]
+        self.assertEqual(self._run(steps), [(1, 'combat:turn_blue'), (5, 'combat:turn_blue')])
 
     def test_a_missed_reading_does_not_repeat_the_same_words(self):
         steps = [(0, 6, (4, 10)), (1, 6, (4, 10)), (2, None, None), (3, 6, (4, 10)), (4.5, 6, (4, 10))]
