@@ -286,8 +286,8 @@ class CombatAudioCrosshairTests(unittest.TestCase):
                 elevation_deg=0.0, off_axis_deg=2.0,
             )
 
-            # In combat_pursuit: stays audible even at 2 deg off-axis, zero nav chime!
-            beacon.set_combat_state(pursuit=True, yield_to_crosshair=False)
+            # Aiming in weapon range: stays audible even at 2 deg off-axis, zero nav chime!
+            beacon.set_combat_state(pursuit=True, aim_cone_deg=3.5)
             beacon.update_compass(aligned_snap)
             for _ in range(5):
                 beacon.step_once()

@@ -49,7 +49,7 @@ class SeamlessBeaconAndDefenceFallbackTests(unittest.TestCase):
                 self.snaps = []
                 self.duck_scales = []
             def set_enabled(self, v): self.enabled = bool(v)
-            def set_combat_state(self, *, pursuit=False, yield_to_crosshair=False):
+            def set_combat_state(self, *, pursuit=False, yield_to_crosshair=False, aim_cone_deg=None):
                 self.combat_states.append((pursuit, yield_to_crosshair))
             def set_duck_scale(self, s): self.duck_scales.append(s)
             def update_compass(self, snap, **_kw): self.snaps.append(snap)

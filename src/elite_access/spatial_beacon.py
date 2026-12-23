@@ -7,8 +7,9 @@ Guidance towards a navigation target:
 - When the ship enters the aligned cone (in front & off_axis <= 6.5 deg), the ticks stop
   and a warm ascending two-tone chime (G4 -> D5) plays dead center once, with hysteresis
   exit at > 9.5 deg.
-- Combat pursuit keeps the seamless 155 Hz solid tone, whose low fundamental diffracts
-  around the head so opposite-side targets stay audible in a single earphone.
+- Combat uses the same ticks. In weapon range they carry on until the target is in the
+  firing cone, where ``combat_audio`` takes over with its steady lock tone.
+- The 155 Hz solid tone only plays on audio backends that cannot play ticks.
 - Immediately silences on toggle off, no active target, docking, open panels,
   open '/' dashboard, foreground loss, or shutdown.
 """
@@ -330,9 +331,10 @@ class SpatialCompassBeacon:
         self._target_duck_scale = 1.0
         self._combat_pursuit = False
         self._yield_to_crosshair = False
+        self._aim_cone_deg: float | None = None
         self._phase_t0 = time.monotonic()
         self._target_off_deg = 180.0
-        # Backends without play_tick keep the solid tone for navigation too.
+        # Backends without play_tick keep the solid tone.
         self._ticks_supported = False
         self._ticks_active = False
         self._planner = TickPlanner()
@@ -553,16 +555,26 @@ class SpatialCompassBeacon:
                 if self._should_tick_locked():
                     self._cond.notify_all()
 
-    def set_combat_state(self, *, pursuit: bool = False, yield_to_crosshair: bool = False) -> None:
-        """Switch between navigation (silence-on-align) and combat pursuit / crosshair yield."""
+    def set_combat_state(
+        self, *, pursuit: bool = False, yield_to_crosshair: bool = False, aim_cone_deg: float | None = None,
+    ) -> None:
+        """Tell the beacon what the fight needs from it.
+
+        ``pursuit`` tracks faster but otherwise guides like navigation. ``aim_cone_deg`` is the
+        firing cone while in weapon range: guidance then runs until the lock tone takes over,
+        without the chime and silence of navigation. ``yield_to_crosshair`` means that tone is on.
+        """
         with self._cond:
             was_ticking = self._should_tick_locked()
             p = bool(pursuit)
             y = bool(yield_to_crosshair)
-            changed = (p != self._combat_pursuit) or (y != self._yield_to_crosshair)
+            changed = (
+                (p != self._combat_pursuit) or (y != self._yield_to_crosshair) or (aim_cone_deg != self._aim_cone_deg)
+            )
             self._combat_pursuit = p
             self._yield_to_crosshair = y
-            if self._combat_pursuit or self._yield_to_crosshair:
+            self._aim_cone_deg = aim_cone_deg
+            if self._aim_cone_deg is not None or self._yield_to_crosshair:
                 self._locked_aligned = False
                 self._pending_chime = False
             now_ticking = self._should_tick_locked()
@@ -603,10 +615,14 @@ class SpatialCompassBeacon:
             self._target_off_deg = float(getattr(snapshot, 'off_axis_deg', 180.0))
             self._suppress_lock_chime = bool(suppress_lock_chime)
 
-            if self._combat_pursuit or self._yield_to_crosshair:
-                # Combat never silences on alignment or plays the navigation chime.
+            if self._aim_cone_deg is not None or self._yield_to_crosshair:
+                # In weapon range only the lock tone may say "on target".
                 self._locked_aligned = False
                 self._pending_chime = False
+                if self._aim_cone_deg is not None:
+                    # Fixed weapons have a cone narrower than the level zone. Scale the height so
+                    # "level" is only heard at a height that can bring the lock tone.
+                    self._target_el_deg *= max(1.0, self._align_enter_deg / max(1.0, self._aim_cone_deg))
             else:
                 off_deg = self._target_off_deg
                 lined_up = in_front and off_deg <= self._align_enter_deg
@@ -669,9 +685,7 @@ class SpatialCompassBeacon:
                 if abs(self._target_duck_scale - self._cur_duck_scale) < 0.005:
                     self._cur_duck_scale = self._target_duck_scale
 
-                self._ticks_active = (
-                    can_play and self._ticks_supported and not self._combat_pursuit and not self._locked_aligned
-                )
+                self._ticks_active = can_play and self._ticks_supported and not self._locked_aligned
                 if not self._ticks_active:
                     self._planner.reset()
                 if not can_play:

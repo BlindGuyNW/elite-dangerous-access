@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import time
+from types import SimpleNamespace
 import unittest
 import wave
 
@@ -190,11 +191,36 @@ class TickBeaconTests(unittest.TestCase):
         self.assertEqual(len(self.backend.ticks), 2)
         self.assertEqual(self.backend.chimes, 0)
 
-    def test_combat_pursuit_keeps_the_tone(self):
-        self.beacon.set_combat_state(pursuit=True)
-        self.beacon.update_compass(_snap(25.0, 40.0))
-        self.assertEqual(self._steps(), set())
-        self.assertGreater(self.backend.solid_gain, 0.4)
+    def test_a_chase_sounds_like_navigation(self):
+        for snap, expected in (
+            (_snap(25.0, 40.0), {'above'}),
+            (_snap(-30.0, 150.0, in_front=False), {'behind', 'below'}),
+        ):
+            with self.subTest(expected=expected):
+                self.beacon.set_combat_state(pursuit=True)
+                self.beacon.update_compass(snap)
+                self.assertEqual(self._steps(), expected)
+                self.assertEqual(self.backend.solid_gain, 0.0)
+        # The runtime repeats the combat state with every radar sample. That must not repeat the chime.
+        for _ in range(5):
+            self.beacon.set_combat_state(pursuit=True)
+            self.beacon.update_compass(_snap(1.0, 3.0))
+            self.beacon.step_once()
+        self.assertEqual(self._steps(0.2), set())
+        self.assertEqual(self.backend.chimes, 1)
+
+    def test_in_weapon_range_ticks_run_until_the_lock_tone(self):
+        # 4.5 degrees up is outside a fixed weapon's 3.5 degree cone: still "above", never silent.
+        self.beacon.set_combat_state(pursuit=True, aim_cone_deg=3.5)
+        self.beacon.update_compass(_snap(4.5, 4.5))
+        self.assertEqual(self._steps(0.2), {'above'})
+        self.beacon.set_combat_state(pursuit=True, aim_cone_deg=10.0)
+        self.beacon.update_compass(_snap(3.0, 12.0))
+        self.assertEqual(self._steps(0.2), {'level'})
+        self.beacon.set_combat_state(yield_to_crosshair=True)
+        self.beacon.update_compass(_snap(1.0, 2.0))
+        self.assertEqual(self._steps(0.2), set())
+        self.assertEqual(self.backend.chimes, 0)
 
     def test_silent_when_docked_in_a_panel_or_without_a_target(self):
         self.beacon.update_compass(_snap(25.0, 40.0))
@@ -212,6 +238,52 @@ class TickBeaconTests(unittest.TestCase):
         self.beacon.set_duck_scale(0.5)
         self._steps(0.6)
         self.assertAlmostEqual(self.backend.ticks[-1][1], 0.5, delta=0.05)
+
+
+class CombatHandoverTests(unittest.TestCase):
+    """In weapon range the ticks guide until the firing cone, then the lock tone takes over."""
+
+    def test_ticks_hand_over_to_the_lock_tone_and_back(self):
+        from elite_access.runtime.radar_compass import RadarCompassMixin
+
+        states, tones = [], []
+
+        class Runtime(RadarCompassMixin):
+            def __init__(self):
+                self.spatial_beacon = SimpleNamespace(
+                    set_combat_state=lambda **kw: states.append(kw), update_compass=lambda _snap: None)
+                self.combat_audio = SimpleNamespace(
+                    enabled=True, update_crosshair=tones.append, update_hostiles=lambda _h: None)
+                self.compass_align = None
+                self._cached_flight_flags = {
+                    'hardpoints': True, 'combat_in_range': True,
+                    'firing_cone_enter_deg': 10.0, 'firing_cone_exit_deg': 13.0,
+                }
+                blip = SimpleNamespace(targeted=True, affiliation='neutral_orange', hardpoints=False,
+                                       x=0.1, y=0.0, z=0.9, distance_norm=0.2)
+                self._latest_radar_snap = SimpleNamespace(visible=True, blips=(blip,))
+                self._latest_radar_snap_mono = 1e12
+
+        runtime = Runtime()
+
+        def look(off_deg, in_front=True):
+            runtime._push_effective_compass_to_assists(SimpleNamespace(
+                active=True, source='radar_target', in_front=in_front,
+                azimuth_deg=off_deg, elevation_deg=0.0, off_axis_deg=off_deg))
+            return states[-1], tones[-1]
+
+        ticking = {'pursuit': True, 'yield_to_crosshair': False, 'aim_cone_deg': 10.0}
+        state, tone = look(25.0)
+        self.assertEqual((state, tone), (ticking, None))
+        state, tone = look(8.0)
+        self.assertEqual(state, {'pursuit': False, 'yield_to_crosshair': True, 'aim_cone_deg': None})
+        self.assertTrue(tone.locked)
+        self.assertTrue(look(12.0)[1].locked)  # hysteresis: leaves at 13 degrees
+        self.assertEqual(look(14.0), (ticking, None))
+        self.assertEqual(look(150.0, in_front=False), ({**ticking, 'aim_cone_deg': None}, None))
+        # Out of weapon range there is never a lock tone, however well lined up.
+        runtime._cached_flight_flags['combat_in_range'] = False
+        self.assertEqual(look(1.0), ({**ticking, 'aim_cone_deg': None}, None))
 
 
 if __name__ == '__main__':

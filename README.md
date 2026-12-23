@@ -26,7 +26,7 @@ Everything below works in the Live ship game (**Elite Dangerous: Horizons** and 
    - Hear 7.5 km docking-range alerts and use an **Advanced Docking Computer** smoothly, or follow manual landing-pad alignment cues (`Left Alt + L`) once docking is granted—both inside stations and on exterior pads (outposts and surface ports).
    - Descend to planetary surface ports through **Orbital Cruise** and **Glide** with altitude, gravity, pitch/roll, and horizon audio cues.
 5. **Manual Space Combat & Emergencies:**
-   - Aim manually in space combat using a stereo audio crosshair, a steady firing-cone lock tone, and 3D cues for nearby ships and obstacles.
+   - Aim manually in space combat using the same 3D beacon ticks as navigation, a steady firing-cone lock tone, and 3D cues for nearby ships and obstacles.
    - Hear shield, hull, heat, damaged-module, and interdiction alerts—including your active key bindings for countermeasures—plus accidental `Tab` boost protection near stations or obstacles.
 6. **Quick Ship Dashboard, Accessible Elite Launcher & Bilingual Support:**
    - Press `/` anytime to browse ship status or trigger 23 ship controls, or use quick `Left Alt` shortcuts in flight.

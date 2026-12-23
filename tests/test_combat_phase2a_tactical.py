@@ -397,7 +397,7 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
                 self.states = []
                 self.snaps = []
 
-            def set_combat_state(self, *, pursuit=False, yield_to_crosshair=False):
+            def set_combat_state(self, *, pursuit=False, yield_to_crosshair=False, aim_cone_deg=None):
                 self.states.append((pursuit, yield_to_crosshair))
 
             def update_compass(self, snap):
@@ -808,7 +808,7 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
             def toggle(self):
                 self.enabled = False
                 return False
-            def set_combat_state(self, *, pursuit=False, yield_to_crosshair=False):
+            def set_combat_state(self, *, pursuit=False, yield_to_crosshair=False, aim_cone_deg=None):
                 self.combat_states.append((pursuit, yield_to_crosshair))
             def status(self):
                 return {'enabled': self.enabled, 'backend_error': self._err}

@@ -11,7 +11,7 @@ from ..combat_arbiter import (
     evaluate_beacon_mode,
     select_hostile_emitters,
 )
-from ..combat_audio import compute_crosshair_state, compute_pursuit_elevation_state
+from ..combat_audio import compute_crosshair_state
 from ..destination import current_destination
 from ..i18n import pick
 from ..state_catalog import state_entry_value
@@ -495,47 +495,37 @@ class RadarCompassMixin:
         combat_audio = getattr(self, 'combat_audio', None)
         combat_audio_ready = bool(combat_audio is not None and combat_audio.enabled)
 
+        # The beacon's ticks guide the whole chase. In weapon range the steady lock tone replaces
+        # them once the target is in the firing cone.
+        lock_state = None
+        cone_enter = float(flags.get('firing_cone_enter_deg', GIMBAL_CONE_ENTER_DEG))
+        aiming = bool(decision.allow_crosshair and eff_active and combat_audio_ready)
+        if aiming:
+            ch_state = compute_crosshair_state(
+                azimuth_deg=float(getattr(effective, 'azimuth_deg', 0.0)),
+                elevation_deg=float(getattr(effective, 'elevation_deg', 0.0)),
+                off_axis_deg=float(getattr(effective, 'off_axis_deg', 180.0)),
+                in_front=eff_in_front,
+                in_range=True,
+                cone_enter_deg=cone_enter,
+                cone_exit_deg=float(flags.get('firing_cone_exit_deg', GIMBAL_CONE_EXIT_DEG)),
+                was_locked=bool(getattr(self, '_last_crosshair_locked', False)),
+                native_locked=bool(flags.get('native_locked', False)),
+            )
+            if ch_state.locked:
+                lock_state = ch_state
+        self._last_crosshair_locked = lock_state is not None
+
         sb = getattr(self, 'spatial_beacon', None)
         if sb is not None and hasattr(sb, 'set_combat_state'):
-            yield_now = (decision.mode == 'combat_crosshair' and combat_audio_ready)
-            pursuit_now = (
-                decision.mode == 'combat_pursuit'
-                or (decision.mode == 'combat_crosshair' and not combat_audio_ready)
-            )
             sb.set_combat_state(
-                pursuit=pursuit_now,
-                yield_to_crosshair=yield_now,
+                pursuit=decision.is_combat and lock_state is None,
+                yield_to_crosshair=lock_state is not None,
+                aim_cone_deg=cone_enter if aiming and lock_state is None else None,
             )
 
         if combat_audio is not None:
-            if decision.allow_crosshair and eff_active:
-                cone_enter = float(flags.get('firing_cone_enter_deg', GIMBAL_CONE_ENTER_DEG))
-                cone_exit = float(flags.get('firing_cone_exit_deg', GIMBAL_CONE_EXIT_DEG))
-                native_locked = bool(flags.get('native_locked', False))
-                ch_state = compute_crosshair_state(
-                    azimuth_deg=float(getattr(effective, 'azimuth_deg', 0.0)),
-                    elevation_deg=float(getattr(effective, 'elevation_deg', 0.0)),
-                    off_axis_deg=float(getattr(effective, 'off_axis_deg', 180.0)),
-                    in_front=eff_in_front,
-                    in_range=True,
-                    cone_enter_deg=cone_enter,
-                    cone_exit_deg=cone_exit,
-                    was_locked=bool(getattr(self, '_last_crosshair_locked', False)),
-                    native_locked=native_locked,
-                )
-                self._last_crosshair_locked = ch_state.locked
-                combat_audio.update_crosshair(ch_state)
-            elif decision.mode == 'combat_pursuit' and eff_active and eff_in_front:
-                self._last_crosshair_locked = False
-                p_state = compute_pursuit_elevation_state(
-                    azimuth_deg=float(getattr(effective, 'azimuth_deg', 0.0)),
-                    elevation_deg=float(getattr(effective, 'elevation_deg', 0.0)),
-                    in_front=True,
-                )
-                combat_audio.update_crosshair(p_state if p_state.phase == 'crosshair' else None)
-            else:
-                self._last_crosshair_locked = False
-                combat_audio.update_crosshair(None)
+            combat_audio.update_crosshair(lock_state)
 
             if decision.allow_hostile_soundscape:
                 combat_audio.update_hostiles(select_hostile_emitters(getattr(self, '_latest_radar_snap', None)))
