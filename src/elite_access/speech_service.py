@@ -43,18 +43,27 @@ def _normalize_text(text: str) -> str:
 class PrismBackend:
     """Thread-safe wrapper around a single prism.Context / prism.Backend instance."""
 
-    def __init__(self, *, _prism_module=None, prefer_backend_id=None) -> None:
+    _RECONNECT_COOLDOWN_S = 0.5
+
+    def __init__(self, *, _prism_module=None, prefer_backend_id=None, _mono=None) -> None:
         self._prism_module = _prism_module
         self._prefer_backend_id = prefer_backend_id
+        self._mono = _mono
         self._lock = threading.Lock()
         self._context = None
         self._backend = None
+        self._reconnect_after_mono: float | None = None
         self.name = 'prism:uninitialized'
         self.last_error: str | None = None
+
+    def _now(self) -> float:
+        return self._mono() if self._mono is not None else time.monotonic()
 
     def _ensure_backend_locked(self):
         if self._backend is not None:
             return self._backend
+        if self._reconnect_after_mono is not None and self._now() < self._reconnect_after_mono:
+            raise SpeechBackendUnavailable(self.last_error or 'backend reconnect cooldown')
         try:
             mod = self._prism_module
             if mod is None:
@@ -66,11 +75,15 @@ class PrismBackend:
             else:
                 backend = self._context.create_best()
             self._backend = backend
+            self._reconnect_after_mono = None
             backend_name = getattr(backend, 'name', 'unknown')
             self.name = f'prism:{backend_name}'
             self.last_error = None
             return backend
         except Exception as error:
+            self._backend = None
+            self._context = None
+            self._reconnect_after_mono = self._now() + self._RECONNECT_COOLDOWN_S
             self.last_error = f'{type(error).__name__}: {error}'
             raise SpeechBackendUnavailable(self.last_error) from error
 
@@ -95,6 +108,10 @@ class PrismBackend:
                 self.last_error = None
                 return 0
             except Exception as error:
+                # Invalidate the dead backend handle with a short cooldown so an NVDA
+                # restart auto-recovers without hammering Prism in a tight loop.
+                self._backend = None
+                self._reconnect_after_mono = self._now() + self._RECONNECT_COOLDOWN_S
                 self.last_error = f'{type(error).__name__}: {error}'
                 raise SpeechBackendUnavailable(self.last_error) from error
 
@@ -131,6 +148,7 @@ class PrismBackend:
         with self._lock:
             self._backend = None
             self._context = None
+            self._reconnect_after_mono = None
 
 
 class SpeechService:
@@ -141,6 +159,7 @@ class SpeechService:
     _FLIGHT_GUIDANCE_SCOPE = 'flight_guidance'
     _CRITICAL_COALESCE_WINDOW_S = 0.8
     _ALERT_PROTECT_WINDOW_S = 2.5
+    _BACKEND_LOCK_TIMEOUT_S = 0.05
 
     def __init__(
         self,
@@ -173,6 +192,8 @@ class SpeechService:
         self._active_msg: SpeechMessage | None = None
         self._active_seq: int | None = None
         self._active_cancelled_seq: int | None = None
+        self._active_cancel_stopped_seq: int | None = None
+        self._active_cancel_reason: str | None = None
         self._last_spoken_was_focus = False
         self._last_spoken_focus_msg: SpeechMessage | None = None
         self._last_spoken_scope: str | None = None
@@ -273,45 +294,69 @@ class SpeechService:
         semantics for periodic polling.
         """
         stopped = False
+        should_stop = False
+        is_completed_focus = False
+        target_seq: int | None = None
+        cancelled_key: str | None = None
         interrupted_msg: SpeechMessage | None = None
-        with self._backend_lock:
-            should_stop = False
-            cancelled_key: str | None = None
-            with self._cond:
-                if self._closing or self._failed:
-                    return False
-                pending_focus = self._pending.pop(('focus', ''), None)
-                if pending_focus is not None:
-                    self._record('speech_discarded', key=pending_focus[1].key, reason=reason)
-                has_non_focus_pending = bool(self._pending)
-                if self._active_msg is not None:
-                    if (self._is_focus(self._active_msg)
-                            and self._active_seq is not None
-                            and self._active_cancelled_seq != self._active_seq):
-                        should_stop = True
-                        cancelled_key = self._active_msg.key
-                        interrupted_msg = self._active_msg
-                        self._active_cancelled_seq = self._active_seq
-                        self._last_spoken_was_focus = False
-                        self._last_spoken_focus_msg = None
-                        self._last_spoken_scope = None
-                        self._last_spoken_priority = 0
-                elif self._last_spoken_was_focus and not has_non_focus_pending:
+        # Cancel pending focus and mark active focus cancelled immediately under _cond
+        # without ever acquiring _backend_lock while holding _cond.
+        with self._cond:
+            if self._closing or self._failed:
+                return False
+            pending_focus = self._pending.pop(('focus', ''), None)
+            if pending_focus is not None:
+                self._record('speech_discarded', key=pending_focus[1].key, reason=reason)
+            has_non_focus_pending = bool(self._pending)
+            if self._active_msg is not None:
+                if (self._is_focus(self._active_msg)
+                        and self._active_seq is not None
+                        and self._active_cancelled_seq != self._active_seq):
                     should_stop = True
-                    interrupted_msg = self._last_spoken_focus_msg
+                    target_seq = self._active_seq
+                    cancelled_key = self._active_msg.key
+                    interrupted_msg = self._active_msg
+                    self._active_cancelled_seq = self._active_seq
+                    self._active_cancel_reason = reason
                     self._last_spoken_was_focus = False
                     self._last_spoken_focus_msg = None
                     self._last_spoken_scope = None
                     self._last_spoken_priority = 0
-            if should_stop:
-                try:
-                    self.backend.stop()
-                    stopped = True
-                except Exception:
-                    pass
+            elif self._last_spoken_was_focus and not has_non_focus_pending:
+                should_stop = True
+                is_completed_focus = True
+                target_seq = self._utterance_seq
+                interrupted_msg = self._last_spoken_focus_msg
+                self._last_spoken_was_focus = False
+                self._last_spoken_focus_msg = None
+                self._last_spoken_scope = None
+                self._last_spoken_priority = 0
+        fired_stop = False
+        if should_stop and self._backend_lock.acquire(timeout=self._BACKEND_LOCK_TIMEOUT_S):
+            try:
+                still_target = False
                 with self._cond:
-                    self._record('speech_cancelled', key=cancelled_key, reason=reason)
-        if stopped and interrupted_msg is not None and self.on_focus_interrupted is not None:
+                    already_stopped = (self._active_cancel_stopped_seq == target_seq)
+                    if (not self._closing and not self._failed
+                            and self._utterance_seq == target_seq
+                            and not already_stopped):
+                        still_target = (not is_completed_focus) or (not self._pending)
+                        if still_target:
+                            self._active_cancel_stopped_seq = target_seq
+                if still_target:
+                    try:
+                        self.backend.stop()
+                        stopped = True
+                        fired_stop = True
+                    except Exception:
+                        pass
+                    with self._cond:
+                        self._record('speech_cancelled', key=cancelled_key, reason=reason)
+                elif already_stopped:
+                    stopped = True
+            finally:
+                self._backend_lock.release()
+        if fired_stop and interrupted_msg is not None and self.on_focus_interrupted is not None:
             try:
                 self.on_focus_interrupted(interrupted_msg)
             except Exception:
@@ -338,28 +383,39 @@ class SpeechService:
                     target_seq = self._active_seq
                     target_key = self._active_msg.key
                     target_msg = self._active_msg
+                    self._active_cancelled_seq = target_seq
+                    self._active_cancel_reason = 'focus_expired'
+                    self._last_spoken_was_focus = False
+                    self._last_spoken_focus_msg = None
+                    self._last_spoken_scope = None
+                    self._last_spoken_priority = 0
             status = self._status_locked()
         if target_seq is not None:
             should_stop = False
             stopped = False
-            with self._backend_lock:
-                with self._cond:
-                    if (not self._closing
-                            and self._utterance_seq == target_seq
-                            and self._active_cancelled_seq != target_seq
-                            and ('focus', '') not in self._pending):
-                        should_stop = True
-                        self._active_cancelled_seq = target_seq
-                    status = self._status_locked()
-                if should_stop:
-                    try:
-                        self.backend.stop()
-                        stopped = True
-                    except Exception:
-                        pass
+            if self._backend_lock.acquire(timeout=self._BACKEND_LOCK_TIMEOUT_S):
+                try:
                     with self._cond:
-                        self._record('speech_cancelled', key=target_key, reason='focus_expired')
+                        if (not self._closing
+                                and self._utterance_seq == target_seq
+                                and self._active_cancel_stopped_seq != target_seq
+                                and ('focus', '') not in self._pending):
+                            should_stop = True
+                            self._active_cancel_stopped_seq = target_seq
                         status = self._status_locked()
+                    if should_stop:
+                        try:
+                            self.backend.stop()
+                            stopped = True
+                        except Exception:
+                            pass
+                        with self._cond:
+                            self._record('speech_cancelled', key=target_key, reason='focus_expired')
+                            status = self._status_locked()
+                finally:
+                    self._backend_lock.release()
+            else:
+                status = self.status()
             if stopped and target_msg is not None and self.on_focus_interrupted is not None:
                 try:
                     self.on_focus_interrupted(target_msg)
@@ -421,6 +477,7 @@ class SpeechService:
                 started_perf_ns = time.perf_counter_ns()
                 started_at, started_ns = _event_time()
                 cancelled_before_send = False
+                cancelled_in_flight = False
                 with self._backend_lock:
                     with self._cond:
                         cancelled_before_send = (
@@ -452,16 +509,37 @@ class SpeechService:
                         try:
                             status_code = self.backend.speak(msg.text, interrupt=interrupt)
                             if status_code == 0:
-                                self.backend.braille(msg.text)
+                                skip_braille = False
+                                stop_in_flight = False
+                                cancel_reason: str | None = None
+                                with self._cond:
+                                    is_cancelled = (self._active_cancelled_seq == utterance_seq)
+                                    skip_braille = is_cancelled or self._closing
+                                    if (is_cancelled and not self._closing
+                                            and self._active_cancel_stopped_seq != utterance_seq
+                                            and ('focus', '') not in self._pending):
+                                        stop_in_flight = True
+                                        cancel_reason = self._active_cancel_reason or 'cancelled'
+                                        self._active_cancel_stopped_seq = utterance_seq
+                                if stop_in_flight:
+                                    try:
+                                        self.backend.stop()
+                                        cancelled_in_flight = True
+                                    except Exception:
+                                        pass
+                                    with self._cond:
+                                        self._record('speech_cancelled', key=msg.key, reason=cancel_reason)
+                                elif not skip_braille:
+                                    self.backend.braille(msg.text)
                             result = {
-                                'outcome': 'completed' if status_code == 0 else 'failed',
+                                'outcome': 'cancelled' if cancelled_in_flight else ('completed' if status_code == 0 else 'failed'),
                                 'status_code': status_code,
                                 'backend': getattr(self.backend, 'name', 'unknown'),
                                 'interrupt': interrupt,
                                 'user_heard': None,
                             }
-                            ok = status_code == 0
-                            cleanup_verified = ok
+                            ok = (status_code == 0) and not cancelled_in_flight
+                            cleanup_verified = (status_code == 0) or cancelled_in_flight
                         except Exception as error:
                             result = {
                                 'outcome': 'failed',
@@ -473,7 +551,7 @@ class SpeechService:
                             ok = False
                             cleanup_verified = False
                 with self._cond:
-                    if not cancelled_before_send and ok:
+                    if not cancelled_before_send and ok and self._active_cancelled_seq != utterance_seq:
                         is_focus_msg = self._is_focus(msg)
                         self._last_spoken_was_focus = is_focus_msg
                         self._last_spoken_focus_msg = msg if is_focus_msg else None
@@ -485,12 +563,17 @@ class SpeechService:
                     self._active_seq = None
                     self._record('speech_finished', key=msg.key, token=token,
                                  result=result, cleanup_verified=cleanup_verified, user_heard=None)
-                    if not ok and not cancelled_before_send:
+                    if not ok and not cancelled_before_send and not cancelled_in_flight:
                         self._last_error = result.get('error_type') or 'speech_failed'
                     self._cond.notify_all()
                 if self.on_message_finished is not None:
                     try:
                         self.on_message_finished(msg, result, cleanup_verified)
+                    except Exception:
+                        pass
+                if cancelled_in_flight and self.on_focus_interrupted is not None:
+                    try:
+                        self.on_focus_interrupted(msg)
                     except Exception:
                         pass
         except Exception as error:
@@ -535,14 +618,19 @@ class SpeechService:
     def stop(self, timeout: float = 2.0) -> dict:
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout <= 10:
             raise ValueError('Speech stop timeout must be between zero and ten seconds')
+        deadline = time.monotonic() + float(timeout)
         with self._cond:
             self._closing = True
             self._prune_locked()
             self._cond.notify_all()
         if threading.current_thread() is not self._worker:
             self._worker.join(timeout)
-        try:
-            self.backend.stop()
-        except Exception:
-            pass
+        remaining = max(0.0, deadline - time.monotonic())
+        if self._backend_lock.acquire(timeout=remaining):
+            try:
+                self.backend.stop()
+            except Exception:
+                pass
+            finally:
+                self._backend_lock.release()
         return self.status()

@@ -331,6 +331,8 @@ class SpeechServiceTests(unittest.TestCase):
             is_current=lambda m: valid.get(m.key, False),
             on_message_finished=on_fin,
         )
+        # Allow generous lock-wait headroom for this concurrency test's 0.03s sleep on busy CI runners.
+        svc._BACKEND_LOCK_TIMEOUT_S = 0.5
         try:
             # Part A: In-flight invalid focus cancelled at most once (no duplicate backend.stop()).
             backend.speak_release.clear()
@@ -380,6 +382,381 @@ class SpeechServiceTests(unittest.TestCase):
         finally:
             backend.speak_release.set()
             self.assertTrue(svc.stop(2.0)['complete'])
+
+    def test_prism_backend_invalidates_on_speak_exception_and_recovers_after_cooldown(self):
+        from elite_access.speech_service import SpeechBackendUnavailable
+
+        now = [100.0]
+        created: list[object] = []
+
+        class _FlakyBackendImpl(_FakePrismBackendImpl):
+            def __init__(self, fail_once=False):
+                super().__init__(name='NVDA')
+                self.fail_once = fail_once
+
+            def speak(self, text: str, interrupt: bool = False) -> None:
+                if self.fail_once:
+                    self.fail_once = False
+                    raise RuntimeError('nvda restarted')
+                super().speak(text, interrupt=interrupt)
+
+        first = _FlakyBackendImpl(fail_once=True)
+        second = _FlakyBackendImpl(fail_once=False)
+        backends = [first, second]
+
+        class _RotatingPrismModule:
+            def Context(self):
+                def _create():
+                    impl = backends.pop(0)
+                    created.append(impl)
+                    return impl
+                return SimpleNamespace(create_best=_create, create=lambda _bid: _create())
+
+        backend = PrismBackend(_prism_module=_RotatingPrismModule(), _mono=lambda: now[0])
+        self.assertTrue(backend.available())
+        self.assertEqual(len(created), 1)
+
+        with self.assertRaises(SpeechBackendUnavailable):
+            backend.speak('Before restart')
+        self.assertIsNone(backend._backend)
+
+        # Within 0.5s cooldown: does not re-create backend or hammer Prism.
+        now[0] += 0.2
+        self.assertFalse(backend.available())
+        with self.assertRaises(SpeechBackendUnavailable):
+            backend.speak('During cooldown')
+        self.assertEqual(len(created), 1)
+
+        # After cooldown elapses: reconnects cleanly to the new backend instance.
+        now[0] += 0.4
+        self.assertEqual(backend.speak('After restart', interrupt=True), 0)
+        self.assertEqual(len(created), 2)
+        self.assertIs(backend._backend, second)
+        self.assertEqual(second.spoken, [('After restart', True)])
+
+        # Context creation failure resets _context so the next attempt rebuilds a fresh context.
+        ctx_calls: list[int] = []
+
+        class _RebuildPrism:
+            def Context(self):
+                ctx_calls.append(1)
+                if len(ctx_calls) == 1:
+                    def _boom():
+                        raise RuntimeError('stale ctx')
+                    return SimpleNamespace(create_best=_boom, create=lambda _bid: _boom())
+                return SimpleNamespace(
+                    create_best=lambda: _FakePrismBackendImpl(name='NVDA'),
+                    create=lambda _bid: _FakePrismBackendImpl(name='NVDA'),
+                )
+
+        b_ctx = PrismBackend(_prism_module=_RebuildPrism(), _mono=lambda: now[0])
+        with self.assertRaises(SpeechBackendUnavailable):
+            b_ctx.speak('ctx fail')
+        self.assertIsNone(b_ctx._context)
+        now[0] += 0.6
+        self.assertEqual(b_ctx.speak('ctx rebuilt'), 0)
+        self.assertEqual(len(ctx_calls), 2)
+
+    def test_stop_does_not_deadlock_when_speak_stalls_on_backend_lock(self):
+        import time
+
+        class _StallingBackend:
+            name = 'fake:stalling'
+            last_error = None
+
+            def __init__(self):
+                self.entered = threading.Event()
+                self.release = threading.Event()
+                self.stops = 0
+
+            def available(self):
+                return True
+
+            def speak(self, text, *, interrupt=False):
+                self.entered.set()
+                self.release.wait(2.0)
+                return 0
+
+            def braille(self, text):
+                return 0
+
+            def stop(self):
+                self.stops += 1
+                return 0
+
+        backend = _StallingBackend()
+        svc = SpeechService(backend, is_current=lambda _m: True)
+        try:
+            svc.enqueue([_msg('Stalled', key='stall-1')])
+            self.assertTrue(backend.entered.wait(1.0))
+            t0 = time.monotonic()
+            proof = svc.stop(0.08)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.5)
+            self.assertFalse(proof['complete'])
+            self.assertTrue(proof['worker_alive'])
+            self.assertTrue(proof['recovery_required'])
+            self.assertEqual(backend.stops, 0)
+        finally:
+            backend.release.set()
+            self.assertTrue(svc.stop(1.0)['complete'])
+
+    def test_interrupt_focus_and_refresh_cancel_state_when_backend_lock_is_busy(self):
+        import time
+
+        class _BusyBackend:
+            name = 'fake:busy'
+            last_error = None
+
+            def __init__(self):
+                self.entered = threading.Event()
+                self.release = threading.Event()
+                self.brailles: list[str] = []
+                self.stops = 0
+
+            def available(self):
+                return True
+
+            def speak(self, text, *, interrupt=False):
+                self.entered.set()
+                self.release.wait(2.0)
+                return 0
+
+            def braille(self, text):
+                self.brailles.append(text)
+                return 0
+
+            def stop(self):
+                self.stops += 1
+                return 0
+
+        # 1. interrupt_focus cancels pending focus, marks _active_cancelled_seq without deadlocking,
+        #    and _run() skips braille, delivers the deferred stop, records cancelled outcome with
+        #    cleanup_verified=True, and fires on_message_finished before on_focus_interrupted.
+        backend = _BusyBackend()
+        finished1 = threading.Event()
+        interrupted1_evt = threading.Event()
+        events1: list[str] = []
+        results1: list[tuple[dict, bool]] = []
+        interrupted1: list[str] = []
+
+        def _on_fin1(m, r, ok):
+            if m.key == 'f-active':
+                events1.append('finished')
+                results1.append((r, ok))
+                finished1.set()
+
+        def _on_int1(m):
+            events1.append('interrupted')
+            interrupted1.append(m.key)
+            interrupted1_evt.set()
+
+        svc = SpeechService(
+            backend,
+            is_current=lambda _m: True,
+            on_message_finished=_on_fin1,
+            on_focus_interrupted=_on_int1,
+        )
+        try:
+            svc.enqueue([_msg('ActiveFocus', key='f-active', scope='current_menu')])
+            self.assertTrue(backend.entered.wait(1.0))
+            active_seq = svc.status() and svc._active_seq
+            self.assertIsNotNone(active_seq)
+            # Queue a newer focus item while active focus is stalled on _backend_lock.
+            svc.enqueue([_msg('PendingFocus', key='f-pending', scope='current_menu')])
+            t0 = time.monotonic()
+            stopped = svc.interrupt_focus(reason='navigation_keydown')
+            elapsed = time.monotonic() - t0
+            self.assertFalse(stopped)
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(backend.stops, 0)
+            with svc._cond:
+                self.assertNotIn(('focus', ''), svc._pending)
+                self.assertEqual(svc._active_cancelled_seq, active_seq)
+            backend.release.set()
+            self.assertTrue(finished1.wait(2.0))
+            self.assertTrue(interrupted1_evt.wait(2.0))
+            self.assertEqual(backend.brailles, [])
+            self.assertEqual(backend.stops, 1)
+            self.assertEqual(events1, ['finished', 'interrupted'])
+            self.assertEqual(interrupted1, ['f-active'])
+            self.assertEqual(results1[0][0]['outcome'], 'cancelled')
+            self.assertTrue(results1[0][1])
+            self.assertIsNone(svc.status()['last_error'])
+            with svc._cond:
+                self.assertFalse(svc._last_spoken_was_focus)
+            cancelled1 = [r for r in svc.drain_results() if r['kind'] == 'speech_cancelled']
+            self.assertEqual(len(cancelled1), 1)
+            self.assertEqual(cancelled1[0]['reason'], 'navigation_keydown')
+        finally:
+            backend.release.set()
+            self.assertTrue(svc.stop(1.0)['complete'])
+
+        # 2. refresh() clears stale _last_spoken_was_focus from a prior completed focus utterance,
+        #    marks _active_cancelled_seq even when _backend_lock is stalled, and _run() delivers the
+        #    deferred stop with cancelled outcome and on_message_finished -> on_focus_interrupted order.
+        backend2 = _BusyBackend()
+        prev_done2 = threading.Event()
+        finished2 = threading.Event()
+        interrupted2_evt = threading.Event()
+        events2: list[str] = []
+        results2: list[tuple[dict, bool]] = []
+        interrupted2: list[str] = []
+        valid = {'r-prev': True, 'r-active': True}
+
+        def _on_fin2(m, r, ok):
+            if m.key == 'r-prev':
+                prev_done2.set()
+            elif m.key == 'r-active':
+                events2.append('finished')
+                results2.append((r, ok))
+                finished2.set()
+
+        def _on_int2(m):
+            events2.append('interrupted')
+            interrupted2.append(m.key)
+            interrupted2_evt.set()
+
+        svc2 = SpeechService(
+            backend2,
+            is_current=lambda m: valid.get(m.key, False),
+            on_message_finished=_on_fin2,
+            on_focus_interrupted=_on_int2,
+        )
+        try:
+            # First complete a focus utterance so _last_spoken_was_focus starts True.
+            backend2.release.set()
+            svc2.enqueue([_msg('PrevFocus', key='r-prev', scope='current_menu')])
+            self.assertTrue(prev_done2.wait(2.0))
+            with svc2._cond:
+                self.assertTrue(svc2._last_spoken_was_focus)
+            backend2.brailles.clear()
+            backend2.entered.clear()
+            backend2.release.clear()
+
+            svc2.enqueue([_msg('ActiveRefresh', key='r-active', scope='current_menu')])
+            self.assertTrue(backend2.entered.wait(1.0))
+            active_seq2 = svc2._active_seq
+            self.assertIsNotNone(active_seq2)
+            valid['r-active'] = False
+            t0 = time.monotonic()
+            status = svc2.refresh()
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.5)
+            self.assertEqual(backend2.stops, 0)
+            self.assertEqual(status['active_key'], 'r-active')
+            with svc2._cond:
+                self.assertEqual(svc2._active_cancelled_seq, active_seq2)
+                self.assertFalse(svc2._last_spoken_was_focus)
+                self.assertIsNone(svc2._last_spoken_focus_msg)
+            backend2.release.set()
+            self.assertTrue(finished2.wait(2.0))
+            self.assertTrue(interrupted2_evt.wait(2.0))
+            self.assertEqual(backend2.brailles, [])
+            self.assertEqual(backend2.stops, 1)
+            self.assertEqual(events2, ['finished', 'interrupted'])
+            self.assertEqual(interrupted2, ['r-active'])
+            self.assertEqual(results2[0][0]['outcome'], 'cancelled')
+            self.assertTrue(results2[0][1])
+            self.assertIsNone(svc2.status()['last_error'])
+            with svc2._cond:
+                self.assertFalse(svc2._last_spoken_was_focus)
+                self.assertIsNone(svc2._last_spoken_focus_msg)
+            # Subsequent interrupt_focus must NOT stop again.
+            self.assertFalse(svc2.interrupt_focus(reason='navigation_keydown'))
+            self.assertEqual(backend2.stops, 1)
+            cancelled2 = [r for r in svc2.drain_results() if r['kind'] == 'speech_cancelled']
+            self.assertEqual(len(cancelled2), 1)
+            self.assertEqual(cancelled2[0]['reason'], 'focus_expired')
+        finally:
+            backend2.release.set()
+            self.assertTrue(svc2.stop(1.0)['complete'])
+
+    def test_interrupt_focus_during_inflight_speak_does_not_rearm_last_spoken_focus(self):
+        class _InflightBackend:
+            name = 'fake:inflight'
+            last_error = None
+
+            def __init__(self):
+                self.entered = threading.Event()
+                self.release = threading.Event()
+                self.stops = 0
+
+            def available(self):
+                return True
+
+            def speak(self, text, *, interrupt=False):
+                self.entered.set()
+                self.release.wait(2.0)
+                return 0
+
+            def braille(self, text):
+                return 0
+
+            def stop(self):
+                self.stops += 1
+                return 0
+
+        backend = _InflightBackend()
+        finished = threading.Event()
+        interrupted_evt = threading.Event()
+        events: list[str] = []
+        results: list[tuple[dict, bool]] = []
+        interrupted: list[str] = []
+
+        def _on_fin(m, r, ok):
+            if m.key == 'f-race':
+                events.append('finished')
+                results.append((r, ok))
+                finished.set()
+
+        def _on_int(m):
+            events.append('interrupted')
+            interrupted.append(m.key)
+            interrupted_evt.set()
+
+        svc = SpeechService(
+            backend,
+            is_current=lambda _m: True,
+            on_message_finished=_on_fin,
+            on_focus_interrupted=_on_int,
+        )
+        svc._BACKEND_LOCK_TIMEOUT_S = 0.5
+        try:
+            svc.enqueue([_msg('Options', key='f-race', scope='current_menu')])
+            self.assertTrue(backend.entered.wait(1.0))
+
+            t_int = threading.Thread(target=svc.interrupt_focus, kwargs={'reason': 'navigation_keydown'})
+            t_int.start()
+            # Wait until interrupt_focus marks the active utterance cancelled under _cond.
+            import time
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                with svc._cond:
+                    if svc._active_cancelled_seq == svc._active_seq and svc._active_seq is not None:
+                        break
+                time.sleep(0.002)
+            backend.release.set()
+            t_int.join(2.0)
+            self.assertTrue(finished.wait(2.0))
+            self.assertTrue(interrupted_evt.wait(2.0))
+
+            with svc._cond:
+                self.assertFalse(svc._last_spoken_was_focus)
+                self.assertIsNone(svc._last_spoken_focus_msg)
+            self.assertEqual(backend.stops, 1)
+            self.assertEqual(interrupted, ['f-race'])
+            self.assertEqual(events, ['finished', 'interrupted'])
+            self.assertEqual(results[0][0]['outcome'], 'cancelled')
+            self.assertTrue(results[0][1])
+            self.assertIsNone(svc.status()['last_error'])
+
+            self.assertFalse(svc.interrupt_focus(reason='navigation_keydown'))
+            self.assertEqual(backend.stops, 1)
+            self.assertEqual(interrupted, ['f-race'])
+        finally:
+            backend.release.set()
+            self.assertTrue(svc.stop(1.0)['complete'])
 
 
 if __name__ == '__main__':
