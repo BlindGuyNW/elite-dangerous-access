@@ -142,21 +142,6 @@ def format_bound_action(
     return None
 
 
-def format_bound_pair(
-    bindings: Mapping[str, Any] | None,
-    first_action: str,
-    second_action: str,
-    *,
-    context: str = 'ship',
-) -> str | None:
-    """Format a pair of bound actions (e.g. Roll Left / Roll Right) if both are confirmed."""
-    k1 = format_bound_action(bindings, first_action, context=context)
-    k2 = format_bound_action(bindings, second_action, context=context)
-    if k1 and k2:
-        return f'{k1}, {k2}'
-    return k1 or k2
-
-
 def format_landing_gear_status(landing_gear: bool, bindings: Mapping[str, Any] | None = None) -> str:
     """Format bilingual landing gear status with dynamic active binding key when retracted."""
     if landing_gear:
@@ -165,28 +150,6 @@ def format_landing_gear_status(landing_gear: bool, bindings: Mapping[str, Any] |
     if gear_key:
         return t('랜딩 기어 미전개, {key} 키', 'Landing gear retracted, {key}', key=gear_key)
     return pick('랜딩 기어 미전개', 'Landing gear retracted')
-
-
-def format_roll_pitch_coaching(bindings: Mapping[str, Any] | None = None) -> str:
-    """Format normal-space Roll+Pitch maneuver coaching using active bindings when available."""
-    if bindings is not None:
-        roll_keys = format_bound_pair(bindings, 'RollLeftButton', 'RollRightButton')
-        pitch_keys = format_bound_pair(bindings, 'PitchUpButton', 'PitchDownButton')
-        if roll_keys and pitch_keys:
-            return t(
-                '큰 각도 선회: 롤({roll}) 후 피치({pitch})가 요보다 빠릅니다',
-                'Large turn: roll ({roll}) then pitch ({pitch}), faster than yaw',
-                roll=roll_keys,
-                pitch=pitch_keys,
-            )
-        return pick(
-            '큰 각도 선회: 롤 후 피치가 요보다 빠릅니다',
-            'Large turn: roll then pitch, faster than yaw',
-        )
-    return pick(
-        '큰 각도 선회: 롤(쉼표, 마침표) 후 피치(I, K)가 요보다 빠릅니다',
-        'Large turn: roll with comma or period then pitch with I or K, faster than yaw',
-    )
 
 
 def format_precision_speed_warning(bindings: Mapping[str, Any] | None = None) -> str:

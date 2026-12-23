@@ -687,12 +687,12 @@ class FlightMonitorTests(unittest.TestCase):
                     in_front=True, aligned=False, label_text=label_12, now_mono=30.1,
                 ))
 
-    def test_maneuver_roll_pitch_and_low_speed_precision_coaching_ko_en(self):
+    def test_low_speed_precision_coaching_ko_en(self):
         from native.scaleform.models import CompassSnapshot
 
-        for lang, turn_needle, speed_needle in (
-            ('ko', '큰 각도 선회', 'Shift+1 25퍼센트로 감속'),
-            ('en', 'Large turn: roll with comma or period', 'press Shift+1 for 25% throttle'),
+        for lang, speed_needle in (
+            ('ko', 'Shift+1 25퍼센트로 감속'),
+            ('en', 'press Shift+1 for 25% throttle'),
         ):
             with self.subTest(lang=lang), use_language(lang):
                 mon = FlightStateMonitor()
@@ -712,27 +712,9 @@ class FlightMonitorTests(unittest.TestCase):
                     aligned=False, validated=True,
                 )
 
-                # Brief lateral sweep (< 1.5s) does NOT trigger coaching
-                self.assertEqual(mon.evaluate_maneuver_coaching(wide_lat, now_mono=1.0), [])
-                self.assertEqual(mon.evaluate_maneuver_coaching(wide_lat, now_mono=2.2), [])
-                self.assertEqual(mon.evaluate_maneuver_coaching(center, now_mono=2.4), [])
-
-                # Sustained >= 1.5s large lateral offset fires Roll+Pitch coaching once, then respects >= 20s cooldown
-                self.assertEqual(mon.evaluate_maneuver_coaching(wide_lat, now_mono=5.0), [])
-                self.assertEqual(mon.evaluate_maneuver_coaching(wide_lat, now_mono=6.0), [])
-                c1 = mon.evaluate_maneuver_coaching(wide_lat, now_mono=6.6)
-                self.assertEqual(len(c1), 1)
-                self.assertIn(turn_needle, c1[0][0])
-                self.assertEqual(c1[0][2], 'flight:maneuver_roll_pitch')
-
-                # Inside 20s cooldown -> suppressed even if target is behind
-                self.assertEqual(mon.evaluate_maneuver_coaching(behind, now_mono=15.0), [])
-                self.assertEqual(mon.evaluate_maneuver_coaching(behind, now_mono=20.0), [])
-
-                # After 20s cooldown + >= 1.5s hold behind -> fires again
-                c2 = mon.evaluate_maneuver_coaching(behind, now_mono=27.0)
-                self.assertEqual(len(c2), 1)
-                self.assertIn(turn_needle, c2[0][0])
+                # A target far to the side or behind brings no flying advice
+                for now, snap in enumerate((wide_lat, wide_lat, wide_lat, behind, behind, behind), start=1):
+                    self.assertEqual(mon.evaluate_maneuver_coaching(snap, now_mono=now * 2.0), [])
 
                 # Open space high speed (prox_active=False, waypoint_active=False) -> NO warning
                 self.assertEqual(

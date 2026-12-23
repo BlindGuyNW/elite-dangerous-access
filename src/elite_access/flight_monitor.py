@@ -20,11 +20,6 @@ from .approach_speed import ApproachSpeedCoach
 from .cargo_scoop_monitor import CargoScoopMonitor
 from .disengage_prompt import DISENGAGE_REARM_S, spoken_disengage_prompt
 from .flight_coaching import (
-    MANEUVER_ROLL_PITCH_BEHIND_OFF_DEG,
-    MANEUVER_ROLL_PITCH_COOLDOWN_S,
-    MANEUVER_ROLL_PITCH_HOLD_S,
-    MANEUVER_ROLL_PITCH_MAX_EL_DEG,
-    MANEUVER_ROLL_PITCH_MIN_AZ_DEG,
     PRECISION_SPEED_COOLDOWN_S,
     PRECISION_SPEED_WARN_MS,
     PRECISION_THROTTLE_WARN_RATIO,
@@ -905,7 +900,7 @@ class FlightStateMonitor:
         now_mono: float | None = None,
         bindings: Any = None,
     ) -> list[tuple[str, int, str]]:
-        """Evaluate normal-space Roll+Pitch maneuver and low-speed precision coaching cues."""
+        """Return the slow-down cue when flying fast near obstacles or a course waypoint."""
         now = time.monotonic() if now_mono is None else float(now_mono)
         return self._maneuver_coaching.evaluate(
             compass_snap,

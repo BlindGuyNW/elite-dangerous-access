@@ -840,16 +840,6 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
         binds = _make_v2_bindings()
         self.assertIn('Shift+M', format_bound_action(binds, 'PlayerHUDModeToggle') or '')
 
-        # 1. flight_monitor maneuver coaching -> Roll (U, O) & Pitch (I, K), NOT comma/period
-        fm = FlightStateMonitor()
-        cmp_far = SimpleNamespace(active=True, aligned=False, in_front=True, azimuth_deg=70.0, elevation_deg=5.0, off_axis_deg=70.0)
-        fm.evaluate_maneuver_coaching(cmp_far, now_mono=1.0, bindings=binds)
-        c_alerts = fm.evaluate_maneuver_coaching(cmp_far, now_mono=10.0, bindings=binds)
-        self.assertEqual(len(c_alerts), 1)
-        self.assertIn('U, O', c_alerts[0][0])
-        self.assertNotIn('쉼표', c_alerts[0][0])
-        self.assertNotIn('comma', c_alerts[0][0])
-
         # 2. combat_survival_monitor UI mode block -> Shift+M (NOT bare M)
         csm = CombatSurvivalMonitor()
         csnap = SimpleNamespace(
