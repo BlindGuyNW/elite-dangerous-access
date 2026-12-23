@@ -30,7 +30,7 @@ _NON_STATION_POI_RE = re.compile(
     r'\b[a-e]\s+ring\b',
     re.IGNORECASE,
 )
-_TARGET_HULL_MILESTONES: tuple[int, ...] = (75, 50, 25, 10)
+_TARGET_HULL_MILESTONES: tuple[int, ...] = (90, 80, 70, 60, 50, 40, 30, 20, 10)
 _TARGET_HEALTH_STEP_PCT: float = 25.0
 
 
@@ -898,7 +898,7 @@ class ShipOperationFeedback:
                         elif shield > self._target_shield_last_spoken + 10.0:
                             self._target_shield_last_spoken = shield
 
-                    # Hull tracking (initial reveal vs milestone crossings 75/50/25/10%)
+                    # Hull tracking (initial reveal vs every 10%)
                     if hull is not None:
                         if not self._target_hull_seen:
                             self._target_hull_seen = True

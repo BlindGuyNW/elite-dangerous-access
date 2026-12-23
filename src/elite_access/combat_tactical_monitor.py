@@ -39,7 +39,9 @@ LOCK_NAME_WAIT_S = 0.9
 REAR_CROSS_ENTER_OFF_DEG = 105.0
 REAR_CROSS_REARM_OFF_DEG = 75.0
 
-TARGET_HULL_MILESTONES: tuple[int, ...] = (75, 50, 25, 10)
+TARGET_HULL_MILESTONES: tuple[int, ...] = (90, 80, 70, 60, 50, 40, 30, 20, 10)
+# A fast kill crosses several steps a second. NVDA would read them all, long out of date.
+TARGET_HULL_SPEECH_GAP_S = 1.5
 
 
 @dataclass
@@ -136,6 +138,8 @@ class CombatTacticalMonitor:
         self._target_shield_50_spoken: bool = False
         self._target_shield_down_spoken: bool = False
         self._target_hull_spoken: set[int] = set()
+        self._target_hull_due: bool = False
+        self._last_target_hull_at: float = -math.inf
         self._target_destroyed_spoken: bool = False
         self._last_hit_sfx_at: float = -1e9
 
@@ -164,6 +168,7 @@ class CombatTacticalMonitor:
         self._target_shield_50_spoken = False
         self._target_shield_down_spoken = False
         self._target_hull_spoken.clear()
+        self._target_hull_due = False
         self._target_destroyed_spoken = False
         self._range_band = None
 
@@ -471,12 +476,16 @@ class CombatTacticalMonitor:
                         for ms in TARGET_HULL_MILESTONES:
                             if ms >= lowest:
                                 self._target_hull_spoken.add(ms)
-                        if not journal_target_active and (not quiet or lowest <= 25):
-                            out.alerts.append((
-                                t('표적 선체 {pct}%', 'Target hull {pct}%', pct=lowest),
-                                FOCUS + (10 if lowest <= 25 else 0),
-                                f'combat:target_hull_{lowest}',
-                            ))
+                        self._target_hull_due = not journal_target_active and (not quiet or lowest <= 25)
+                    if self._target_hull_due and (now - self._last_target_hull_at) >= TARGET_HULL_SPEECH_GAP_S:
+                        self._target_hull_due = False
+                        self._last_target_hull_at = now
+                        step = min(self._target_hull_spoken)
+                        out.alerts.append((
+                            t('표적 선체 {pct}%', 'Target hull {pct}%', pct=max(1, round(t_hu))),
+                            FOCUS + (10 if step <= 25 else 0),
+                            f'combat:target_hull_{step}',
+                        ))
                 self._prev_target_hull = t_hu
 
             if hit_detected and (now - self._last_hit_sfx_at) >= self._hit_sfx_cooldown_s:

@@ -760,6 +760,8 @@ class TacticalMonitorsMixin:
         if combat_audio is not None and combat_audio.enabled and res.sfx_events:
             for sfx_key in res.sfx_events:
                 combat_audio.play_sfx(sfx_key)
+        if 'hit_confirm' in res.sfx_events:
+            self.record('system', 'combat_hit', {'target': t_name, 'shield': t_shield, 'hull': t_hull})
 
         allow_speech = (gui_focus_now in (None, 0) and not dash_open_now)
         if res.alerts and allow_speech:

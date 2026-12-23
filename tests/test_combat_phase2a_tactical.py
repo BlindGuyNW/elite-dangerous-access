@@ -26,7 +26,7 @@ from elite_access.combat_survival_monitor import CombatSurvivalMonitor
 from elite_access.combat_tactical_monitor import CombatTacticalMonitor
 from elite_access.docking_monitor import ManualDockingMonitor
 from elite_access.flight_monitor import FlightStateMonitor
-from elite_access.i18n import is_korean
+from elite_access.i18n import is_korean, use_language
 from elite_access.runtime.monitors_tactical import TacticalMonitorsMixin
 from elite_access.runtime.radar_compass import RadarCompassMixin
 
@@ -338,6 +338,26 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
         self.assertNotIn('lock_lost', r6_glitch.sfx_events)
         r6_gone = mon.update(now=21.7, combat_active=True, target_locked=False, journal_target_active=True, bindings=binds)
         self.assertIn('lock_lost', r6_gone.sfx_events)
+
+    def test_target_hull_is_spoken_every_ten_percent_with_the_current_value(self):
+        for lang, word in (('ko', '표적 선체'), ('en', 'Target hull')):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = CombatTacticalMonitor()
+
+                def hull(now, pct, **kw):
+                    res = mon.update(now=now, combat_active=True, target_locked=True, target_name='Solar Fluke',
+                                     target_hull_pct=pct, **{'journal_target_active': False, **kw})
+                    return [text for text, _p, key in res.alerts if key.startswith('combat:target_hull')]
+
+                self.assertEqual(hull(1.0, '100%'), [])
+                self.assertEqual(hull(2.0, '93%'), [])
+                self.assertEqual(hull(3.0, '79%'), [f'{word} 79%'])
+                # Four more steps in half a second: one message, with the value at that moment.
+                self.assertEqual(hull(3.2, '68%') + hull(3.4, '51%') + hull(3.5, '38%'), [])
+                self.assertEqual(hull(4.6, '36%'), [f'{word} 36%'])
+                self.assertEqual(hull(9.0, '36%'), [])
+                # The journal speaks the hull itself in the live game.
+                self.assertEqual(hull(12.0, '12%', journal_target_active=True), [])
 
     def test_qa_regressions_20hz_parse_pct_scan_reset_live_dedup_faults_audio_fallback_and_weapons(self):
         # 1. BLOCK #1: UIProvider.set_radar_monitoring honors 0.05s (20 Hz) combat cadence
@@ -950,7 +970,10 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
         self.assertIn('hit_confirm', r_nam.sfx_events)
         self.assertNotIn('lock_acquired', r_nam.sfx_events)
         self.assertFalse(any(k in ('combat:target_locked', 'combat:target_scan_complete') for _, _, k in r_nam.alerts))
-        self.assertTrue(any(k == 'combat:target_hull_75' for _, _, k in r_nam.alerts))
+        # 80% was spoken 0.2 s earlier, so 70% waits its turn.
+        self.assertFalse(any(k.startswith('combat:target_hull') for _, _, k in r_nam.alerts))
+        r_wait = m_hud.update(now=3.6, combat_active=True, target_locked=True, target_name='Solar Fluke', target_legal_text='WANTED', journal_target_active=False, target_hull_pct=70)
+        self.assertTrue(any(k == 'combat:target_hull_70' for _, _, k in r_wait.alerts))
 
         # 3. [FOLLOW-UP] Exact weapon-family matching prevents fixed Pulse/Cannon widening on mixed loadouts
         mixed_mods = {
