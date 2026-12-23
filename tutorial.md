@@ -27,11 +27,11 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 3. **Choose Your Mod Language:** The launcher automatically matches your Windows language (English or Korean), and you can switch anytime in the launcher window.
 4. **Apply the `EliteAccessKeyboard` v2 Preset (Strongly Recommended):**
    - Apply the `EliteAccessKeyboard` preset from the launcher. It backs up your existing keyboard settings and configures ship and SRV controls for keyboard-only play without touching game installation files:
-     - **Right-Hand 3-Axis Rotation (no mouse drift):** `I` Pitch Up, `K` Pitch Down, `J` Yaw Left, `L` Yaw Right, `U` Roll Left, `O` Roll Right.
+     - **Right-Hand 3-Axis Rotation (no mouse drift):** `K` Pitch Up, `I` Pitch Down (as on a flight stick, the lower key pulls the nose up), `J` Yaw Left, `L` Yaw Right, `U` Roll Left, `O` Roll Right.
      - **Left-Hand 3-Axis Thrust & Throttle:** `W`/`S` throttle up/down, `A`/`D` lateral thrust left/right, `R`/`F` vertical thrust up/down, `X` 0% Stop, `Tab` Engine Boost; throttle presets on `Shift+1` (25%), `Shift+2` (50% blue zone — best turn rate), `Shift+3` (75% Supercruise 7-second deceleration), `Shift+4` (100%).
      - **Weapons, Targeting & Defense:** `Space` Primary Fire / Scan, `B` Secondary Fire, `T` Target Ahead, `H` Highest Threat, `,` / `.` Cycle Hostiles, `G` / `Shift+G` Cycle Ships, `Y` / `Shift+Y` Subsystems, `N` / `Shift+N` Fire Groups; defense keys on `Shift+X` Heat Sink, `Shift+C` Chaff, `Shift+V` Shield Cell, `Shift+B` ECM, `Ctrl+B` Scan Neutraliser.
      - **Navigation & Ship Toggles (right-hand toggles on `Left Ctrl` to avoid combat `Shift` conflicts):** `Ctrl+J` Frame Shift Drive (Jump / Supercruise), `Ctrl+H` Supercruise only (and SRV Recall/Dismiss Ship), `Ctrl+K` Target Next System in Route, `Ctrl+L` Landing Gear, `Ctrl+U` Hardpoints (and SRV Turret), `Ctrl+O` Codex; left-hand toggles `Shift+;` Cargo Scoop, `Shift+M` Combat/Analysis HUD Mode, `Shift+Z` Flight/Drive Assist, `Shift+Delete` Silent Running; maps on `` ` `` (grave) Galaxy Map and `\` System Map; `Z` Previous Page.
-     - **Safety, SRV & NVDA Protection:** Unbinds **Jettison All Cargo**, bare `Left Shift`, and visual-only lights/night-vision keys that conflict with NVDA (`Insert` and Numpad), disables mouse drift, aligns SRV driving to `W`/`S`/`A`/`D` with `I`/`K` air pitch, `F` vertical thrusters, `R` reverse, and `I`/`K`/`J`/`L` turret aim, pre-binds FSS/DSS keys (`Space`, `E`/`Q`, `I`/`K`/`J`/`L`), and moves fighter orders onto `Ctrl+5` through `Ctrl+-`.
+     - **Safety, SRV & NVDA Protection:** Unbinds **Jettison All Cargo**, bare `Left Shift`, and visual-only lights/night-vision keys that conflict with NVDA (`Insert` and Numpad), disables mouse drift, aligns SRV driving to `W`/`S`/`A`/`D` with `K`/`I` air pitch up/down, `F` vertical thrusters, `R` reverse, and `I`/`K`/`J`/`L` turret aim, pre-binds FSS/DSS keys (`Space`, `E`/`Q`, `I`/`K`/`J`/`L`), and moves fighter orders onto `Ctrl+5` through `Ctrl+-`.
 
 ### Keeping the Mod Up to Date
 
@@ -47,7 +47,7 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 
 1. On the Main Menu, use Arrow keys and `Enter`/`Space` to choose **Continue** -> **Solo Play**. (If you are creating a brand-new Commander, the mod reads the Commander name field, each step's position, the starting-package cards, the starting locations, the final licence summary, and confirmation dialogs; you can skip the starter tutorial when prompted or exit it from the pause menu into Solo Play.)
 2. Once inside the cockpit, learn two flight habits early:
-   - **Rotation Axis Speeds:** On a Sidewinder, **Roll** (`U` / `O`) is very fast (~120°/s—tap briefly), **Pitch** (`I` / `K`) is medium (~45°/s), and **Yaw** (`J` / `L`) is slow (~15°/s). For big turns, **roll so the target is at 12 o'clock or 6 o'clock, then pitch** instead of holding yaw for 10 seconds.
+   - **Rotation Axis Speeds:** On a Sidewinder, **Roll** (`U` / `O`) is very fast (~120°/s—tap briefly), **Pitch** (`K` / `I`) is medium (~45°/s), and **Yaw** (`J` / `L`) is slow (~15°/s). For big turns, **roll so the target is at 12 o'clock or 6 o'clock, then pitch** instead of holding yaw for 10 seconds.
    - **`Tab` Boost Protection:** Engine Boost (`Tab`) sits right next to `Q`/`W`/`A`. Near stations or obstacles, or while landing gear or the cargo scoop is deployed, the mod blocks an accidental single tap and warns you (double-tap within 1.5 seconds only if you truly want to boost).
 
 ---

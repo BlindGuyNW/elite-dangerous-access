@@ -50,7 +50,7 @@ _HEAVY_SHIPS = frozenset({
 DEFAULT_AVOIDANCE_KEYS: dict[str, tuple[str, tuple[str, ...]]] = {
     'stop_speed': ('Key_X', ()),
     'cruise_speed': ('Key_F3', ()),
-    'pitch_up': ('Key_I', ()),
+    'pitch_up': ('Key_K', ()),
     'roll_right': ('Key_Period', ()),
 }
 

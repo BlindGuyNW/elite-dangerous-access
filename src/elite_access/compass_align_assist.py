@@ -49,8 +49,8 @@ ESCAPE_STALL_LIMIT = 8
 STALL_BACKOFF_S = 2.5
 
 DEFAULT_STEERING_KEYS: dict[str, str] = {
-    'pitch_up': 'Key_I',
-    'pitch_down': 'Key_K',
+    'pitch_up': 'Key_K',
+    'pitch_down': 'Key_I',
     'yaw_left': 'Key_A',
     'yaw_right': 'Key_D',
 }

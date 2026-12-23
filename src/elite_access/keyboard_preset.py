@@ -67,14 +67,15 @@ class PresetBindingSpec:
 
 # Curated zero-conflict keyboard-only v2 layout over KeyboardMouseOnly across
 # general (UI/FSS/DSS/maps), ship (flight/combat/SLF), and srv contexts.
-# Design: right-hand 3-axis rotation (I/K Pitch, J/L Yaw, U/O Roll), left-hand
+# Design: right-hand 3-axis rotation (K/I Pitch up/down, J/L Yaw, U/O Roll), left-hand
 # 3-axis thrust & throttle (W/S, A/D, R/F, X, Tab), panels 1..4 stock, left-hand
 # combat/throttle chords on Left Shift, right-hand FSD & deployment toggles on
 # Left Ctrl (eliminating dogfight Left Shift + U/O/J/K/L accidental triggers).
 KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
     # --- Right-hand 3-axis rotation & left-hand 3-axis lateral thrust ---
-    PresetBindingSpec('PitchUpButton', 'Key_I', '기수 올리기 (Pitch Up)', 'I', label_en='Pitch Up'),
-    PresetBindingSpec('PitchDownButton', 'Key_K', '기수 내리기 (Pitch Down)', 'K', label_en='Pitch Down'),
+    # As on a flight stick: the lower key pulls the nose up.
+    PresetBindingSpec('PitchUpButton', 'Key_K', '기수 올리기 (Pitch Up)', 'K', label_en='Pitch Up'),
+    PresetBindingSpec('PitchDownButton', 'Key_I', '기수 내리기 (Pitch Down)', 'I', label_en='Pitch Down'),
     PresetBindingSpec('YawLeftButton', 'Key_J', '왼쪽 요 (Yaw Left)', 'J', label_en='Yaw Left'),
     PresetBindingSpec('YawRightButton', 'Key_L', '오른쪽 요 (Yaw Right)', 'L', label_en='Yaw Right'),
     PresetBindingSpec('RollLeftButton', 'Key_U', '왼쪽 롤 (Roll Left)', 'U', label_en='Roll Left'),
@@ -323,7 +324,7 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         unbind=True,
         label_en='Unbind SRV Eject All Cargo (safety guard)',
     ),
-    # --- General FSS / DSS mouse-only blocker fixes (IJKL camera matches ship rotation) ---
+    # --- General FSS / DSS mouse-only blocker fixes (IJKL camera, I looks up) ---
     PresetBindingSpec(
         'ExplorationFSSDiscoveryScan', 'Key_Space', 'FSS 탐색 스캔 (마우스3 대체)', 'Space',
         preserve_primary_as_secondary=True,
@@ -386,12 +387,12 @@ KEYBOARD_PRESET_SPECS: tuple[PresetBindingSpec, ...] = (
         label_en='SRV Decelerate / Reverse',
     ),
     PresetBindingSpec(
-        'BuggyPitchUpButton', 'Key_I', 'SRV 공중 피치 위로', 'I',
+        'BuggyPitchUpButton', 'Key_K', 'SRV 공중 피치 위로', 'K',
         context='srv',
         label_en='SRV Air Pitch Up',
     ),
     PresetBindingSpec(
-        'BuggyPitchDownButton', 'Key_K', 'SRV 공중 피치 아래로', 'K',
+        'BuggyPitchDownButton', 'Key_I', 'SRV 공중 피치 아래로', 'I',
         context='srv',
         label_en='SRV Air Pitch Down',
     ),

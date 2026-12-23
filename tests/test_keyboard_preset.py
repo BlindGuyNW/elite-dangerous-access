@@ -264,8 +264,8 @@ class KeyboardPresetTests(unittest.TestCase):
         srv = parsed['actions_by_context']['srv']
 
         # v2 right-hand 3-axis rotation & left-hand 3-axis thrust/throttle.
-        self.assertEqual(ship['PitchUpButton'][0]['key'], 'Key_I')
-        self.assertEqual(ship['PitchDownButton'][0]['key'], 'Key_K')
+        self.assertEqual(ship['PitchUpButton'][0]['key'], 'Key_K')
+        self.assertEqual(ship['PitchDownButton'][0]['key'], 'Key_I')
         self.assertEqual(ship['YawLeftButton'][0]['key'], 'Key_J')
         self.assertEqual(ship['YawRightButton'][0]['key'], 'Key_L')
         self.assertEqual(ship['RollLeftButton'][0]['key'], 'Key_U')
@@ -324,8 +324,10 @@ class KeyboardPresetTests(unittest.TestCase):
         # SRV WASD drive + IJKL air pitch/turret + Space conflict resolved cleanly.
         self.assertEqual(srv['IncreaseSpeedButtonMax'][0]['key'], 'Key_W')
         self.assertEqual(srv['DecreaseSpeedButtonMax'][0]['key'], 'Key_S')
-        self.assertEqual(srv['BuggyPitchUpButton'][0]['key'], 'Key_I')
-        self.assertEqual(srv['BuggyPitchDownButton'][0]['key'], 'Key_K')
+        self.assertEqual(srv['BuggyPitchUpButton'][0]['key'], 'Key_K')
+        self.assertEqual(srv['BuggyPitchDownButton'][0]['key'], 'Key_I')
+        # The turret looks up with I.
+        self.assertEqual(srv['BuggyTurretPitchUpButton'][0]['key'], 'Key_I')
         self.assertEqual(srv['BuggyTurretYawLeftButton'][0]['key'], 'Key_J')
         self.assertEqual(srv['BuggyTurretYawRightButton'][0]['key'], 'Key_L')
         self.assertEqual(srv['ToggleBuggyTurretButton'][0]['modifiers'], ['Key_LeftControl'])
@@ -397,8 +399,8 @@ class KeyboardPresetTests(unittest.TestCase):
             allowed_stock_pairs = (
                 {'SteerLeftButton', 'BuggyRollLeftButton'},
                 {'SteerRightButton', 'BuggyRollRightButton'},
-                {'BuggyPitchUpButton', 'BuggyTurretPitchUpButton'},
-                {'BuggyPitchDownButton', 'BuggyTurretPitchDownButton'},
+                {'BuggyPitchDownButton', 'BuggyTurretPitchUpButton'},
+                {'BuggyPitchUpButton', 'BuggyTurretPitchDownButton'},
                 {'ExplorationFSSEnter', 'ExplorationFSSQuit'},
             )
             for mode in ('ship', 'ui', 'fss', 'saa', 'srv'):

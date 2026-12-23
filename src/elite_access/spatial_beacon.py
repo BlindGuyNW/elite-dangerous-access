@@ -743,7 +743,7 @@ class SpatialCompassBeacon:
                 if not self._target_in_front:
                     if self._combat_pursuit:
                         # Preserve clear up/down pitch contrast behind the ship so the pilot knows
-                        # immediately whether Pitch Up (I) or Pitch Down (K) flips faster.
+                        # immediately whether Pitch Up (K) or Pitch Down (I) flips faster.
                         target_pitch = max(0.65, min(1.42, target_pitch * 0.92))
                     else:
                         target_pitch = max(0.65, target_pitch * REAR_PITCH_SCALE)
