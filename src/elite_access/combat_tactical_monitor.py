@@ -52,6 +52,8 @@ HEAD_ON_ASPECT_DEG = (135.0, 120.0)
 ASPECT_MAX_M = 2000.0
 ASPECT_MAX_OFF_DEG = 40.0
 ASPECT_HOLD_S = 0.4
+# How long the speed has to stay inside or outside the gauge's blue zone before that is spoken.
+TURN_ZONE_HOLD_S = 0.9
 
 
 @dataclass
@@ -167,6 +169,7 @@ class CombatTacticalMonitor:
         self._range_band: str | None = None
         self._closing_armed: set[float] = set()
         self._reset_aspect()
+        self._reset_turn_zone()
         self._last_range_cue_at: float = -1e9
         self._last_collision_cue_at: float = -1e9
 
@@ -198,6 +201,24 @@ class CombatTacticalMonitor:
         self._aspect_next: str | None = None
         self._aspect_since = 0.0
 
+    def _reset_turn_zone(self) -> None:
+        self._turn_zone_spoken: str | None = None
+        self._turn_zone_next: str | None = None
+        self._turn_zone_since = 0.0
+
+    def _update_turn_zone(self, now: float, speed_bars: int | None, turn_zone: tuple[int, int] | None) -> str | None:
+        """Return 'slow', 'blue' or 'fast' once the speed has settled there, given what the gauge shows."""
+        state = None
+        if speed_bars is not None and speed_bars >= 0 and turn_zone is not None:
+            low, high = turn_zone
+            state = 'slow' if speed_bars < low else 'fast' if speed_bars > high else 'blue'
+        if state != self._turn_zone_next:
+            self._turn_zone_next, self._turn_zone_since = state, now
+        if state is None or state == self._turn_zone_spoken or now - self._turn_zone_since < TURN_ZONE_HOLD_S:
+            return None
+        self._turn_zone_spoken = state
+        return state
+
     def _update_aspect(self, now: float, aspect_deg: float | None) -> str | None:
         """Return 'tail' or 'head_on' when that has just become true, given None unless it matters now."""
         state = None
@@ -226,6 +247,8 @@ class CombatTacticalMonitor:
         target_off_axis_deg: float | None = None,
         target_distance_text: str | None = None,
         target_aspect_deg: float | None = None,
+        speed_bars: int | None = None,
+        turn_zone: tuple[int, int] | None = None,
         target_shield_pct: Any = None,
         target_hull_pct: Any = None,
         own_shields_up: bool | None = None,
@@ -384,12 +407,25 @@ class CombatTacticalMonitor:
                             'combat:target_lost',
                         ))
 
+        if not combat_active or not hardpoints:
+            self._reset_turn_zone()
         if not combat_active:
             self._rear_state = False
             self._rear_since = None
             return out
 
         effective_locked = self._was_target_locked
+
+        # Blue zone: the speed where the ship turns best, as the game marks it on the speed gauge.
+        aiming = effective_locked and hardpoints and not quiet
+        turn_state = self._update_turn_zone(now, speed_bars if aiming else None, turn_zone)
+        if turn_state is not None:
+            out.alerts.append((
+                {'slow': pick('너무 느림', 'Too slow'), 'blue': pick('블루존', 'Blue zone'),
+                 'fast': pick('너무 빠름', 'Too fast')}[turn_state],
+                FOCUS + 4,
+                f'combat:turn_{turn_state}',
+            ))
 
         # 2. Track target identity switches cleanly (ignore transient 'Scanning...' transitions)
         t_key = clean_name.casefold() if (clean_name and not is_scanning_name) else None

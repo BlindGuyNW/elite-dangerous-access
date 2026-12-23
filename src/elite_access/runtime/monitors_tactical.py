@@ -739,6 +739,8 @@ class TacticalMonitorsMixin:
             target_off_axis_deg=(getattr(latest_cmp, 'off_axis_deg', None) if t_locked and cmp_is_target else None),
             target_distance_text=t_dist_txt,
             target_aspect_deg=getattr(rad_snap, 'targeted_aspect_deg', None),
+            speed_bars=getattr(hud_snap, 'speed_bars', None),
+            turn_zone=getattr(hud_snap, 'turn_zone', None),
             target_shield_pct=t_shield,
             target_hull_pct=t_hull,
             own_shields_up=own_shields_up,
@@ -778,6 +780,7 @@ class TacticalMonitorsMixin:
             self.record('system', 'combat_tactical_alert', {
                 'alerts': [{'text': t0, 'priority': p0, 'key': k0} for t0, p0, k0 in res.alerts],
                 'sfx': list(res.sfx_events),
+                'gauge': {k: getattr(hud_snap, k, None) for k in ('speed_text', 'speed_bars', 'turn_zone')},
                 'cone': {'enter': cone.enter_deg, 'mount': cone.mount_kind, 'source': cone.source},
             })
 

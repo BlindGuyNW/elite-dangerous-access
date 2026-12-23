@@ -353,6 +353,49 @@ class AutoMountAndRangeTests(unittest.TestCase):
         self.assertLess(emitters[0].vector[0], -0.5)  # left-rear hostile
 
 
+class BlueZoneSpeechTests(unittest.TestCase):
+    """The speed bars and blue marks come from the game's gauge; the mod only says which side you are on."""
+
+    def _run(self, steps, **fixed):
+        mon, said = CombatTacticalMonitor(), []
+        kw = {'combat_active': True, 'target_locked': True, 'target_name': 'Solar Fluke', 'hardpoints': True, **fixed}
+        for now, bars, zone, *extra in steps:
+            res = mon.update(now=now, speed_bars=bars, turn_zone=zone, **{**kw, **(extra[0] if extra else {})})
+            said += [(now, key) for _, _, key in res.alerts if key.startswith('combat:turn_')]
+        return said
+
+    def test_says_each_side_once_after_it_settles(self):
+        z = (4, 10)
+        steps = [(t / 2, bars, z) for t, bars in enumerate([0] * 4 + [6] * 4 + [15] * 4 + [6] * 4)]
+        self.assertEqual([k for _, k in self._run(steps)],
+                         ['combat:turn_slow', 'combat:turn_blue', 'combat:turn_fast', 'combat:turn_blue'])
+
+    def test_edges_of_the_zone_count_as_inside(self):
+        for bars in (4, 10):
+            self.assertEqual([k for _, k in self._run([(0, bars, (4, 10)), (1, bars, (4, 10))])], ['combat:turn_blue'])
+
+    def test_flickering_at_the_edge_stays_silent(self):
+        steps = [(t * 0.45, 10 + t % 2, (4, 10)) for t in range(20)]
+        self.assertEqual(self._run(steps), [])
+
+    def test_zone_moves_with_engine_power(self):
+        steps = [(0, 14, (4, 10)), (1, 14, (4, 10)), (2, 14, (5, 15)), (3, 14, (5, 15))]
+        self.assertEqual([k for _, k in self._run(steps)], ['combat:turn_fast', 'combat:turn_blue'])
+
+    def test_silent_without_target_hardpoints_or_gauge(self):
+        steps = [(t, 0, (4, 10)) for t in range(4)]
+        self.assertEqual(self._run(steps, target_locked=False), [])
+        self.assertEqual(self._run(steps, hardpoints=False), [])
+        self.assertEqual(self._run(steps, verbosity='quiet'), [])
+        self.assertEqual(self._run([(t, None, (4, 10)) for t in range(4)]), [])
+        self.assertEqual(self._run([(t, 5, None) for t in range(4)]), [])
+        self.assertEqual(self._run([(t, -3, (4, 10)) for t in range(4)]), [])
+
+    def test_a_missed_reading_does_not_repeat_the_same_words(self):
+        steps = [(0, 6, (4, 10)), (1, 6, (4, 10)), (2, None, None), (3, 6, (4, 10)), (4.5, 6, (4, 10))]
+        self.assertEqual(self._run(steps), [(1, 'combat:turn_blue')])
+
+
 class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
     def test_rear_crossing_vitals_hit_sfx_and_shield_break_with_v2_keys(self):
         mon = CombatTacticalMonitor()

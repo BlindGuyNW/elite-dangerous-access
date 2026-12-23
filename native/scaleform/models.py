@@ -318,6 +318,8 @@ class HudTelemetrySnapshot:
     target_module_name: str | None = None
     target_module_health: str | None = None
     legal_plate_text: str | None = None
+    speed_bars: int | None = None  # lit bars on the speed gauge, 0 to 21
+    turn_zone: tuple[int, int] | None = None  # lowest and highest blue mark the gauge shows
     validated: bool = False
     elapsed_ms: int = 0
     request_count: int = 0
@@ -351,6 +353,8 @@ class HudTelemetrySnapshot:
             'target_module_name': self.target_module_name,
             'target_module_health': self.target_module_health,
             'legal_plate_text': self.legal_plate_text,
+            'speed_bars': self.speed_bars,
+            'turn_zone': list(self.turn_zone) if self.turn_zone else None,
             'validated': self.validated,
             'elapsed_ms': self.elapsed_ms,
             'request_count': self.request_count,
