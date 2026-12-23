@@ -392,15 +392,9 @@ class EnhancedBeaconRouter:
         raw_nav_eta = getattr(nav_target, 'eta_seconds', None) if nav_target is not None else None
         nav_dist_now = float(raw_nav_dist) if _is_finite_number(raw_nav_dist) else None
         nav_eta_now = float(raw_nav_eta) if _is_finite_number(raw_nav_eta) else None
-        suppress_planet_now = bool(
-            landing_approach
-            or (
-                supercruise
-                and nav_target is not None
-                and getattr(nav_target, 'distance_in_range', False)
-                and not impact
-            )
-        )
+        # Being within drop range does not silence a planet. The beacon would say "Path clear" with the planet
+        # still ahead, and the older star and planet warning would start to speak instead.
+        suppress_planet_now = bool(landing_approach)
 
         has_dest = bool(compass_snap is not None and getattr(compass_snap, 'active', False))
         dest_vec: tuple[float, float, float] | None = None

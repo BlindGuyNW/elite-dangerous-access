@@ -287,7 +287,8 @@ class CargoAndLtsOffsetTests(unittest.TestCase):
                     self.assertEqual(snap.nav_target.locked_target_id, 4242)
                     self.assertEqual(snap.nav_target.body_address, 0x0D0014E25FFE4B78)
                     self.assertEqual(snap.nav_target.target_radius_m, 12345.0)
-                    self.assertEqual(snap.nav_target.target_type_name, 'starport')
+                    # +0x184 was 1 for a surface port and for a Coriolis on 4.5.0.2, so it is not read as a kind.
+                    self.assertIsNone(snap.nav_target.target_type_code)
 
                     csess = _build_cargo_items_session(
                         BUILD_4502,

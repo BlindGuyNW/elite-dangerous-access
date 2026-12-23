@@ -13,6 +13,7 @@ import re
 from typing import Any, Mapping
 
 from .accessibility import AccessibilityEngine, FOCUS, GUI_FOCUS, INFO
+from .approach_speed import TOO_FAST_S
 from .docking_reasons import docking_denied_reason
 from .i18n import format_credits, format_tons, is_korean, pick, plural_en, position_text, t
 from .protocol import SpeechMessage
@@ -139,6 +140,12 @@ def _format_scalar_unit(num_str: str, unit: str | None) -> str:
     if num_str == '1' and unit in {'tons', 'jumps', 'degrees', 'credits'}:
         return f'1 {unit[:-1]}'
     return f'{num_str} {unit}'
+
+
+def _must_slow_down(nav_target: Any) -> bool:
+    """Whether the ship will overshoot. It is above the drop speed for the whole trip, so that alone says nothing."""
+    seconds = getattr(nav_target, 'eta_seconds', None)
+    return bool(getattr(nav_target, 'speed_too_fast', False)) and seconds is not None and seconds <= TOO_FAST_S
 
 
 def _is_reverse_speed(raw_speed: Any, throttle_desired: Any) -> bool:
@@ -1232,7 +1239,7 @@ class ShipDashboard:
                 if nav_t is not None and getattr(nav_t, 'has_locked_target', False):
                     if getattr(nav_t, 'safe_disengage_ready', False):
                         dest_text = f"{dest_text}, {pick('안전 해제 가능', 'Safe disengage ready')}"
-                    elif getattr(nav_t, 'speed_too_fast', False):
+                    elif _must_slow_down(nav_t):
                         dest_text = f"{dest_text}, {pick('감속 필요', 'Slow down')}"
             elif nav_t is not None and getattr(nav_t, 'has_locked_target', False):
                 from native.ship_state import format_nav_distance
@@ -1243,7 +1250,7 @@ class ShipDashboard:
                     dest_text = t('{dest}, 거리 {dist}', '{dest}, distance {dist}', dest=dest_text, dist=dist_str)
                 if getattr(nav_t, 'safe_disengage_ready', False):
                     dest_text = f"{dest_text}, {pick('안전 해제 가능', 'Safe disengage ready')}"
-                elif getattr(nav_t, 'speed_too_fast', False):
+                elif _must_slow_down(nav_t):
                     dest_text = f"{dest_text}, {pick('감속 필요', 'Slow down')}"
             nav_items = [
                 DashboardItem('nav.destination', pick('목적지', 'Destination'), dest_text),

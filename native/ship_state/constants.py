@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 import struct
+from typing import NamedTuple
 
 from elite_access.native_client import NativeReadError
 from native.build_profiles import resolve_cargo_bay_offsets, resolve_location_targeting_offsets
@@ -341,6 +342,60 @@ _HUD_SUBSPANS: tuple[tuple[int, int], ...] = (
     (_HUD_SAFE_DISENGAGE_OFF, 2),
     (_HUD_CRUISE_APPROACH_OFF, 2),
 )
+
+
+class CockpitHudLayout(NamedTuple):
+    """Where CockpitHUD keeps the link to the destination system, its texts and the drop values."""
+
+    lts_ptr: int = _HUD_LTS_PTR_OFF
+    # Name, system, distance and type token. None where these texts do not belong to the destination.
+    texts: tuple[int, int, int, int] | None = (
+        _HUD_TARGET_NAME_OFF, _HUD_TARGET_SYSTEM_OFF, _HUD_TARGET_DIST_STR_OFF, _HUD_TARGET_TYPE_TOKEN_OFF,
+    )
+    compass_mode: int | None = _HUD_COMPASS_MODE_OFF
+    dist_min: int = _HUD_CRUISE_DIST_MIN_OFF
+    dist_max: int = _HUD_CRUISE_DIST_MAX_OFF
+    speed_max: int = _HUD_CRUISE_SPEED_MAX_OFF
+    dist: int = _HUD_CRUISE_DIST_OFF
+    speed: int = _HUD_CRUISE_SPEED_OFF
+    aligned: int = _HUD_SAFE_DISENGAGE_OFF
+    approach: int = _HUD_CRUISE_APPROACH_OFF
+    # The game's own switches for near enough and slow enough to drop, where they are known.
+    near_enough: int | None = None
+    slow_enough: int | None = None
+    # Whether LocationTarget +0x184 holds the kind of destination.
+    target_kind: bool = True
+    read_size: int = _HUD_READ_SIZE
+    subspans: tuple[tuple[int, int], ...] = _HUD_SUBSPANS
+
+
+_HUD_LAYOUT_DEFAULT = CockpitHudLayout()
+_HUD_LAYOUT_BY_BUILD: dict[str, CockpitHudLayout] = {
+    # Compared with the drop display in every sample of two flights on 2026-12-23. The texts at +0xE10 name whatever
+    # is ahead of the ship, and +0x184 was 1 for a surface port and for a Coriolis, so neither is used.
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': CockpitHudLayout(
+        lts_ptr=0x278,
+        texts=None,
+        compass_mode=None,
+        dist_min=0x1300,
+        dist_max=0x1320,
+        speed_max=0x1340,
+        dist=0x1380,
+        speed=0x13A0,
+        near_enough=0x13E0,
+        slow_enough=0x1400,
+        aligned=0x1420,
+        approach=0x1440,
+        target_kind=False,
+        read_size=0x1448,
+        subspans=((0x00, 8), (0x278, 8), (0x1300, 0x48), (0x1380, 0x28), (0x13E0, 2), (0x1400, 2), (0x1420, 2), (0x1440, 2)),
+    ),
+}
+
+
+def cockpit_hud_layout(build_id: str | None) -> CockpitHudLayout:
+    return _HUD_LAYOUT_BY_BUILD.get(str(build_id), _HUD_LAYOUT_DEFAULT)
+
 _INFO_CTRL_SUBSPANS: tuple[tuple[int, int], ...] = (
     (0x00, 8),
     (_INFO_BRIDGE_PTR_OFF, 0x78),
@@ -566,9 +621,10 @@ def _prefetch_ship_components(
         c_hud = comp_slot_cache.get('CockpitHUD')
         if hud_vt is not None and c_hud is not None and c_hud[0] == cd_slab:
             h_off = c_hud[1]
-            for off, sz in _HUD_SUBSPANS:
-                w1_reqs.append((cd_slab + h_off + off, sz, cd_owner, cd_slab, h_off + _HUD_READ_SIZE + 0x200))
-            w1_meta.append(('CockpitHUD', cd_slab, h_off, _HUD_READ_SIZE, _HUD_SUBSPANS, mb + hud_vt, False))
+            layout = cockpit_hud_layout(build_id)
+            for off, sz in layout.subspans:
+                w1_reqs.append((cd_slab + h_off + off, sz, cd_owner, cd_slab, h_off + layout.read_size + 0x200))
+            w1_meta.append(('CockpitHUD', cd_slab, h_off, layout.read_size, layout.subspans, mb + hud_vt, False))
         info_vt = _COCKPIT_INFO_CTRL_VT_BY_BUILD.get(str(build_id))
         c_info = comp_slot_cache.get('CockpitInfoPanelController')
         if info_vt is not None and c_info is not None and c_info[0] == cd_slab:

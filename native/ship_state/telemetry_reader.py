@@ -61,14 +61,6 @@ from .constants import (
     _HEAT_MGR_SUBSPANS,
     _HEAT_MGR_VT_BY_BUILD,
     _HEAT_RATIO_OFF,
-    _HUD_COMPASS_MODE_OFF,
-    _HUD_LTS_PTR_OFF,
-    _HUD_READ_SIZE,
-    _HUD_SUBSPANS,
-    _HUD_TARGET_DIST_STR_OFF,
-    _HUD_TARGET_NAME_OFF,
-    _HUD_TARGET_SYSTEM_OFF,
-    _HUD_TARGET_TYPE_TOKEN_OFF,
     _INFO_BRIDGE_PTR_OFF,
     _INFO_CTRL_READ_SIZE,
     _INFO_CTRL_SUBSPANS,
@@ -99,6 +91,7 @@ from .constants import (
     _read_cobra_ref_string,
     _read_cobra_ref_strings_batch,
     _rethrow_if_packet_dead,
+    cockpit_hud_layout,
     _spec_map_for_build,
     decode_cobra_xor_float,
 )
@@ -462,11 +455,8 @@ class ShipTelemetryReaderMixin:
                     w2_tags.append(('bridge_raw', 1))
             if pre_hud is not None:
                 hud_va, hud_buf = pre_hud
-                for key_nm, off in (
-                    ('hud_name', _HUD_TARGET_NAME_OFF),
-                    ('hud_sys', _HUD_TARGET_SYSTEM_OFF),
-                    ('hud_dist', _HUD_TARGET_DIST_STR_OFF),
-                    ('hud_tok', _HUD_TARGET_TYPE_TOKEN_OFF),
+                for key_nm, off in zip(
+                    ('hud_name', 'hud_sys', 'hud_dist', 'hud_tok'), cockpit_hud_layout(build_id).texts or (),
                 ):
                     s_ptr = struct.unpack_from('<Q', hud_buf, off)[0]
                     if _is_plausible_user_ptr(s_ptr):
