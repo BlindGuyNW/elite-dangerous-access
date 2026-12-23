@@ -191,9 +191,19 @@ def check_hygiene(
                 'Split cohesive helpers into a companion module.'
             )
 
-    # 2. Bilingual English/Korean documentation pair sync.
+    # 2. Bilingual English/Korean documentation pair sync (edits, deletions, and new public docs).
+    def _exists_at_head(rel: str) -> bool:
+        if head == 'HEAD':
+            return (repo_root / rel).is_file()
+        return _git_line_count(repo_root, head, rel) is not None
+
     for en_doc, ko_doc in BILINGUAL_DOC_PAIRS:
-        if not ((repo_root / en_doc).is_file() and (repo_root / ko_doc).is_file()):
+        in_base = (
+            _git_line_count(repo_root, merge_base, en_doc) is not None
+            and _git_line_count(repo_root, merge_base, ko_doc) is not None
+        )
+        in_head = _exists_at_head(en_doc) and _exists_at_head(ko_doc)
+        if not (in_base or in_head):
             continue
         en_changed = en_doc in changed_all
         ko_changed = ko_doc in changed_all
@@ -201,6 +211,19 @@ def check_hygiene(
             violations.append(f'[bilingual-docs] {en_doc} changed without companion {ko_doc}.')
         elif ko_changed and not en_changed:
             violations.append(f'[bilingual-docs] {ko_doc} changed without companion {en_doc}.')
+
+    if is_public:
+        for status, rel in changed:
+            if status != 'A' or not rel.endswith('.md'):
+                continue
+            p = Path(rel)
+            if len(p.parts) == 1 or (len(p.parts) == 2 and p.parts[0] == 'docs'):
+                if rel.endswith('-kr.md'):
+                    companion = rel[:-6] + '.md'
+                else:
+                    companion = rel[:-3] + '-kr.md'
+                if companion not in changed_paths and not _exists_at_head(companion):
+                    violations.append(f'[bilingual-docs] {rel} added without companion {companion}.')
 
     # 3. Safety and hygiene scans on added lines.
     for rel in sorted(changed_paths):

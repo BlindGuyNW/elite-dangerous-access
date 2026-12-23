@@ -1190,6 +1190,165 @@ class TestUpdaterCore(unittest.TestCase):
         self.assertEqual(updater.update_check_exit_code(updater.UpdateCheckResult('hotfix_available', inst, rem)), 10)
         self.assertEqual(updater.update_check_exit_code(updater.UpdateCheckResult('error', inst, error='x')), 1)
 
+    def test_atomic_write_json_retries_transient_sharing_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0')
+            expected = updater_apply.compute_content_sha256(source)
+            done_file = root / 'done.json'
+            real_replace = updater_apply.os.replace
+            counts = {'receipt': 0, 'done': 0}
+
+            def flaky_replace(src, dst):
+                dst_path = Path(dst)
+                if dst_path.name == updater_apply.INSTALLED_RECEIPT_REL.name and counts['receipt'] < 2:
+                    counts['receipt'] += 1
+                    err = PermissionError('locked receipt')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                if dst_path == done_file and counts['done'] < 2:
+                    counts['done'] += 1
+                    err = PermissionError('locked done file')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.os, 'replace', side_effect=flaky_replace), \
+                 mock.patch.object(updater_apply.time, 'sleep', return_value=None):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    receipt={'version': '1.1.0', 'tag': 'v1.1.0'}, done_file=done_file,
+                )
+            self.assertTrue(res['ok'], res)
+            self.assertFalse(res['rolled_back'])
+            self.assertEqual(counts['receipt'], 2)
+            self.assertEqual(counts['done'], 2)
+            self.assertTrue(done_file.is_file())
+            self.assertTrue(json.loads(done_file.read_text(encoding='utf-8'))['ok'])
+
+    def test_winhttp_truncated_response_and_missing_sha256sums_entry_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            dest = Path(td) / 'trunc.bin'
+            dll = _FakeWinHttpDll(
+                headers='HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n',
+                chunks=[b'short-body'],
+            )
+            with self.assertRaises(updater_http.UpdaterHttpError) as ctx:
+                updater_http.WinHttpClient(dll=dll).download_file('https://github.com/a', dest)
+            self.assertEqual(ctx.exception.code, 'truncated_response')
+            self.assertFalse(dest.exists())
+
+            installed = _make_portable_dir(Path(td) / 'app', '1.0.0')
+            tr, _, _ = self._build_release_fixture(
+                Path(td) / 'rel', '1.1.0', include_manifest=False, include_sums=True,
+                sums_override=('a' * 64) + ' *other-file.zip\n',
+            )
+            chk = updater.check_for_update(installed, transport=tr)
+            self.assertEqual(chk.status, 'error')
+            self.assertTrue(chk.error)
+
+    def test_apply_swap_entry_headroom_hard_cap_and_zero_timeout(self) -> None:
+        # Case A: entry_headroom lets a late entry retry past swap_budget deadline.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0', extra_files={'late.txt': b'ok'})
+            expected = updater_apply.compute_content_sha256(source)
+            real_replace = updater_apply.os.replace
+            now = [100.0]
+            late_attempts = {'n': 0}
+            slept: list[float] = []
+
+            def fake_sleep(dt: float) -> None:
+                slept.append(dt)
+                now[0] += dt
+
+            def flaky_late(src, dst):
+                src_p = Path(src)
+                dst_p = Path(dst)
+                if dst_p.parent.name.startswith(updater_apply.BACKUP_PREFIX) and now[0] < 111.0:
+                    now[0] = 111.0  # Exhaust swap_budget deadline (100 + 10 = 110).
+                if src_p.name == 'late.txt' and dst_p.parent == target and late_attempts['n'] < 2:
+                    late_attempts['n'] += 1
+                    err = PermissionError('late transient lock')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.time, 'monotonic', side_effect=lambda: now[0]), \
+                 mock.patch.object(updater_apply.time, 'sleep', side_effect=fake_sleep), \
+                 mock.patch.object(updater_apply.os, 'replace', side_effect=flaky_late):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    lock_retry_timeout_s=10.0,
+                )
+            self.assertTrue(res['ok'], res)
+            self.assertEqual(late_attempts['n'], 2)
+            self.assertGreater(now[0], 111.0)
+            self.assertLessEqual(now[0], 125.0 + 1e-6)
+            self.assertTrue(slept)
+
+        # Case B: hard_cap bounds total retry time even when entry_headroom would extend further.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0', extra_files={'stuck.txt': b'no'})
+            expected = updater_apply.compute_content_sha256(source)
+            real_replace = updater_apply.os.replace
+            now = [100.0]
+
+            def fake_sleep_b(dt: float) -> None:
+                now[0] += dt
+
+            def stuck_late(src, dst):
+                src_p = Path(src)
+                dst_p = Path(dst)
+                if dst_p.parent.name.startswith(updater_apply.BACKUP_PREFIX) and now[0] < 124.5:
+                    now[0] = 124.5  # Near hard_cap (100 + 10 + 15 = 125).
+                if src_p.name == 'stuck.txt' and dst_p.parent == target:
+                    err = PermissionError('persistent lock')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.time, 'monotonic', side_effect=lambda: now[0]), \
+                 mock.patch.object(updater_apply.time, 'sleep', side_effect=fake_sleep_b), \
+                 mock.patch.object(updater_apply.os, 'replace', side_effect=stuck_late):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    lock_retry_timeout_s=10.0,
+                )
+            self.assertFalse(res['ok'])
+            self.assertTrue(res['rolled_back'], res)
+            self.assertLessEqual(now[0], 125.0 + 1e-6)
+
+        # Case C: lock_retry_timeout_s=0.0 fast-fails with zero sleeps.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            target = _make_portable_dir(root / 'target', '1.0.0')
+            source = _make_portable_dir(root / 'source', '1.1.0', extra_files={'zero.txt': b'z'})
+            expected = updater_apply.compute_content_sha256(source)
+            real_replace = updater_apply.os.replace
+            sleeps_c: list[float] = []
+
+            def fail_once(src, dst):
+                if Path(src).name == 'zero.txt' and Path(dst).parent == target:
+                    err = PermissionError('immediate lock')
+                    err.winerror = 32  # type: ignore[attr-defined]
+                    raise err
+                return real_replace(src, dst)
+
+            with mock.patch.object(updater_apply.time, 'sleep', side_effect=sleeps_c.append), \
+                 mock.patch.object(updater_apply.os, 'replace', side_effect=fail_once):
+                res = updater_apply.apply_staged_update(
+                    target=target, source=source, expected_content_sha256=expected,
+                    lock_retry_timeout_s=0.0,
+                )
+            self.assertFalse(res['ok'])
+            self.assertTrue(res['rolled_back'], res)
+            self.assertEqual(sleeps_c, [])
+
 
 if __name__ == '__main__':
     unittest.main()
