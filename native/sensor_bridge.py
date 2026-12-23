@@ -105,6 +105,7 @@ class SensorSnapshot:
     own_pos: tuple[float, float, float]
     own_vel: tuple[float, float, float]
     own_speed_mps: float
+    own_local_vel: tuple[float, float, float] | None = None  # right, forward, up
     locked_handle: int = 0
     contacts: tuple[SensorContact, ...] = ()
     lead_unit_xyz: tuple[float, float, float] | None = None
@@ -554,6 +555,8 @@ def read_sensor_snapshot(
         own_pos=own_pos,
         own_vel=own_vel,
         own_speed_mps=own_speed,
+        own_local_vel=tuple(
+            sum(v * a for v, a in zip(own_vel, axis)) for axis in (our_right, our_fwd, our_up)),
         locked_handle=locked_handle,
         contacts=tuple(contacts),
         lead_unit_xyz=lead_unit_xyz,

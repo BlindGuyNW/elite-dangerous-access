@@ -49,9 +49,20 @@ def format_speed_value(speed_text: str | None, *, throttle_desired: float | None
     return s
 
 
-def format_throttle_value(desired: float | None, *, supercruise: bool = False) -> str | None:
+def format_throttle_value(
+    desired: float | None, *, supercruise: bool = False, top: float | None = None,
+) -> str | None:
+    """Word the lever position.
+
+    The gauge keeps the lever as a share of the top speed with full engine power, so a lever fully
+    forward reads 0.73 at even power. ``top`` is the present top speed on that scale, and dividing by
+    it gives the lever's own travel. Four lever steps recorded on 2026-12-23 came out at exactly 25,
+    50, 75 and 100 percent. Reverse and supercruise use another scale and keep the gauge's number.
+    """
     if desired is None or not math.isfinite(desired) or not (-1.05 <= desired <= 1.05):
         return None
+    if not supercruise and desired > 0 and top is not None and math.isfinite(top) and top > 0:
+        desired = min(1.0, desired / top)
     pct = round(abs(desired) * 100)
     if pct == 0:
         return _pick('스로틀 0%', 'Throttle 0%')
@@ -205,7 +216,8 @@ def format_hud_telemetry(
         return _pick('비행 텔레메트리 확인 불가', 'Flight telemetry unavailable')
 
     speed_str = format_speed_value(snapshot.speed_text, throttle_desired=snapshot.throttle_desired)
-    throttle_str = format_throttle_value(snapshot.throttle_desired, supercruise=supercruise)
+    throttle_str = format_throttle_value(
+        snapshot.throttle_desired, supercruise=supercruise, top=snapshot.throttle_top)
     target_name = snapshot.target_name or destination_fallback
     target_dist = format_distance_value(snapshot.target_distance)
     eta_str: str | None = None

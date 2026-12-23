@@ -409,13 +409,12 @@ class ShipStateSnapshot:
     @property
     def best_speed_m_s(self) -> float | None:
         base_speed: float | None = None
-        if self.engine is not None and self.engine.speed_m_s > 0.0:
-            if self.engine.speed_c is not None or self.physics is None or self.physics.speed_m_s <= 0.5:
-                base_speed = self.engine.speed_m_s
-        if base_speed is None and self.physics is not None:
-            base_speed = self.physics.speed_m_s
-        if base_speed is None and self.engine is not None:
+        # The engine's speed matched the cockpit gauge in every sample on 2026-12-23. The ship body kept an
+        # old speed for minutes, so it is only a last resort.
+        if self.engine is not None:
             base_speed = self.engine.speed_m_s
+        elif self.physics is not None:
+            base_speed = self.physics.speed_m_s
         if (
             self.nav_target is not None
             and self.nav_target.cruise_approach_active

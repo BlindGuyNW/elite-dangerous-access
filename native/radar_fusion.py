@@ -231,6 +231,7 @@ def enrich_radar_snapshot_with_sensors(
             targeted_pos = (float(lc_unit[0]), float(lc_unit[1]), float(lc_unit[2]))
 
     new_blips.sort(key=lambda b: (0 if b.targeted else 1, blip_sort_distance(b)))
+    own_local = getattr(sensor_snap, 'own_local_vel', None)
     lead_u = getattr(sensor_snap, 'lead_unit_xyz', None)
     lead_pos = (
         (float(lead_u[0]), float(lead_u[1]), float(lead_u[2]))
@@ -250,6 +251,7 @@ def enrich_radar_snapshot_with_sensors(
         radar_obj_addr=snap.radar_obj_addr,
         sensor_enriched=bool(matched_b_to_c or targeted_dist_m is not None),
         own_speed_mps=float(own_spd_raw) if (_is_finite_number(own_spd_raw) and float(own_spd_raw) >= 0.0) else None,
+        own_local_velocity_mps=own_local if _is_finite_vec3(own_local) else None,
         targeted_distance_m=targeted_dist_m,
         targeted_closing_speed_mps=targeted_closing_mps,
         targeted_aspect_deg=next((getattr(c, 'aspect_deg', None) for c in contacts if getattr(c, 'is_locked', False)), None),

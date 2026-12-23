@@ -18,7 +18,6 @@ from .models import (
     _is_finite_number,
     _norm3,
     parse_speed_lookahead_scale,
-    ship_local_linear_velocity,
 )
 
 
@@ -383,7 +382,9 @@ class EnhancedBeaconRouter:
             speed_ms_fallback=speed_ms,
             speed_ms_native=eff_native_speed,
         )
-        local_vel = ship_local_linear_velocity(ship_physics) if not supercruise else None
+        # The ship body's own velocity drifts away from the ship for minutes at a time (measured 2026-12-23),
+        # so the way the ship is moving comes from the sensor system. Without it the plain speed is used.
+        local_vel = getattr(radar_snap, 'own_local_velocity_mps', None) if not supercruise else None
         has_native_tele = bool(eff_native_speed is not None or ship_physics is not None or nav_target is not None)
         safe_disengage_now = bool(supercruise and nav_target is not None and getattr(nav_target, 'safe_disengage_ready', False))
         speed_too_fast_now = bool(supercruise and nav_target is not None and getattr(nav_target, 'speed_too_fast', False))

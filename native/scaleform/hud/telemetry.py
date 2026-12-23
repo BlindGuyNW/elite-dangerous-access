@@ -290,6 +290,7 @@ def read_hud_telemetry(
     found_gauge = False
     speed_text: str | None = None
     throttle_desired: float | None = None
+    throttle_top: float | None = None
     heat_text: str | None = None
     shield_text: str | None = None
     hull_text: str | None = None
@@ -321,7 +322,7 @@ def read_hud_telemetry(
     failed = False
 
     def _read_gauge_root(graph: DiscoveryPacket, root: dict) -> None:
-        nonlocal speed_text, throttle_desired, heat_text, shield_text, hull_text
+        nonlocal speed_text, throttle_desired, throttle_top, heat_text, shield_text, hull_text
         nonlocal target_panel_name, target_panel_type, target_panel_dist
         nonlocal cruise_name, cruise_dist, cruise_speed, cruise_align, location_name
         nonlocal heat_warning, hull_warning, fsd_cooldown_hud
@@ -364,6 +365,9 @@ def read_hud_telemetry(
                 desired = _read_number_field(graph, spd_sub, '_desired', cache)
                 if desired is not None and -1.05 <= desired <= 1.05:
                     throttle_desired = round(desired, 4)
+                    top = _read_number_field(graph, spd_sub, '_maxSpeed', cache)
+                    if top is not None and 0.05 <= top <= 1.05:
+                        throttle_top = round(top, 4)
                 if topic == 'all':  # the topic polled in a fight
                     speed_bars, turn_zone = read_turn_zone(graph, spd_sub, cache)
 
@@ -623,6 +627,7 @@ def read_hud_telemetry(
     return HudTelemetrySnapshot(
         speed_text=speed_text,
         throttle_desired=throttle_desired,
+        throttle_top=throttle_top,
         heat_text=heat_text,
         shield_text=shield_text,
         hull_text=hull_text,

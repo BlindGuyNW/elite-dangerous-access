@@ -29,7 +29,7 @@ from elite_access.spatial_beacon import SpatialCompassBeacon
 from native.collision_bridge import CollisionSpatialSnapshot
 from native.radar_bridge import RadarSnapshot, RadarSphere, compute_star_escape_vector
 from native.scaleform.models import CompassSnapshot
-from native.ship_state.views import ShipNavTargetView, ShipPhysicsView
+from native.ship_state.views import ShipEngineView, ShipNavTargetView, ShipPhysicsView, ShipStateSnapshot
 
 
 def _sphere(x: float, y: float, z: float, radius: float, *, is_hazard: bool = False) -> RadarSphere:
@@ -794,7 +794,8 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
             collision_snap=col,
             supercruise=False,
             speed_ms_native=220.0,
-            ship_physics=phys_closing,
+            radar_snap=RadarSnapshot(visible=True, own_local_velocity_mps=(0.0, 220.0, 0.0)),
+            ship_physics=phys_receding,  # the ship body's own velocity can be left over and is not used
             now_mono=10.0,
         )
         sol_recede = EnhancedBeaconRouter().evaluate(
@@ -802,11 +803,24 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
             collision_snap=col,
             supercruise=False,
             speed_ms_native=220.0,
-            ship_physics=phys_receding,
+            radar_snap=RadarSnapshot(visible=True, own_local_velocity_mps=(0.0, -220.0, 0.0)),
+            ship_physics=phys_closing,
             now_mono=10.0,
         )
         self.assertEqual(sol_close.telemetry_source, 'ship_state_hub')
         self.assertGreater(sol_close.colliders[0].threat, sol_recede.colliders[0].threat)
+
+    def test_a_speed_left_over_in_the_ship_body_is_not_used(self):
+        # Seen live on 2026-12-23: the body kept 114.6 m/s while the gauge and the engine said 73.
+        body = ShipPhysicsView(
+            ship_pos=(0.0, 0.0, 0.0), ship_right=(1.0, 0.0, 0.0), ship_up=(0.0, 1.0, 0.0),
+            ship_forward=(0.0, 0.0, 1.0), linear_velocity=(0.0, 0.0, 114.6), angular_velocity=(0.0, 0.0, 0.0),
+            speed_m_s=114.6,
+        )
+        for speed in (73.2, 0.0):
+            snap = ShipStateSnapshot(engine=ShipEngineView(speed_m_s=speed), physics=body)
+            self.assertEqual(snap.best_speed_m_s, speed)
+        self.assertEqual(ShipStateSnapshot(physics=body).best_speed_m_s, 114.6)
 
     def test_no_spoken_angles_for_a_targeted_ship_but_detours_stay(self):
         def snap(off):

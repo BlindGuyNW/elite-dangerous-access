@@ -279,6 +279,7 @@ class RadarSnapshot:
     radar_obj_addr: int = 0
     sensor_enriched: bool = False
     own_speed_mps: float | None = None
+    own_local_velocity_mps: tuple[float, float, float] | None = None  # right, forward, up
     targeted_distance_m: float | None = None
     targeted_closing_speed_mps: float | None = None
     targeted_aspect_deg: float | None = None

@@ -156,6 +156,18 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             self.assertEqual(format_distance_value('1,234 Ls'), '1,234 light seconds')
             self.assertEqual(format_distance_value('12,345.6Ly'), '12,345.6 light years')
 
+    def test_throttle_is_the_levers_own_travel_whatever_the_engine_power(self):
+        # The four lever steps recorded on 2026-12-23 at even power, where the top speed mark is at 0.7273
+        with use_language('en'):
+            said = [format_throttle_value(d, top=0.7273) for d in (0.0, 0.1818, 0.3636, 0.5455, 0.7273)]
+            self.assertEqual(said, ['Throttle 0%', 'Throttle 25%', 'Throttle 50%', 'Throttle 75%', 'Throttle 100%'])
+            self.assertEqual(format_throttle_value(0.74, top=0.7273), 'Throttle 100%')
+            self.assertEqual(format_throttle_value(0.5), 'Throttle 50%')
+            self.assertEqual(format_throttle_value(-0.5, top=0.7273), 'Reverse throttle 50%')
+            self.assertEqual(format_throttle_value(0.5, top=0.7273, supercruise=True), 'Supercruise throttle 50%')
+            snap = HudTelemetrySnapshot(speed_text='69', throttle_desired=0.3009, throttle_top=0.7273, validated=True)
+            self.assertEqual(format_hud_telemetry(snap, 'speed'), 'Speed 69 m/s, Throttle 41%')
+
     def test_hud_is_reversing_and_telemetry_ko_en_parity(self):
         rev = HudTelemetrySnapshot(speed_text='130', throttle_desired=-0.5, target_name='Coelho Station', target_distance='2.4km', validated=True)
         fwd = HudTelemetrySnapshot(speed_text='130', throttle_desired=0.5, shield_text='100%', hull_text='95%', heat_text='38%', validated=True)

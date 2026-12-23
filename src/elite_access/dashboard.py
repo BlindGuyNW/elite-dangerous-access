@@ -890,7 +890,8 @@ class ShipDashboard:
                 thr_desired = getattr(self._hud_snapshot, 'throttle_desired', None)
                 spd = format_speed_value(raw_speed, throttle_desired=thr_desired)
                 in_sc = _flag_true('flight.supercruise')
-                thr = format_throttle_value(thr_desired, supercruise=in_sc)
+                thr = format_throttle_value(
+                    thr_desired, supercruise=in_sc, top=getattr(self._hud_snapshot, 'throttle_top', None))
                 is_reverse = _is_reverse_speed(raw_speed, thr_desired)
                 spd_label = (spd if is_reverse else t('속도 {spd}', 'Speed {spd}', spd=spd)) if spd else None
                 hud_bits = [b for b in (spd_label, thr) if b]

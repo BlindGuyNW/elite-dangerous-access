@@ -292,7 +292,8 @@ class HudTelemetrySnapshot:
     """Verified read-only snapshot of live cockpit HUD telemetry (speed, distance, vitals)."""
 
     speed_text: str | None = None
-    throttle_desired: float | None = None
+    throttle_desired: float | None = None  # lever, as a share of top speed with full engine power
+    throttle_top: float | None = None  # top speed with the present engine power, on the same scale
     heat_text: str | None = None
     shield_text: str | None = None
     hull_text: str | None = None
@@ -328,6 +329,7 @@ class HudTelemetrySnapshot:
         return {
             'speed_text': self.speed_text,
             'throttle_desired': self.throttle_desired,
+            'throttle_top': self.throttle_top,
             'heat_text': self.heat_text,
             'shield_text': self.shield_text,
             'hull_text': self.hull_text,

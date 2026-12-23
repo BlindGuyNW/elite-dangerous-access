@@ -928,6 +928,7 @@ class SensorBridgeAndFusionTests(unittest.TestCase):
         assert snap is not None
         self.assertEqual(cache.xform_type_id, 162)
         self.assertAlmostEqual(snap.own_speed_mps, 50.0, places=2)
+        self.assertEqual([round(v, 2) for v in snap.own_local_vel], [0.0, 50.0, 0.0])  # right, forward, up
         self.assertEqual(len(snap.contacts), 2)
         lc = snap.locked_contact
         self.assertIsNotNone(lc)
@@ -966,6 +967,7 @@ class SensorBridgeAndFusionTests(unittest.TestCase):
             own_pos=(0.0, 0.0, 0.0),
             own_vel=(0.0, 0.0, 100.0),
             own_speed_mps=100.0,
+            own_local_vel=(3.0, 100.0, -2.0),
             locked_handle=0x11110,
             contacts=(
                 SensorContact(
@@ -982,6 +984,7 @@ class SensorBridgeAndFusionTests(unittest.TestCase):
         )
         fused = enrich_radar_snapshot_with_sensors(raw_snap, sensor)
         self.assertTrue(fused.sensor_enriched)
+        self.assertEqual(fused.own_local_velocity_mps, (3.0, 100.0, -2.0))
         self.assertAlmostEqual(fused.targeted_distance_m or 0.0, 1400.0, places=1)
         self.assertAlmostEqual(fused.targeted_closing_speed_mps or 0.0, 180.0, places=1)
         # Lagged hologram direction (0.08, 0.05, 0.995) corrected to exact dead-ahead (0.0, 0.0, 1.0)
