@@ -70,7 +70,7 @@ Skip the built-in Pilot Assessment / Training Simulations and start directly in 
 Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 
 1. `Left Alt + S`: Speed, throttle gauge, and proximity warning (`PROX`).
-2. `Left Alt + D`: Where you are heading. For a place in this system, its distance and Supercruise ETA. For another star system, "Next jump" with its name and distance. An object you have only selected nearby is read by `Left Alt + T`.
+2. `Left Alt + D`: Where you are heading. For a place in this system, its distance and, in Supercruise, the seconds at current speed. For another star system, "Next jump" with its name and distance. An object you have only selected nearby is read by `Left Alt + T`.
 3. `Left Alt + H`: Shields, hull, and heat.
 4. `Left Alt + V`: One-line flight summary.
 5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon.
@@ -109,7 +109,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
    - Turn on `Left Alt + C` (3D compass beacon). A steady low 3D tone pans toward the destination and fades out with a rising two-tone chime when you are lined up dead ahead.
-   - Accelerate to 100% (`Shift+4`). When you hear **"Slow down"**, press **`Shift+3` (75% throttle)**, so you never overshoot the station. The mod says **"Speed is right"** once the ETA holds near 7 seconds. It stays near 7 for most of the approach, because the ship keeps slowing down. If you hear **"Too fast"**, press `X` for zero throttle, then `Shift+3` again when the mod says your speed is right.
+   - Accelerate to 100% (`Shift+4`). Listen for the figure **"seconds at current speed"**, which is the distance divided by your speed right now. Sighted pilots read the same figure on screen and keep it near **7**. It is a speed check. The ship slows all the way in, so the figure stays near 7 for up to a minute on a good approach. Ease the throttle back at **"Slow down"** (about 75%, or `Shift+3`, is a good start) and hold it once you hear **"Speed is right"**. At **"Too fast"**, cut the throttle to zero (`X`) until your speed is right again.
    - When you hear **`SAFE DISENGAGE READY`** (within 1 Mm and under 1 Mm/s), press `Ctrl+J` to drop into normal space near the station.
 6. **Approach & Dock:**
    - Fly toward the station (use `Left Alt + C` or `Left Alt + D` anytime). As soon as you pass within **7.5 km**, the mod announces docking request range.

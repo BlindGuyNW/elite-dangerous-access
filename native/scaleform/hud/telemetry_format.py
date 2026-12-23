@@ -108,6 +108,18 @@ def _format_supercruise_eta(eta_seconds: float | None) -> str | None:
     return f'about {_plural_en(hours, "hour")}'
 
 
+def format_time_at_current_speed(eta_seconds: float | None) -> str | None:
+    """Word the HUD's distance / speed figure, for example ``8 seconds at current speed``.
+
+    The ship slows all the way in, so on a good approach the figure stays near 7 seconds for a
+    minute. Calling it an ETA made it sound like an arrival time.
+    """
+    text = _format_supercruise_eta(eta_seconds)
+    if text is None:
+        return None
+    return _t('현재 속도로 {}', '{} at current speed', text.removeprefix('약 ').removeprefix('about '))
+
+
 def _format_target_combat_parts(
     snapshot: HudTelemetrySnapshot,
     target_name: str | None,
@@ -202,7 +214,7 @@ def format_hud_telemetry(
         try:
             from elite_access.flight_monitor import compute_supercruise_eta_seconds
             eta_s = compute_supercruise_eta_seconds(snapshot.target_distance, snapshot.speed_text)
-            eta_str = _format_supercruise_eta(eta_s)
+            eta_str = format_time_at_current_speed(eta_s)
         except Exception:
             eta_str = None
     receding_str = _pick('멀어지는 중', 'receding') if (supercruise and receding) else None
@@ -238,7 +250,7 @@ def format_hud_telemetry(
             else:
                 parts.append(_t('표적 거리 {}', 'Target distance {}', target_dist))
             if eta_str:
-                parts.append(_t('도달 {}', 'ETA {}', eta_str))
+                parts.append(eta_str)
             elif receding_str:
                 parts.append(receding_str)
             if snapshot.cruise_alignment:
@@ -267,7 +279,7 @@ def format_hud_telemetry(
         if target_dist:
             parts.append(f'{target_name} {target_dist}' if target_name else _t('거리 {}', 'distance {}', target_dist))
             if eta_str:
-                parts.append(_t('도달 {}', 'ETA {}', eta_str))
+                parts.append(eta_str)
             elif receding_str:
                 parts.append(receding_str)
         elif target_name:

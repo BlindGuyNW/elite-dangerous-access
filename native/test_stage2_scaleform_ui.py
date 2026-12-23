@@ -173,7 +173,7 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             self.assertEqual(format_throttle_value(-0.5), '후진 스로틀 50%')
             self.assertEqual(format_hud_telemetry(rev, 'speed'), '후진 130 m/s, 후진 스로틀 50%')
             self.assertEqual(format_hud_telemetry(rev, 'summary'), '후진 130 m/s, Coelho Station 2.4km')
-            self.assertIn('도달 약 7초', format_hud_telemetry(sc, 'distance', supercruise=True))
+            self.assertIn('현재 속도로 7초', format_hud_telemetry(sc, 'distance', supercruise=True))
 
         with use_language('en'):
             self.assertEqual(format_speed_value('130', throttle_desired=-0.5), 'Reverse 130 m/s')
@@ -186,7 +186,7 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             self.assertEqual(format_hud_telemetry(docked, 'speed', docked=True), 'Speed 0 m/s, Docked')
             sc_dist = format_hud_telemetry(sc, 'distance', supercruise=True)
             self.assertIn('14.0 light seconds', sc_dist)
-            self.assertIn('ETA about 7 seconds', sc_dist)
+            self.assertIn('7 seconds at current speed', sc_dist)
             self.assertIn('SAFE DISENGAGE READY', sc_dist)
             for topic in ('speed', 'distance', 'vitals', 'summary'):
                 for snap in (rev, fwd, sc, docked, None):

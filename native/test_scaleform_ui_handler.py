@@ -2308,9 +2308,9 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         dist_txt = format_hud_telemetry(sc_snap, 'distance', supercruise=True)
         self.assertIn('Coelho Station', dist_txt)
         self.assertIn('14.0 광초', dist_txt)
-        self.assertIn('도달 약 7초', dist_txt)
+        self.assertIn('현재 속도로 7초', dist_txt)
         sum_txt = format_hud_telemetry(sc_snap, 'summary', supercruise=True)
-        self.assertIn('도달 약 7초', sum_txt)
+        self.assertIn('현재 속도로 7초', sum_txt)
 
         # Hidden NotificationQueue MUST NOT leak Frontier design-time placeholder text!
         nodes = {
