@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import math
+import re
 import time
 
 from ..accessibility import AccessibilityEngine
@@ -761,7 +762,10 @@ class TacticalMonitorsMixin:
             for sfx_key in res.sfx_events:
                 combat_audio.play_sfx(sfx_key)
         if 'hit_confirm' in res.sfx_events:
-            self.record('system', 'combat_hit', {'target': t_name, 'shield': t_shield, 'hull': t_hull})
+            self.record('system', 'combat_hit', {
+                'target': t_name, 'shield': t_shield, 'hull': t_hull, **self._aim_record(latest_cmp, t_dist_txt),
+            })
+        self._record_shots(combat_snap, latest_cmp, t_dist_txt)
 
         allow_speech = (gui_focus_now in (None, 0) and not dash_open_now)
         if res.alerts and allow_speech:
@@ -774,4 +778,29 @@ class TacticalMonitorsMixin:
                 'alerts': [{'text': t0, 'priority': p0, 'key': k0} for t0, p0, k0 in res.alerts],
                 'sfx': list(res.sfx_events),
                 'cone': {'enter': cone.enter_deg, 'mount': cone.mount_kind, 'source': cone.source},
+            })
+
+    def _aim_record(self, compass: Any, distance_text: str | None) -> dict:
+        """Where the target was, for working out later at what range and angle shots land."""
+        off = getattr(compass, 'off_axis_deg', None)
+        return {
+            'distance': distance_text,
+            'off_axis_deg': round(float(off), 1) if isinstance(off, (int, float)) else None,
+            'on_target_tone': bool(getattr(self, '_last_crosshair_locked', False)),
+        }
+
+    def _record_shots(self, combat_snap: Any, compass: Any, distance_text: str | None) -> None:
+        """Log rounds fired since the last look, read from the ammunition counters."""
+        counts = [
+            re.fullmatch(r'\s*(\d+)\s*/\s*(\d+)\s*', str(getattr(wp, 'status_text', None) or ''))
+            for wp in (getattr(combat_snap, 'hardpoints', None) or ())
+        ]
+        rounds = [int(m[1]) + int(m[2]) for m in counts if m]
+        if not rounds:
+            return
+        left, before = sum(rounds), getattr(self, '_last_rounds_left', None)
+        self._last_rounds_left = left
+        if before is not None and left < before:
+            self.record('system', 'combat_shots', {
+                'fired': before - left, 'left': left, **self._aim_record(compass, distance_text),
             })

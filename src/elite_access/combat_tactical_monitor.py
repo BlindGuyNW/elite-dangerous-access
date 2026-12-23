@@ -42,6 +42,9 @@ REAR_CROSS_REARM_OFF_DEG = 75.0
 TARGET_HULL_MILESTONES: tuple[int, ...] = (90, 80, 70, 60, 50, 40, 30, 20, 10)
 # A fast kill crosses several steps a second. NVDA would read them all, long out of date.
 TARGET_HULL_SPEECH_GAP_S = 1.5
+# Spoken while closing in, so the pilot can slow down before flying past the target.
+CLOSING_CALLOUTS_M: tuple[float, ...] = (2000.0, 1000.0, 500.0)
+CLOSING_REARM_RATIO = 1.25
 
 
 @dataclass
@@ -93,6 +96,13 @@ def _parse_pips(raw: Any) -> tuple[float, float, float] | None:
 
 def _with_key(label: str, key: str | None) -> str:
     return f'{label}({key})' if key else label
+
+
+def _closing_callout(meters: float) -> str:
+    if meters < 1000.0:
+        return pick(f'{meters:.0f}미터', f'{meters:.0f} meters')
+    km = round(meters / 1000.0)
+    return pick(f'{km}킬로미터', '1 kilometer' if km == 1 else f'{km} kilometers')
 
 
 class CombatTacticalMonitor:
@@ -148,6 +158,7 @@ class CombatTacticalMonitor:
         self._last_rear_cue_at: float = -1e9
 
         self._range_band: str | None = None
+        self._closing_armed: set[float] = set()
         self._last_range_cue_at: float = -1e9
         self._last_collision_cue_at: float = -1e9
 
@@ -171,6 +182,7 @@ class CombatTacticalMonitor:
         self._target_hull_due = False
         self._target_destroyed_spoken = False
         self._range_band = None
+        self._closing_armed.clear()
 
     def update(
         self,
@@ -496,6 +508,11 @@ class CombatTacticalMonitor:
             # Entering firing range is already signaled instantaneously by the 1 kHz crosshair.
             dist_m = parse_distance_meters(target_distance_text)
             if dist_m is not None:
+                crossed = {m for m in self._closing_armed if dist_m <= m}
+                self._closing_armed -= crossed
+                self._closing_armed.update(m for m in CLOSING_CALLOUTS_M if dist_m > m * CLOSING_REARM_RATIO)
+                if crossed and hardpoints and target_in_front is True and not quiet:
+                    out.alerts.append((_closing_callout(min(crossed)), FOCUS + 5, 'combat:closing'))
                 if dist_m <= COLLISION_DIST_M and target_in_front is True:
                     band = 'collision'
                 elif dist_m > 3500.0:

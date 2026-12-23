@@ -32,6 +32,11 @@ FIXED_CONE_EXIT_DEG = 5.0
 
 RANGE_ENTER_FALLBACK_M = 3000.0
 RANGE_EXIT_FALLBACK_M = 3800.0
+# The game calls a multi-cannon in range out to 4 km, but its shots take 1.5 s to cover 2.4 km and
+# a turning ship is gone by then. For guns with slow shots, "in range" means close enough to hit.
+SLOW_SHOT_ENTER_M = 1000.0
+SLOW_SHOT_EXIT_M = 1200.0
+_SLOW_SHOT_WEAPONS = ('cannon', 'fragment', 'plasmaaccelerator')
 
 _WEAPON_IN_RANGE_CODES = frozenset({3, 14, 19, 21, 23, 26})
 _WEAPON_OUT_OF_RANGE_CODE = 6
@@ -239,8 +244,34 @@ def evaluate_combat_range(
     """Determine whether the locked target is within weapon firing range.
 
     Returns ``(in_range, reason, distance_m)``. Fails closed (``False``) when
-    neither weapon HUD status codes nor target distance confirm range.
+    neither weapon HUD status codes nor target distance confirm range. When every weapon in the
+    fire group has slow shots, the target must also be close enough for them to land.
     """
+    in_range, reason, dist_m = _evaluate_game_range(
+        combat_snap, target_distance_text=target_distance_text, was_in_range=was_in_range,
+    )
+    if in_range and _only_slow_shots(combat_snap):
+        limit = SLOW_SHOT_EXIT_M if was_in_range else SLOW_SHOT_ENTER_M
+        if dist_m is None or dist_m > limit:
+            return (False, 'too_far_for_slow_shots', dist_m)
+    return (in_range, reason, dist_m)
+
+
+def _only_slow_shots(combat_snap: Any) -> bool:
+    names = [
+        _normalize_weapon_token(str(getattr(wp, 'name', None) or ''))
+        for wp in (getattr(combat_snap, 'hardpoints', None) or ())
+    ]
+    return bool(names) and all(any(tok in name for tok in _SLOW_SHOT_WEAPONS) for name in names)
+
+
+def _evaluate_game_range(
+    combat_snap: Any,
+    *,
+    target_distance_text: str | None,
+    was_in_range: bool,
+) -> tuple[bool, str, float | None]:
+    """Range as the game's weapon display gives it, or from the distance alone without one."""
     dist_m = parse_distance_meters(target_distance_text)
 
     if combat_snap is not None:

@@ -255,6 +255,61 @@ class AutoMountAndRangeTests(unittest.TestCase):
         self.assertFalse(evaluate_combat_range(None, target_distance_text='3.4 km', was_in_range=False)[0])
         self.assertTrue(evaluate_combat_range(None, target_distance_text='3.4 km', was_in_range=True)[0])
 
+    def test_no_steady_tone_where_slow_shots_cannot_land(self):
+        def look(distance, *names, was=False, code=3):
+            snap = SimpleNamespace(hardpoints=tuple(
+                SimpleNamespace(name=n, status_code=code, tracking=False) for n in names))
+            return evaluate_combat_range(snap, target_distance_text=distance, was_in_range=was)[0]
+
+        # Heard in Combat Training: a steady tone at 2.40 km, and about 90 rounds without a hit.
+        self.assertFalse(look('2.40km', 'Multi-Cannon'))
+        self.assertTrue(look('0.95km', 'Multi-Cannon'))
+        self.assertTrue(look('850m', 'Multi-Cannon'))
+        self.assertTrue(look('1.10km', 'Multi-Cannon', was=True))
+        self.assertFalse(look('1.10km', 'Multi-Cannon'))
+        self.assertFalse(look('1.30km', 'Multi-Cannon', was=True))
+        self.assertFalse(look(None, 'Multi-Cannon'))
+        # A laser arrives at once, so with one in the fire group the game's own range stands.
+        self.assertTrue(look('2.40km', 'Pulse Laser'))
+        self.assertTrue(look('2.40km', 'Multi-Cannon', 'Pulse Laser'))
+        self.assertFalse(look('0.90km', 'Multi-Cannon', code=6))
+
+    def test_distance_is_called_out_while_closing_in(self):
+        for lang, two, one, half in (
+            ('en', '2 kilometers', '1 kilometer', '500 meters'), ('ko', '2킬로미터', '1킬로미터', '500미터'),
+        ):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = CombatTacticalMonitor()
+                clock = iter(range(1, 100))
+
+                def at(distance, **kw):
+                    res = mon.update(now=float(next(clock)), combat_active=True, target_locked=True,
+                                     target_name='Solar Fluke', target_distance_text=distance,
+                                     **{'target_in_front': True, 'hardpoints': True, **kw})
+                    return [text for text, _p, key in res.alerts if key == 'combat:closing']
+
+                self.assertEqual(at('3.10km'), [])
+                self.assertEqual(at('1.98km'), [two])
+                self.assertEqual(at('2.10km') + at('1.95km'), [])  # hovering at the line stays quiet
+                self.assertEqual(at('990m'), [one])
+                self.assertEqual(at('480m'), [half])
+                # He flies past, then comes round again.
+                self.assertEqual(at('1.30km', target_in_front=False), [])
+                self.assertEqual(at('950m', target_in_front=False), [])
+                self.assertEqual(at('1.40km') + at('450m'), [half])
+                self.assertEqual(at('3.00km') + at('1.90km', hardpoints=False), [])
+
+    def test_shots_are_logged_with_distance_and_aim(self):
+        records = []
+        monitor = SimpleNamespace(record=lambda _src, kind, data: records.append((kind, data)), _last_crosshair_locked=True)
+        monitor._aim_record = lambda *a: TacticalMonitorsMixin._aim_record(monitor, *a)
+        for text in ('47/1740', '47/1740', '40/1740', 'RELOADING', '90/1690', '88/1690'):
+            snap = SimpleNamespace(hardpoints=(SimpleNamespace(status_text=text),))
+            TacticalMonitorsMixin._record_shots(monitor, snap, SimpleNamespace(off_axis_deg=4.26), '820m')
+        self.assertEqual([(k, d['fired']) for k, d in records], [('combat_shots', 7), ('combat_shots', 2)])
+        self.assertEqual(records[0][1], {
+            'fired': 7, 'left': 1780, 'distance': '820m', 'off_axis_deg': 4.3, 'on_target_tone': True})
+
     def test_select_hostile_emitters_excludes_locked_target(self):
         rad = SimpleNamespace(
             visible=True,
