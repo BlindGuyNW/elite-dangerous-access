@@ -285,9 +285,12 @@ class CombatHandoverTests(unittest.TestCase):
         gun = runtime._latest_radar_snap
         gun.gimbal_seen, gun.gimbal_tracking = True, True
         self.assertTrue(look(25.0)[1].locked)
-        for miss_m, on in ((19.0, True), (21.0, False), (12.0, False), (9.0, True), (None, True)):
-            gun.gimbal_miss_m = miss_m  # a gun that trails a crossing ship is not on it yet
-            self.assertEqual(look(25.0)[1] is not None, on, miss_m)
+        runtime._cached_flight_flags['combat_in_range'] = False
+        self.assertIsNone(look(1.0)[1])  # a resting gun that happens to point at a distant ship
+        gun.gimbal_locked = True
+        self.assertTrue(look(25.0)[1].locked)  # the game locked on at 2.9 km, so the tone says so
+        gun.gimbal_locked = False
+        runtime._cached_flight_flags['combat_in_range'] = True
         gun.gimbal_tracking = False
         self.assertEqual(look(5.0), (ticking, None))
         gun.gimbal_seen = False

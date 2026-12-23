@@ -35,12 +35,9 @@ RANGE_EXIT_FALLBACK_M = 3800.0
 # The game calls a multi-cannon in range out to 4 km, but its shots take 1.5 s to cover 2.4 km and
 # a turning ship is gone by then. For guns with slow shots, "in range" means close enough to hit.
 # In a recorded fight, shots fired from about 1.4 km inwards took hull off a Sidewinder.
+# This is only for fixed guns, and for gimballed ones when the game's own lock cannot be read.
 SLOW_SHOT_ENTER_M = 1500.0
 SLOW_SHOT_EXIT_M = 1700.0
-# How far a gimballed gun may point from the lead marker, in meters at the target. In a recorded fight
-# ten rounds did 5 percent damage below 5 m and 0.4 percent beyond 40 m.
-GUN_ON_TARGET_M = 10.0
-GUN_OFF_TARGET_M = 20.0
 _SLOW_SHOT_WEAPONS = ('cannon', 'fragment', 'plasmaaccelerator')
 
 _WEAPON_IN_RANGE_CODES = frozenset({3, 14, 19, 21, 23, 26})

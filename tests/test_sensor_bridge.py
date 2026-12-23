@@ -309,8 +309,14 @@ class GunFollowsTargetTests(unittest.TestCase):
     def test_states_recorded_in_a_training_fight(self) -> None:
         # 00:41:06: 25 degrees off the nose with the gun turned onto the ship. These shots hit.
         far = self._look(25.0, 28.5, follows=True, lead_deg=28.0)
-        self.assertTrue(far.gimbal_tracking and far.gimbal_seen)
+        self.assertTrue(far.gimbal_tracking and far.gimbal_locked and far.gimbal_seen)
+        self.assertFalse(self._look(1.0, 0.3, follows=False).gimbal_locked)
         self.assertAlmostEqual(far.gimbal_miss_m or 0.0, 5.2, delta=0.1)
+        # Two guns at rest sway near the nose, close together but never on the same line.
+        resting = self._look(9.0, 0.3, follows=False, lead_deg=0.6)
+        self.assertFalse(resting.gimbal_tracking)
+        # At the end of a pass the gun is still locked on, however far it trails the ship.
+        self.assertTrue(self._look(62.0, 11.1, follows=True).gimbal_tracking)
         # The ship crosses fast and the gun trails its aim point by 8 degrees, 84 m at 600 m.
         late = self._look(17.5, 12.9, follows=True, lead_deg=20.9)
         self.assertTrue(late.gimbal_tracking)

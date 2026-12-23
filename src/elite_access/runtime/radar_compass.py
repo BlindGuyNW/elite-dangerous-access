@@ -9,8 +9,6 @@ from ..combat_arbiter import (
     FIXED_CONE_ENTER_DEG,
     GIMBAL_CONE_ENTER_DEG,
     GIMBAL_CONE_EXIT_DEG,
-    GUN_OFF_TARGET_M,
-    GUN_ON_TARGET_M,
     evaluate_beacon_mode,
     select_hostile_emitters,
 )
@@ -456,14 +454,12 @@ class RadarCompassMixin:
         return (has_hostile, has_armed, target_is_ship, target_is_hostile)
 
     def _gun_follows_target(self) -> bool | None:
-        """Whether a gimballed gun is on its aim point right now, or None when that is unreadable."""
+        """Whether the game shows a gimballed gun locked on right now, or None when that is unreadable."""
         rad = getattr(self, '_latest_radar_snap', None)
         age = time.monotonic() - float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0)
         if rad is None or age > 1.0 or not getattr(rad, 'gimbal_seen', False):
             return None
-        miss_m = getattr(rad, 'gimbal_miss_m', None)
-        limit = GUN_OFF_TARGET_M if getattr(self, '_last_crosshair_locked', False) else GUN_ON_TARGET_M
-        return bool(getattr(rad, 'gimbal_tracking', False)) and (miss_m is None or miss_m <= limit)
+        return bool(getattr(rad, 'gimbal_tracking', False))
 
     def _push_effective_compass_to_assists(
         self,
@@ -482,6 +478,10 @@ class RadarCompassMixin:
         eff_active = bool(effective is not None and getattr(effective, 'active', False))
         eff_in_front = bool(effective is not None and getattr(effective, 'in_front', False))
 
+        cone_enter = float(flags.get('firing_cone_enter_deg', GIMBAL_CONE_ENTER_DEG))
+        gun_follows = self._gun_follows_target() if cone_enter > FIXED_CONE_ENTER_DEG else None
+        # A gun at rest can happen to point at a ship far out of range. Only the game's own lock counts there.
+        gun_locked = gun_follows is True and bool(getattr(self._latest_radar_snap, 'gimbal_locked', False))
         prev_decision = getattr(self, '_last_beacon_mode_decision', None)
         decision = evaluate_beacon_mode(
             supercruise=bool(flags.get('supercruise', False)),
@@ -501,18 +501,16 @@ class RadarCompassMixin:
             radar_has_hostile=has_hostile,
             radar_has_armed=has_armed,
             radar_target_is_ship=target_is_ship,
-            in_range=bool(flags.get('combat_in_range', False)),
+            in_range=gun_locked or bool(flags.get('combat_in_range', False)),
         )
         self._last_beacon_mode_decision = decision
 
         combat_audio = getattr(self, 'combat_audio', None)
         combat_audio_ready = bool(combat_audio is not None and combat_audio.enabled)
 
-        # The beacon's ticks guide the whole chase. In weapon range the steady lock tone replaces
-        # them once the target is in the firing cone.
+        # The beacon's ticks guide the whole chase. The steady lock tone replaces them while the gun
+        # is locked on, or for a fixed gun while the target is in range and in the firing cone.
         lock_state = None
-        cone_enter = float(flags.get('firing_cone_enter_deg', GIMBAL_CONE_ENTER_DEG))
-        gun_follows = self._gun_follows_target() if cone_enter > FIXED_CONE_ENTER_DEG else None
         aiming = bool(decision.allow_crosshair and eff_active and combat_audio_ready)
         if aiming:
             ch_state = compute_crosshair_state(
@@ -526,7 +524,7 @@ class RadarCompassMixin:
                 was_locked=bool(getattr(self, '_last_crosshair_locked', False)),
                 native_locked=gun_follows is True or bool(flags.get('native_locked', False)),
             )
-            # The game's own answer beats the angle, which is only a guess at what the gun can reach.
+            # The game's own lock beats the angle and the range, which are only guesses at what a gun can hit.
             if ch_state.locked and gun_follows is not False:
                 lock_state = ch_state
         self._last_crosshair_locked = lock_state is not None
