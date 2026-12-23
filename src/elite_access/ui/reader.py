@@ -133,11 +133,11 @@ class _DefaultScaleformReader:
         nav_t = getattr(ship_snap, 'nav_target', None)
         if nav_t is not None and bool(getattr(nav_t, 'has_locked_target', False)):
             # A name on the HUD can be a selected ship, which is not where the destination's distance belongs.
-            unnamed = tgt_name is None
-            if unnamed and getattr(nav_t, 'target_name', None):
+            is_destination = tgt_name is None or tgt_name == getattr(nav_t, 'target_name', None)
+            if tgt_name is None and getattr(nav_t, 'target_name', None):
                 tgt_name = nav_t.target_name
                 changed = True
-            if unnamed and tgt_dist is None and getattr(nav_t, 'best_distance_m', None) is not None:
+            if is_destination and tgt_dist is None and getattr(nav_t, 'best_distance_m', None) is not None:
                 d_str = _loader._ship_state_hub_mod().format_nav_distance(nav_t.best_distance_m)
                 if d_str:
                     tgt_dist = d_str
