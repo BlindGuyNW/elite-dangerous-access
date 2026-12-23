@@ -2,6 +2,7 @@
 
 Clean-room original synthesis for every combat audio slot:
 - ``crosshair_sine_1khz``: exact-period 1 kHz sine loop for continuous firing-cone lock
+- ``lock_tail_note``: lower note that joins the lock tone while the player is on the target's tail
 - ``crosshair_pulse_up``: crisp rising two-note interval (1000 -> 1335 Hz, P4 up) for ABOVE (+el)
 - ``crosshair_pulse_level``: crisp single flat 1 kHz note for LEVEL (|el| <= 6 deg)
 - ``crosshair_pulse_down``: crisp falling two-note interval (1000 -> 749 Hz, P4 down) for BELOW (-el)
@@ -28,9 +29,11 @@ from .spatial_beacon import SAMPLE_RATE, _encode_wav_mono
 
 
 CROSSHAIR_BASE_HZ = 1000
+LOCK_TAIL_HZ = 667
 
 SOUND_KEYS: tuple[str, ...] = (
     'crosshair_sine_1khz',
+    'lock_tail_note',
     'crosshair_pulse_up',
     'crosshair_pulse_level',
     'crosshair_pulse_down',
@@ -49,6 +52,12 @@ def synth_crosshair_sine_1khz(*, sample_rate: int = SAMPLE_RATE) -> bytes:
     two_pi_f = 2.0 * math.pi * CROSSHAIR_BASE_HZ / sample_rate
     samples = [math.sin(two_pi_f * i) for i in range(n)]
     return _encode_wav_mono(samples, sample_rate=sample_rate, peak_target=0.68)
+
+
+def synth_lock_tail_note(*, sample_rate: int = SAMPLE_RATE) -> bytes:
+    """Synthesize a seamless 1.0s sine at 667 Hz, a fifth below the lock tone."""
+    step = 2.0 * math.pi * LOCK_TAIL_HZ / sample_rate  # a whole number of cycles, so the loop has no seam
+    return _encode_wav_mono([math.sin(step * i) for i in range(sample_rate)], sample_rate=sample_rate, peak_target=0.68)
 
 
 def _render_step_pulse_samples(
@@ -263,6 +272,7 @@ def synth_target_destroyed(*, sample_rate: int = SAMPLE_RATE) -> bytes:
 
 SYNTH_TABLE: Mapping[str, Callable[..., bytes]] = {
     'crosshair_sine_1khz': synth_crosshair_sine_1khz,
+    'lock_tail_note': synth_lock_tail_note,
     'crosshair_pulse_up': synth_crosshair_pulse_up,
     'crosshair_pulse_level': synth_crosshair_pulse_level,
     'crosshair_pulse_down': synth_crosshair_pulse_down,

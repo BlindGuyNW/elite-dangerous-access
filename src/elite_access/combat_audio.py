@@ -61,6 +61,11 @@ from .spatial_beacon import (
 CROSSHAIR_TRACK_GAIN = 0.30
 CROSSHAIR_LOCK_GAIN = 0.38
 CROSSHAIR_LOCK_OUTER_GAIN = 0.32
+# The lock tone moves to the target's side and is all the way over at this angle. A gimballed gun
+# lets go at about 28 degrees, so the pilot hears the target slide away before that.
+LOCK_PAN_FULL_DEG = 22.0
+LOCK_PAN_CURVE = 0.7
+LOCK_TAIL_NOTE_RATIO = 1.15
 CROSSHAIR_CENTER_BOOST_DEG = 4.0
 HOSTILE_LOOP_MAX_GAIN = 0.28
 ONESHOT_DEFAULT_GAIN = 0.48
@@ -91,6 +96,7 @@ class CrosshairState:
     pitch_bend: float = 1.0
     pulse_hz: float = 0.0
     gain: float = 0.0
+    on_tail: bool = False  # adds the lower note to the lock tone
 
 
 @dataclass(frozen=True)
@@ -158,6 +164,12 @@ def compute_pursuit_elevation_state(
         pulse_hz=PURSUIT_ELEV_PULSE_HZ,
         gain=PURSUIT_ELEV_GAIN,
     )
+
+
+def compute_lock_pan(azimuth_deg: float) -> float:
+    """Side of the lock tone, from -1 (left) to 1 (right). Small angles are exaggerated."""
+    share = min(1.0, abs(float(azimuth_deg)) / LOCK_PAN_FULL_DEG)
+    return math.copysign(share ** LOCK_PAN_CURVE, azimuth_deg)
 
 
 def compute_crosshair_pulse_hz(off_axis_deg: float, cone_enter_deg: float) -> float:
@@ -257,6 +269,8 @@ class SynthizerCombatAudioBackend:
         self._buffers: dict[str, Any] = {}
         self._crosshair_src = None
         self._crosshair_gen = None
+        self._tail_src = None
+        self._tail_gen = None
         self._hostile_slots: list[tuple[Any, Any]] = []
         self._oneshots: list[tuple[float, Any, Any]] = []
         try:
@@ -271,6 +285,12 @@ class SynthizerCombatAudioBackend:
             self._crosshair_gen.buffer.value = self._buffers['crosshair_sine_1khz']
             self._crosshair_gen.looping.value = True
             self._crosshair_src.add_generator(self._crosshair_gen)
+            self._tail_src = sy.ScalarPannedSource(self._ctx)
+            self._tail_src.gain.value = 0.0
+            self._tail_gen = sy.BufferGenerator(self._ctx)
+            self._tail_gen.buffer.value = self._buffers['lock_tail_note']
+            self._tail_gen.looping.value = True
+            self._tail_src.add_generator(self._tail_gen)
 
             # Layer 3: Up to 2 HRTF 3D emitters for non-targeted nearby/rear hostiles
             for _ in range(MAX_HOSTILE_EMITTERS):
@@ -311,6 +331,14 @@ class SynthizerCombatAudioBackend:
         self._crosshair_src.panning_scalar.value = max(-1.0, min(1.0, float(pan)))
         self._crosshair_src.gain.value = max(0.0, min(1.0, float(gain)))
         self._crosshair_gen.pitch_bend.value = max(0.5, min(2.0, float(pitch_bend)))
+        if gain <= 0.0 and self._tail_src is not None:
+            self._tail_src.gain.value = 0.0  # the lower note never sounds without the lock tone
+
+    def set_tail_note(self, *, pan: float, gain: float) -> None:
+        if self._closed or self._tail_src is None:
+            return
+        self._tail_src.panning_scalar.value = max(-1.0, min(1.0, float(pan)))
+        self._tail_src.gain.value = max(0.0, min(1.0, float(gain)))
 
     def set_hostile_emitters(self, emitters: Sequence[tuple[tuple[float, float, float], float, float]]) -> None:
         if self._closed:
@@ -389,12 +417,20 @@ class SynthizerCombatAudioBackend:
                 self._crosshair_src.remove_generator(self._crosshair_gen)
             except Exception:
                 pass
-        for obj in (self._crosshair_gen, self._crosshair_src, *self._buffers.values()):
+        if self._tail_src is not None and self._tail_gen is not None:
+            try:
+                self._tail_src.gain.value = 0.0
+                self._tail_src.remove_generator(self._tail_gen)
+            except Exception:
+                pass
+        for obj in (self._tail_gen, self._tail_src, self._crosshair_gen, self._crosshair_src, *self._buffers.values()):
             if obj is not None:
                 try:
                     obj.dec_ref()
                 except Exception:
                     pass
+        self._tail_gen = None
+        self._tail_src = None
         self._crosshair_gen = None
         self._crosshair_src = None
         self._buffers.clear()
@@ -439,6 +475,7 @@ class CombatAudioEngine:
         self._pending_sfx: list[tuple[str, float]] = []
 
         self._cur_gain = 0.0
+        self._cur_tail_gain = 0.0
         self._cur_pan = 0.0
         self._cur_pitch = 1.0
         self._pulse_phase = 0.0
@@ -540,6 +577,7 @@ class CombatAudioEngine:
                 self._last_hostiles_ns = None
                 self._pending_sfx.clear()
                 self._cur_gain = 0.0
+                self._cur_tail_gain = 0.0
                 self._backend_hostiles_active = False
                 if changed:
                     self._cond.notify_all()
@@ -679,7 +717,7 @@ class CombatAudioEngine:
                 if cross.phase == 'lock':
                     self._pulse_phase = 1.0
                     target_gain = cross.gain
-                    target_pan = 0.0
+                    target_pan = cross.pan
                     target_pitch = 1.0
                 elif cross.phase == 'crosshair':
                     target_gain = 0.0
@@ -701,6 +739,10 @@ class CombatAudioEngine:
                 if target_gain == 0.0 and self._cur_gain < 0.005:
                     self._cur_gain = 0.0
                 self._cur_pan += (target_pan - self._cur_pan) * 0.85
+                tail_target = target_gain * LOCK_TAIL_NOTE_RATIO if cross.phase == 'lock' and cross.on_tail else 0.0
+                self._cur_tail_gain += (tail_target - self._cur_tail_gain) * alpha_gain
+                if self._cur_gain == 0.0 or (tail_target == 0.0 and self._cur_tail_gain < 0.005):
+                    self._cur_tail_gain = 0.0  # the engine stops stepping once the tone is silent
                 self._cur_pitch += (target_pitch - self._cur_pitch) * 0.80
 
                 hostile_stale = (
@@ -721,10 +763,13 @@ class CombatAudioEngine:
 
                 pan = self._cur_pan
                 gain = self._cur_gain
+                tail_gain = self._cur_tail_gain
                 pitch = self._cur_pitch
 
             try:
                 backend.set_crosshair(pan=pan, gain=gain, pitch_bend=pitch)
+                if hasattr(backend, 'set_tail_note'):
+                    backend.set_tail_note(pan=pan, gain=tail_gain)
                 if pulse_cmd is not None and hasattr(backend, 'play_crosshair_pulse'):
                     backend.play_crosshair_pulse(
                         pulse_cmd[0], pan=pulse_cmd[1], gain=pulse_cmd[2], pitch_bend=pulse_cmd[3],

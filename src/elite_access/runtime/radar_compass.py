@@ -1,6 +1,7 @@
 """Live 3D radar-to-compass synthesis and provider telemetry sample callbacks."""
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 import threading
 import time
@@ -12,7 +13,8 @@ from ..combat_arbiter import (
     evaluate_beacon_mode,
     select_hostile_emitters,
 )
-from ..combat_audio import compute_crosshair_state
+from ..combat_audio import compute_crosshair_state, compute_lock_pan
+from ..combat_tactical_monitor import TAIL_ASPECT_DEG
 from ..destination import current_destination
 from ..i18n import pick
 from ..state_catalog import state_entry_value
@@ -526,8 +528,17 @@ class RadarCompassMixin:
             )
             # The game's own lock beats the angle and the range, which are only guesses at what a gun can hit.
             if ch_state.locked and gun_follows is not False:
-                lock_state = ch_state
+                aspect = getattr(getattr(self, '_latest_radar_snap', None), 'targeted_aspect_deg', None)
+                was_on_tail = bool(getattr(self, '_lock_tone_on_tail', False))
+                self._lock_tone_on_tail = aspect is not None and aspect <= TAIL_ASPECT_DEG[was_on_tail]
+                lock_state = replace(
+                    ch_state,
+                    pan=compute_lock_pan(float(getattr(effective, 'azimuth_deg', 0.0))),
+                    on_tail=self._lock_tone_on_tail,
+                )
         self._last_crosshair_locked = lock_state is not None
+        if lock_state is None:
+            self._lock_tone_on_tail = False
 
         sb = getattr(self, 'spatial_beacon', None)
         if sb is not None and hasattr(sb, 'set_combat_state'):

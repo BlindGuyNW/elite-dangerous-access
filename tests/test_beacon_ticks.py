@@ -220,6 +220,14 @@ class TickBeaconTests(unittest.TestCase):
         self.beacon.set_combat_state(yield_to_crosshair=True)
         self.beacon.update_compass(_snap(1.0, 2.0))
         self.assertEqual(self._steps(0.2), set())
+        # The lock tone gives the side. Only the height still ticks under it, softly.
+        self.beacon.update_compass(_snap(0.0, 25.0))
+        self.assertEqual(self._steps(0.9), set())
+        self.beacon.update_compass(_snap(12.0, 20.0))
+        self.assertEqual(self._steps(0.3), {'above'})
+        self.assertAlmostEqual(self.backend.ticks[-1][1], 0.5, delta=0.01)
+        self.beacon.update_compass(_snap(-12.0, 20.0))
+        self.assertEqual(self._steps(0.3), {'below'})
         self.assertEqual(self.backend.chimes, 0)
 
     def test_silent_when_docked_in_a_panel_or_without_a_target(self):
@@ -291,6 +299,10 @@ class CombatHandoverTests(unittest.TestCase):
         self.assertTrue(look(25.0)[1].locked)  # the game locked on at 2.9 km, so the tone says so
         gun.gimbal_locked = False
         runtime._cached_flight_flags['combat_in_range'] = True
+        self.assertAlmostEqual(tones[-1].pan, 1.0)  # 25 degrees to the right
+        for aspect, on_tail in ((150.0, False), (30.0, True), (55.0, True), (70.0, False), (55.0, False), (None, False)):
+            gun.targeted_aspect_deg = aspect
+            self.assertEqual(look(5.0)[1].on_tail, on_tail, aspect)
         gun.gimbal_tracking = False
         self.assertEqual(look(5.0), (ticking, None))
         gun.gimbal_seen = False

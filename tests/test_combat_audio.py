@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import tempfile
+from dataclasses import replace
 import unittest
 from types import SimpleNamespace
 
@@ -12,6 +13,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'src'))
 
 from elite_access.combat_audio import (
+    CrosshairState,
+    compute_lock_pan,
     CROSSHAIR_LOCK_GAIN,
     PURSUIT_ELEV_PULSE_HZ,
     SOUND_KEYS,
@@ -33,12 +36,16 @@ class _FakeCombatBackend:
         self.wavs = dict(wavs)
         self.crosshair_calls: list[tuple[float, float, float]] = []
         self.pulse_calls: list[tuple[str, float, float, float]] = []
+        self.tail_calls: list[tuple[float, float]] = []
         self.hostile_calls: list[list] = []
         self.oneshots: list[tuple[str, float]] = []
         self.closed = False
 
     def set_crosshair(self, *, pan: float, gain: float, pitch_bend: float) -> None:
         self.crosshair_calls.append((pan, gain, pitch_bend))
+
+    def set_tail_note(self, *, pan: float, gain: float) -> None:
+        self.tail_calls.append((pan, gain))
 
     def play_crosshair_pulse(self, key: str, *, pan: float, gain: float, pitch_bend: float = 1.0) -> None:
         self.pulse_calls.append((key, pan, gain, pitch_bend))
@@ -268,6 +275,41 @@ class CombatAudioCrosshairTests(unittest.TestCase):
         finally:
             eng.close()
         self.assertTrue(backends[0].closed)
+
+    def test_lock_tone_moves_to_the_target_and_gains_a_note_on_its_tail(self):
+        self.assertEqual([round(compute_lock_pan(a), 2) for a in (0.0, 8.0, -8.0, 22.0, -40.0)], [0.0, 0.49, -0.49, 1.0, -1.0])
+        backends: list[_FakeCombatBackend] = []
+
+        def _factory(*, wavs):
+            backends.append(_FakeCombatBackend(wavs=wavs))
+            return backends[-1]
+
+        eng = CombatAudioEngine(backend_factory=_factory, lazy_init=False)
+        try:
+            eng.set_enabled(True)
+            eng._stop.set()  # step by hand
+            with eng._cond:
+                eng._cond.notify_all()
+            eng._thread.join(1.0)
+            bk = backends[0]
+
+            def play(state, steps=12):
+                eng.update_crosshair(state)
+                for _ in range(steps):
+                    eng.step_once(dt_s=0.016)
+                return bk.crosshair_calls[-1], bk.tail_calls[-1]
+
+            head_on = CrosshairState(phase='lock', locked=True, pan=-0.8, gain=0.38)
+            (pan, gain, _pitch), (_tp, tail) = play(head_on)
+            self.assertAlmostEqual(pan, -0.8, places=2)
+            self.assertAlmostEqual(gain, 0.38, places=2)
+            self.assertEqual(tail, 0.0)
+            (_pan, _gain, _pitch), (tail_pan, tail) = play(replace(head_on, pan=0.5, on_tail=True))
+            self.assertAlmostEqual(tail_pan, 0.5, places=2)
+            self.assertGreater(tail, 0.4)
+            self.assertEqual(play(None)[1][1], 0.0)
+        finally:
+            eng.close()
 
     def test_spatial_beacon_combat_pursuit_and_crosshair_yield(self):
         backends: list[_FakeSpatialBackend] = []

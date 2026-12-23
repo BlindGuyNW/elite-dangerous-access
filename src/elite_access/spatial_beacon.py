@@ -8,7 +8,8 @@ Guidance towards a navigation target:
   and a warm ascending two-tone chime (G4 -> D5) plays dead center once, with hysteresis
   exit at > 9.5 deg.
 - Combat uses the same ticks. In weapon range they carry on until the target is in the
-  firing cone, where ``combat_audio`` takes over with its steady lock tone.
+  firing cone, where ``combat_audio`` takes over with its steady lock tone. That tone gives
+  the side, and only soft above and below ticks play under it.
 - The 155 Hz solid tone only plays on audio backends that cannot play ticks.
 - Immediately silences on toggle off, no active target, docking, open panels,
   open '/' dashboard, foreground loss, or shutdown.
@@ -21,7 +22,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from .beacon_ticks import Tick, TickPlanner, TickVoices, synth_tick_wavs
+from .beacon_ticks import LEVEL_DEG, LEVEL_HYSTERESIS_DEG, Tick, TickPlanner, TickVoices, synth_tick_wavs
 from ._spatial_synth import (
     DEFAULT_BASE_HZ,
     DEFAULT_UPPER_AIR,
@@ -46,6 +47,7 @@ REAR_PULSE_PERIOD_S = 0.42
 REAR_PULSE_ON_S = 0.14
 REAR_PITCH_SCALE = 0.84
 TICK_TIMER_MAX_S = 0.01
+LOCK_TICK_GAIN = 0.5  # height ticks under the lock tone
 
 
 _SYNTHIZER_LOCK = threading.Lock()
@@ -426,8 +428,11 @@ class SpatialCompassBeacon:
             self._context_allows_audio_locked()
             and self._target_active
             and not self._is_stale_locked()
-            and not self._yield_to_crosshair
+            and (not self._yield_to_crosshair or self._height_needs_ticks_locked())
         )
+
+    def _height_needs_ticks_locked(self) -> bool:
+        return self._ticks_supported and abs(self._target_el_deg) > LEVEL_DEG - LEVEL_HYSTERESIS_DEG
 
     @property
     def enabled(self) -> bool:
@@ -562,7 +567,8 @@ class SpatialCompassBeacon:
 
         ``pursuit`` tracks faster but otherwise guides like navigation. ``aim_cone_deg`` is the
         firing cone while in weapon range: guidance then runs until the lock tone takes over,
-        without the chime and silence of navigation. ``yield_to_crosshair`` means that tone is on.
+        without the chime and silence of navigation. ``yield_to_crosshair`` means that tone is on,
+        so only soft ticks for the height are left.
         """
         with self._cond:
             was_ticking = self._should_tick_locked()
@@ -678,8 +684,9 @@ class SpatialCompassBeacon:
                     self._context_allows_audio_locked()
                     and self._target_active
                     and not stale
-                    and not self._yield_to_crosshair
+                    and (not self._yield_to_crosshair or self._height_needs_ticks_locked())
                 )
+                tick_gain = LOCK_TICK_GAIN if self._yield_to_crosshair else 1.0
                 duck_alpha = 0.25 if self._target_duck_scale < self._cur_duck_scale else 0.14
                 self._cur_duck_scale += (self._target_duck_scale - self._cur_duck_scale) * duck_alpha
                 if abs(self._target_duck_scale - self._cur_duck_scale) < 0.005:
@@ -704,6 +711,7 @@ class SpatialCompassBeacon:
                         elevation_deg=self._target_el_deg,
                         in_front=self._target_in_front,
                         hold=self._suppress_lock_chime and self._target_off_deg <= self._align_enter_deg,
+                        height_only=self._yield_to_crosshair,
                     )
                 else:
                     if self._target_in_front:
@@ -749,7 +757,7 @@ class SpatialCompassBeacon:
             try:
                 backend.set_solid(pos, gain, pitch)
                 if tick is not None:
-                    backend.play_tick(tick, self._cur_duck_scale)
+                    backend.play_tick(tick, self._cur_duck_scale * tick_gain)
                 if play_chime:
                     backend.play_lock_chime()
             except Exception as exc:

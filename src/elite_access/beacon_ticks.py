@@ -118,10 +118,13 @@ class TickPlanner:
             self._zone = 'above' if elevation_deg > 0.0 else 'below'
         return self._zone
 
-    def plan(self, now: float, *, elevation_deg: float, in_front: bool, hold: bool = False) -> Tick | None:
+    def plan(
+        self, now: float, *, elevation_deg: float, in_front: bool, hold: bool = False, height_only: bool = False,
+    ) -> Tick | None:
         """Return the tick due at ``now``, if any, and set ``next_due`` for the caller's timer.
 
         ``hold`` plays the level rhythm whatever the height, for a ship already on course.
+        ``height_only`` leaves the level rhythm out, for when another sound gives the side.
         """
         zone = self._update_zone(elevation_deg)
         mode = ('level' if hold else zone) if in_front else 'behind'
@@ -133,6 +136,9 @@ class TickPlanner:
             return self._plan_pair(
                 now, Tick('behind', BEHIND_PERIOD_S), follow_up, BEHIND_TICK_DELAY_S, BEHIND_PERIOD_S,
             )
+        if mode == 'level' and height_only:
+            self.next_due = now + 0.02
+            return None
         if mode == 'level':
             beep = Tick('level', _FULL_TICK_GAP_S)
             return self._plan_pair(now, beep, beep, LEVEL_PAIR_DELAY_S, LEVEL_PERIOD_S)
