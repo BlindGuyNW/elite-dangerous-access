@@ -281,6 +281,7 @@ class RadarSnapshot:
     own_speed_mps: float | None = None
     targeted_distance_m: float | None = None
     targeted_closing_speed_mps: float | None = None
+    targeted_aspect_deg: float | None = None
     lead_position: tuple[float, float, float] | None = None
     lead_offset_deg: float | None = None
     gimbal_tracking: bool = False

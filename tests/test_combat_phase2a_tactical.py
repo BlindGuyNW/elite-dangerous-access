@@ -300,6 +300,32 @@ class AutoMountAndRangeTests(unittest.TestCase):
                 self.assertEqual(at('1.40km') + at('450m'), [half])
                 self.assertEqual(at('3.00km') + at('1.90km', hardpoints=False), [])
 
+    def test_says_when_you_are_on_its_tail_or_it_comes_at_you(self):
+        for lang, tail, head in (('en', 'On its tail', 'Coming at you'), ('ko', '적 꼬리 잡음', '적 정면 접근')):
+            with self.subTest(lang=lang), use_language(lang):
+                mon = CombatTacticalMonitor()
+                clock = [0.0]
+
+                def fly(aspect, seconds=1.0, **kw):
+                    said = []
+                    for _ in range(round(seconds / 0.1)):
+                        clock[0] += 0.1
+                        res = mon.update(now=clock[0], combat_active=True, target_locked=True, target_name='New Era',
+                                         target_aspect_deg=aspect, **{'target_distance_text': '700m', 'hardpoints': True,
+                                                                      'target_in_front': True, 'target_off_axis_deg': 10.0, **kw})
+                        said += [t for t, _p, key in res.alerts if key in ('combat:on_tail', 'combat:head_on')]
+                    return said
+
+                self.assertEqual(fly(170.0), [head])
+                self.assertEqual(fly(125.0) + fly(150.0), [])  # still the same pass
+                self.assertEqual(fly(160.0, target_in_front=False, target_off_axis_deg=120.0), [])
+                self.assertEqual(fly(20.0), [tail])
+                self.assertEqual(fly(55.0) + fly(90.0), [])
+                self.assertEqual(fly(20.0, seconds=0.2) + fly(90.0), [])  # too short to mean anything
+                self.assertEqual(fly(170.0), [head])
+                self.assertEqual(fly(90.0) + fly(10.0, target_distance_text='2.60km'), [])
+                self.assertEqual(fly(90.0) + fly(10.0, hardpoints=False) + fly(None), [])
+
     def test_shots_are_logged_with_distance_and_aim(self):
         records = []
         monitor = SimpleNamespace(record=lambda _src, kind, data: records.append((kind, data)), _last_crosshair_locked=True,

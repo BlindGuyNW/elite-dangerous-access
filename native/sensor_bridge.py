@@ -65,6 +65,7 @@ _MAX_BUCKET_CHAIN = 24
 _MAX_SENSOR_CONTACTS = 64
 _MAX_SENSOR_NODES_VISITED = 192
 _HIDDEN_CONTACT_MASK = 0x800
+_MIN_ASPECT_SPEED_MPS = 15.0
 _MAX_DISTANCE_M = 500_000.0
 
 
@@ -81,6 +82,7 @@ class SensorContact:
     unit_xyz: tuple[float, float, float] | None = None
     speed_mps: float | None = None
     closing_speed_mps: float | None = None
+    aspect_deg: float | None = None  # which way it flies: 0 straight away from us, 180 straight at us
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -266,6 +268,23 @@ def _read_sensor_contacts_phase1(
 
             raw_contacts.append((handle_obj, flags, float(dist_f14), is_locked, base_ptr))
     return raw_contacts
+
+
+def _aspect_deg(
+    unit_xyz: tuple[float, float, float] | None,
+    speed_mps: float | None,
+    closing_mps: float | None,
+    own_vel: tuple[float, float, float],
+    our_right: tuple[float, float, float],
+    our_up: tuple[float, float, float],
+    our_fwd: tuple[float, float, float],
+) -> float | None:
+    """Angle between a contact's course and the line from us to it, or None when it hardly moves."""
+    if unit_xyz is None or speed_mps is None or closing_mps is None or speed_mps < _MIN_ASPECT_SPEED_MPS:
+        return None
+    line = [unit_xyz[0] * our_right[i] + unit_xyz[1] * our_up[i] + unit_xyz[2] * our_fwd[i] for i in range(3)]
+    away_mps = sum(own_vel[i] * line[i] for i in range(3)) - closing_mps
+    return math.degrees(math.acos(max(-1.0, min(1.0, away_mps / speed_mps))))
 
 
 def read_sensor_snapshot(
@@ -479,6 +498,7 @@ def read_sensor_snapshot(
             unit_xyz=unit_xyz,
             speed_mps=speed_mps,
             closing_speed_mps=closing_mps,
+            aspect_deg=_aspect_deg(unit_xyz, speed_mps, closing_mps, own_vel, our_right, our_up, our_fwd),
         ))
 
     # 6) Phase 3: Optionally read CockpitGunsightComponent in its OWN separate fast packet AFTER

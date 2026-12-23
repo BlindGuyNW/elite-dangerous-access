@@ -252,6 +252,7 @@ def enrich_radar_snapshot_with_sensors(
         own_speed_mps=float(own_spd_raw) if (_is_finite_number(own_spd_raw) and float(own_spd_raw) >= 0.0) else None,
         targeted_distance_m=targeted_dist_m,
         targeted_closing_speed_mps=targeted_closing_mps,
+        targeted_aspect_deg=next((getattr(c, 'aspect_deg', None) for c in contacts if getattr(c, 'is_locked', False)), None),
         lead_position=lead_pos,
         lead_offset_deg=float(lead_off_raw) if _is_finite_number(lead_off_raw) else None,
         gimbal_tracking=gimbal_trk,

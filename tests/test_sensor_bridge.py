@@ -288,8 +288,24 @@ class CurrentBuildLayoutTests(unittest.TestCase):
         self.assertTrue(snap.contacts[0].is_locked)
         self.assertAlmostEqual(snap.contacts[0].distance_m, 2400.0, delta=0.5)
         self.assertAlmostEqual(snap.contacts[0].speed_mps or 0.0, 150.0, delta=0.5)
+        self.assertAlmostEqual(snap.contacts[0].aspect_deg or 0.0, 90.0, delta=0.5)  # it crosses ahead
         self.assertGreater((snap.lead_unit_xyz or (0.0, 0.0, 0.0))[0], 0.05)
         self.assertFalse(snap.gimbal_tracking)
+
+
+class AspectTests(unittest.TestCase):
+    def test_course_away_at_us_and_too_slow_to_tell(self) -> None:
+        for vel, expected in (((0.0, 0.0, 120.0), 0.0), ((0.0, 0.0, -120.0), 180.0), ((0.0, 0.0, 5.0), None)):
+            mb = _MemoryBuilder()
+            robj, buckets, _t, _n = mb.build_sensor_system(own_vel=(0.0, 0.0, 60.0))
+            mb.add_dynamic_ship(buckets, 3, dist_m=600.0, pos=(0.0, 0.0, 600.0), vel=vel)
+            snap = read_sensor_snapshot(_StrictSensorSession(mb.mem, mb.mod_mem), radar_obj_addr=robj, build_id=BUILD_ID)
+            assert snap is not None
+            aspect = snap.contacts[0].aspect_deg
+            if expected is None:
+                self.assertIsNone(aspect)
+            else:
+                self.assertAlmostEqual(aspect if aspect is not None else -1.0, expected, delta=0.1)
 
 
 class GunFollowsTargetTests(unittest.TestCase):

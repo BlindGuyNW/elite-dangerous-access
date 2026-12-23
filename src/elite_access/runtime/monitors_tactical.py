@@ -738,6 +738,7 @@ class TacticalMonitorsMixin:
             target_in_front=(getattr(latest_cmp, 'in_front', None) if t_locked and cmp_is_target else None),
             target_off_axis_deg=(getattr(latest_cmp, 'off_axis_deg', None) if t_locked and cmp_is_target else None),
             target_distance_text=t_dist_txt,
+            target_aspect_deg=getattr(rad_snap, 'targeted_aspect_deg', None),
             target_shield_pct=t_shield,
             target_hull_pct=t_hull,
             own_shields_up=own_shields_up,

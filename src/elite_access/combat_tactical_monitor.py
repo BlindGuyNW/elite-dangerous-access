@@ -45,6 +45,13 @@ TARGET_HULL_SPEECH_GAP_S = 1.5
 # Spoken while closing in, so the pilot can slow down before flying past the target.
 CLOSING_CALLOUTS_M: tuple[float, ...] = (2000.0, 1000.0, 500.0)
 CLOSING_REARM_RATIO = 1.25
+# Which way the target flies, as an angle: 0 straight away from us, 180 straight at us. The second
+# number keeps a state that has begun. Spoken only for a target ahead and near enough to fight.
+TAIL_ASPECT_DEG = (45.0, 60.0)
+HEAD_ON_ASPECT_DEG = (135.0, 120.0)
+ASPECT_MAX_M = 2000.0
+ASPECT_MAX_OFF_DEG = 40.0
+ASPECT_HOLD_S = 0.4
 
 
 @dataclass
@@ -159,6 +166,7 @@ class CombatTacticalMonitor:
 
         self._range_band: str | None = None
         self._closing_armed: set[float] = set()
+        self._reset_aspect()
         self._last_range_cue_at: float = -1e9
         self._last_collision_cue_at: float = -1e9
 
@@ -183,6 +191,27 @@ class CombatTacticalMonitor:
         self._target_destroyed_spoken = False
         self._range_band = None
         self._closing_armed.clear()
+        self._reset_aspect()
+
+    def _reset_aspect(self) -> None:
+        self._aspect_state: str | None = None
+        self._aspect_next: str | None = None
+        self._aspect_since = 0.0
+
+    def _update_aspect(self, now: float, aspect_deg: float | None) -> str | None:
+        """Return 'tail' or 'head_on' when that has just become true, given None unless it matters now."""
+        state = None
+        if aspect_deg is not None:
+            if aspect_deg <= TAIL_ASPECT_DEG[self._aspect_state == 'tail']:
+                state = 'tail'
+            elif aspect_deg >= HEAD_ON_ASPECT_DEG[self._aspect_state == 'head_on']:
+                state = 'head_on'
+        if state != self._aspect_next:
+            self._aspect_next, self._aspect_since = state, now
+        if state == self._aspect_state or now - self._aspect_since < ASPECT_HOLD_S:
+            return None
+        self._aspect_state = state
+        return state
 
     def update(
         self,
@@ -196,6 +225,7 @@ class CombatTacticalMonitor:
         target_in_front: bool | None = None,
         target_off_axis_deg: float | None = None,
         target_distance_text: str | None = None,
+        target_aspect_deg: float | None = None,
         target_shield_pct: Any = None,
         target_hull_pct: Any = None,
         own_shields_up: bool | None = None,
@@ -513,6 +543,15 @@ class CombatTacticalMonitor:
                 self._closing_armed.update(m for m in CLOSING_CALLOUTS_M if dist_m > m * CLOSING_REARM_RATIO)
                 if crossed and hardpoints and target_in_front is True and not quiet:
                     out.alerts.append((_closing_callout(min(crossed)), FOCUS + 5, 'combat:closing'))
+                matters = (
+                    hardpoints and not quiet and target_in_front is True and dist_m <= ASPECT_MAX_M
+                    and target_off_axis_deg is not None and target_off_axis_deg <= ASPECT_MAX_OFF_DEG
+                )
+                turned = self._update_aspect(now, target_aspect_deg if matters else None)
+                if turned == 'tail':
+                    out.alerts.append((pick('적 꼬리 잡음', 'On its tail'), FOCUS + 6, 'combat:on_tail'))
+                elif turned == 'head_on':
+                    out.alerts.append((pick('적 정면 접근', 'Coming at you'), FOCUS + 6, 'combat:head_on'))
                 if dist_m <= COLLISION_DIST_M and target_in_front is True:
                     band = 'collision'
                 elif dist_m > 3500.0:
