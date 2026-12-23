@@ -616,6 +616,10 @@ class SpatialCompassBeacon:
                     # A small angle can still miss the scoop, so a canister is judged by the path.
                     lined_up = in_front and path_error <= 1.0
                     drifted = not in_front or path_error > SCOOP_PATH_EXIT_ERROR
+                    # Scale the ticks the same way, so they say "level" only when the height is right.
+                    scale = path_error * self._align_enter_deg / max(off_deg, 0.1)
+                    self._target_el_deg *= scale
+                    self._target_off_deg *= scale
                 if self._suppress_lock_chime:
                     # While curving around a collider detour, keep guiding smoothly without
                     # firing the final-destination lock chime prematurely.

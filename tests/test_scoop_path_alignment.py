@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from elite_access.beacon_ticks import TickPlanner
 from elite_access.enhanced_beacon.speech import format_turn_directive
 from elite_access.spatial_beacon import SpatialCompassBeacon
 from native.scaleform.hud.compass_math import (
@@ -59,6 +60,14 @@ class ScoopPathAlignmentTests(unittest.TestCase):
         self.assertTrue(beacon.status()['locked_aligned'])
         beacon.update_compass(snapshot(*MISS[-1]))
         self.assertFalse(beacon.status()['locked_aligned'])
+
+    def test_ticks_say_below_on_the_recorded_miss(self):
+        beacon = self.beacon()
+        for reading in MISS:
+            beacon.update_compass(snapshot(*reading))
+            tick = TickPlanner().plan(
+                0.0, elevation_deg=beacon._target_el_deg, off_axis_deg=beacon._target_off_deg, in_front=True)
+            self.assertEqual(tick.name, 'below', reading)
 
     def test_capture_zone_is_spoken_only_when_the_path_reaches_the_scoop(self):
         for lang, inside, outside in (('en', 'in capture zone', 'outside capture zone'), ('ko', '포획 구역', '포획 구역 밖')):
