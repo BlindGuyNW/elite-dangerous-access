@@ -621,6 +621,7 @@ class DashboardHelpersMixin:
     def _poll_dashboard(self):
         if self.dashboard is None or self.dashboard_gate is None or self.engine is None:
             return
+        self._sync_line_reader()
         self.state['dashboard_gate'] = self.dashboard_gate.status()
         while not self.stop.is_set() and not self.dashboard_gate.commands.empty():
             cmd = self.dashboard_gate.commands.get()

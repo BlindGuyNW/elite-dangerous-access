@@ -502,6 +502,99 @@ class Part2OriginalGameStringsTests(unittest.TestCase):
             self.assertEqual(hit_en['popup_label'], 'SET FILTERS')
             self.assertEqual(hit_en['texts'], ('Stars', 'checked'))
 
+    def test_navigation_details_popup_reads_facts_and_description_once(self):
+        nodes = {
+            0x10: _n(0x10, 'instance1092'), 0x11: _n(0x11, None, kind='text'), 0x12: _n(0x12, None, kind='text'),
+            0x20: _n(0x20, None), 0x21: _n(0x21, 'labelField', kind='text'), 0x22: _n(0x22, 'valueField', kind='text'),
+            0x30: _n(0x30, None), 0x31: _n(0x31, 'labelField', kind='text'), 0x32: _n(0x32, 'valueField', kind='text'),
+            0x40: _n(0x40, None), 0x41: _n(0x41, None), 0x42: _n(0x42, 'buttonsLabel'), 0x43: _n(0x43, None, kind='text'),
+            0x50: _n(0x50, 'backButton'), 0x51: _n(0x51, 'labelField', kind='text'),
+        }
+        objs = {
+            0x10: _o(0x10, 'popups::InfoPopup', values={'_isFocused': False, '_isChildFocused': True}),
+            0x20: _o(0x20, 'components::LocationPanelStat'), 0x30: _o(0x30, 'components::LocationPanelStat'),
+            0x40: _o(0x40, 'components::IconOnlyButton', values={'_isFocused': True, '_enabled': True}),
+            0x41: _o(0x41, 'components::IconOnlyButton', values={'_isFocused': False, '_enabled': True}),
+            0x50: _o(0x50, 'components::Button', values={'_isFocused': False, '_enabled': True}),
+        }
+        g = _FakeGraph(
+            nodes, objs,
+            {0x10: [nodes[i] for i in (0x11, 0x12, 0x20, 0x30, 0x40, 0x41, 0x42, 0x50)], 0x20: [nodes[0x21], nodes[0x22]],
+             0x30: [nodes[0x31], nodes[0x32]], 0x40: [], 0x41: [], 0x42: [nodes[0x43]], 0x50: [nodes[0x51]]},
+            {0x11: 'Orna', 0x12: 'Class T dwarfs are brown dwarfs.', 0x21: 'Star Class', 0x22: 'T (brown dwarf) star',
+             0x31: 'Can Fuel Scoop', 0x32: 'No', 0x43: 'Lock destination', 0x51: 'Back'},
+        )
+        from native.scaleform.screens.location_details import _peek_location_details
+        ancestors = ((nodes[0x10], 'popups::InfoPopup'),)
+        details = _peek_location_details(g, ancestors, ('Lock destination',), None, None)
+        self.assertEqual(
+            details, 'Can Fuel Scoop: No. Star Class: T (brown dwarf) star. Class T dwarfs are brown dwarfs.',
+        )
+        self.assertEqual(_peek_location_details(g, ancestors, ('Lock destination',), 'Kept', None), 'Kept')
+        # The whole path, where the button caption comes from its sibling label.
+        hit = _walk_focus_tree(g, nodes[0x10], root_class='CockpitExternalPanelApp')
+        self.assertEqual((hit['popup_label'], hit['texts'], hit['description']), ('Details', ('Lock destination',), details))
+        # A caption that lags behind the focus must not change the description.
+        self.assertEqual(_peek_location_details(g, ancestors, ('System map',), None, None), details)
+        self.assertIsNone(_peek_location_details(g, (), ('Lock destination',), None, None))
+
+        def snap(button, desc=details):
+            return UIFocusSnapshot(
+                screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp', screen_label='External Panel',
+                section_name=None, section_label=None, popup_label='Details', control_name=None,
+                control_class='components::IconOnlyButton', texts=(button,), description=desc, enabled=True,
+            )
+
+        for lang in ('en', 'ko'):
+            with self.subTest(lang=lang), use_language(lang):
+                self.assertIn('Can Fuel Scoop: No', format_ui_focus(snap('Lock destination')))
+                # Moving to the next button must not repeat the whole pop-up.
+                moved = format_ui_focus(snap('System map'), prev_obs=snap('Lock destination'))
+                self.assertIn('System map', moved)
+                self.assertNotIn('Can Fuel Scoop', moved)
+                self.assertIn('Can Fuel Scoop: No', format_ui_focus(snap('System map'), prev_obs=snap('System map'), full=True))
+
+    def test_navigation_details_text_area_reads_each_fact_once(self):
+        nodes = {
+            0x10: _n(0x10, 'instance1'), 0x11: _n(0x11, None, kind='text'), 0x20: _n(0x20, None),
+            0x21: _n(0x21, None, kind='text'),
+            0x30: _n(0x30, None), 0x31: _n(0x31, 'labelField', kind='text'), 0x32: _n(0x32, 'valueField', kind='text'),
+            0x40: _n(0x40, None), 0x42: _n(0x42, 'buttonsLabel'), 0x43: _n(0x43, None, kind='text'),
+        }
+        objs = {
+            0x10: _o(0x10, 'popups::InfoPopup', values={'_isFocused': False, '_isChildFocused': True}),
+            0x20: _o(0x20, 'core.components::ScrollPane', values={'_isFocused': True, '_enabled': True}),
+            0x30: _o(0x30, 'components::LocationPanelStat'),
+            0x40: _o(0x40, 'components::IconOnlyButton', values={'_isFocused': False, '_enabled': True}),
+        }
+        g = _FakeGraph(
+            nodes, objs,
+            {0x10: [nodes[i] for i in (0x11, 0x20, 0x40, 0x42)], 0x20: [nodes[0x21], nodes[0x30]],
+             0x30: [nodes[0x31], nodes[0x32]], 0x40: [], 0x42: [nodes[0x43]]},
+            {0x11: 'Dromi', 0x21: 'A nearby star system.', 0x31: 'Economy', 0x32: 'High Tech', 0x43: 'Lock destination'},
+        )
+
+        def snap(hit):
+            fields = {k: hit[k] for k in ('section_name', 'section_label', 'popup_label', 'control_name',
+                                          'control_class', 'texts', 'description', 'enabled')}
+            return UIFocusSnapshot(screen_kind='cockpit_panel', root_class='CockpitExternalPanelApp',
+                                   screen_label='External Panel', **fields)
+
+        details = 'Economy: High Tech. A nearby star system.'
+        for lang, area in (('en', 'Text area'), ('ko', '텍스트 영역')):
+            with self.subTest(lang=lang), use_language(lang):
+                objs[0x20]['values']['_isFocused'], objs[0x40]['values']['_isFocused'] = True, False
+                pane = snap(_walk_focus_tree(g, nodes[0x10], root_class='CockpitExternalPanelApp'))
+                self.assertEqual((pane.texts, pane.description), ((area,), details))
+                objs[0x20]['values']['_isFocused'], objs[0x40]['values']['_isFocused'] = False, True
+                button = snap(_walk_focus_tree(g, nodes[0x10], root_class='CockpitExternalPanelApp'))
+                self.assertEqual((button.texts, button.description), (('Lock destination',), details))
+                spoken = format_ui_focus(pane, prev_obs=button)
+                self.assertTrue(spoken.startswith(area))
+                self.assertEqual((spoken.count('High Tech'), spoken.count('A nearby star system')), (1, 1))
+                # Going back to the buttons must not read it all again.
+                self.assertEqual(format_ui_focus(button, prev_obs=pane), 'Lock destination')
+
     def test_location_panel_sibling_labels_win_over_hardcoded_fallbacks(self):
         nodes = {
             0x10: _n(0x10, 'locationPanel'),

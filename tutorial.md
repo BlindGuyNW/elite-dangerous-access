@@ -86,6 +86,14 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 15. `Left Alt + F`: Nearest star neutral 3D bearing (matching `Left Alt + G` degrees) with hazard-zone status, heat, fuel, scoopable star class, and active scoop rate.
 16. `Left Alt + E`: Hostile ship count and nearest hostile neutral 3D bearing, distance (`m`/`km` in normal space), closing/opening cue, and lock status (or armed ships separately when no hostiles are present).
 
+### Reading the Details Pop-Up Line by Line
+Opening an entry in the Navigation list reads its facts and description in full. To hear them again one at a time:
+
+1. `Left Alt + Down Arrow`: Next line. A line is one fact, such as "Has Rings: Yes", or one sentence.
+2. `Left Alt + Up Arrow`: Previous line.
+
+At the last or first line, the same line is read again. Focus stays on the pop-up's button, so `Space` still activates it. These two keys do this only while the pop-up is open.
+
 ### Global Controls
 - `Ctrl + Alt + F9`: Accessibility help.
 - `Ctrl + Alt + F10`: Repeat last announcement.
