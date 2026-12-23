@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from elite_access.approach_callouts import ApproachCallouts
+from elite_access.approach_callouts import LIGHT_SECOND_KM, ApproachCallouts, format_milestone
 from elite_access.flight_monitor import FlightStateMonitor
 from elite_access.i18n import use_language
 from native.scaleform.models import HudTelemetrySnapshot
@@ -19,6 +19,12 @@ class ApproachCalloutsTests(unittest.TestCase):
             self._feed([15_700, 9_800, 9_000, 4_900, 990, 600, 480, 300]),
             [None, 10_000, None, 5_000, 1_000, None, 500, None],
         )
+
+    def test_far_milestones(self):
+        self.assertEqual(self._feed([400_000, 290_000, 90_000, 9_000]), [None, LIGHT_SECOND_KM, 100_000, 10_000])
+        for lang, expected in (('en', ['1 light second', '100 megameters']), ('ko', ['1광초', '100메가미터'])):
+            with self.subTest(lang=lang), use_language(lang):
+                self.assertEqual([format_milestone(LIGHT_SECOND_KM), format_milestone(100_000)], expected)
 
     def test_first_sample_inside_is_silent_and_a_jump_names_the_closest(self):
         self.assertEqual(self._feed([4_000, 3_000, 900]), [None, None, 1_000])
