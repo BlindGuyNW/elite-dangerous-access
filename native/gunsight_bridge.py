@@ -133,6 +133,7 @@ class GunsightSnapshot:
     lead_offset_deg: float | None = None
     gimbal_tracking: bool = False
     weapon_reticle_count: int = 0
+    gimbal_seen: bool = False  # a gimballed gun's aim was readable, so tracking=False means it is not following
 
 
 def classify_gunsight_nodes(
@@ -214,6 +215,17 @@ def classify_gunsight_nodes(
             if _angle_between_deg(g.unit_xyz, ref_aim) <= 2.5:
                 gimbal_tracking = True
                 break
+    # A gun that follows its target gets a second reticle on its line of fire. That holds even when
+    # the gun swings further off the nose than the check above allows (28 degrees, build b1e9c86c).
+    if not gimbal_tracking and valid_tgt_unit is not None:
+        small = [n for n in vis if n.mode == (0, 0) and _is_finite_number(n.scale[0]) and 0.04 <= n.scale[0] <= 0.14]
+        gimbal_tracking = any(
+            _angle_between_deg(a.unit_xyz, b.unit_xyz) <= 0.5 and _angle_between_deg(a.unit_xyz, valid_tgt_unit) <= 18.0
+            for i, a in enumerate(small) for b in small[:i]
+        )
+    gimbal_seen = gimbal_tracking or any(
+        _is_finite_number(g.off_axis_deg) and g.off_axis_deg < 2.2 for g in gimbal_reticles
+    )
 
     return GunsightSnapshot(
         gunsight_addr=gunsight_addr,
@@ -223,6 +235,7 @@ def classify_gunsight_nodes(
         lead_offset_deg=round(lead_off, 2) if lead_off is not None else None,
         gimbal_tracking=gimbal_tracking,
         weapon_reticle_count=weapon_count,
+        gimbal_seen=gimbal_seen,
     )
 
 

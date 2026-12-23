@@ -109,6 +109,7 @@ class SensorSnapshot:
     lead_distance_m: float | None = None
     lead_offset_deg: float | None = None
     gimbal_tracking: bool = False
+    gimbal_seen: bool = False
 
     @property
     def locked_contact(self) -> SensorContact | None:
@@ -452,6 +453,7 @@ def read_sensor_snapshot(
         our_fwd=our_fwd,
         cache=cache if cache_matches_build else None,
         now_mono=now,
+        schema_off=recipe.get('entity_schema_offset', 0x10),
     )
     contacts: list[SensorContact] = []
     for idx, (handle_obj, flags, dist_f14, is_locked, _base_ptr) in enumerate(raw_contacts):
@@ -483,6 +485,7 @@ def read_sensor_snapshot(
     lead_distance_m: float | None = None
     lead_offset_deg: float | None = None
     gimbal_tracking = False
+    gimbal_seen = False
     locked_c = next((c for c in contacts if c.is_locked), None)
     if (
         locked_c is not None
@@ -516,6 +519,7 @@ def read_sensor_snapshot(
                 lead_distance_m = gs.lead_distance_m
                 lead_offset_deg = gs.lead_offset_deg
                 gimbal_tracking = bool(gs.gimbal_tracking)
+                gimbal_seen = bool(gs.gimbal_seen)
         except Exception:
             pass
 
@@ -530,4 +534,5 @@ def read_sensor_snapshot(
         lead_distance_m=lead_distance_m,
         lead_offset_deg=lead_offset_deg,
         gimbal_tracking=gimbal_tracking,
+        gimbal_seen=gimbal_seen,
     )

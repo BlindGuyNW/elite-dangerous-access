@@ -255,6 +255,7 @@ def enrich_radar_snapshot_with_sensors(
         lead_position=lead_pos,
         lead_offset_deg=float(lead_off_raw) if _is_finite_number(lead_off_raw) else None,
         gimbal_tracking=gimbal_trk,
+        gimbal_seen=bool(getattr(sensor_snap, 'gimbal_seen', False)),
     )
 
 

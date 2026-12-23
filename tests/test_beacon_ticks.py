@@ -281,6 +281,13 @@ class CombatHandoverTests(unittest.TestCase):
         self.assertTrue(look(12.0)[1].locked)  # hysteresis: leaves at 13 degrees
         self.assertEqual(look(14.0), (ticking, None))
         self.assertEqual(look(150.0, in_front=False), ({**ticking, 'aim_cone_deg': None}, None))
+        # The game says where a gimballed gun really points, which beats the angle both ways.
+        gun = runtime._latest_radar_snap
+        gun.gimbal_seen, gun.gimbal_tracking = True, True
+        self.assertTrue(look(25.0)[1].locked)
+        gun.gimbal_tracking = False
+        self.assertEqual(look(5.0), (ticking, None))
+        gun.gimbal_seen = False
         # Out of weapon range there is never a lock tone, however well lined up.
         runtime._cached_flight_flags['combat_in_range'] = False
         self.assertEqual(look(1.0), ({**ticking, 'aim_cone_deg': None}, None))

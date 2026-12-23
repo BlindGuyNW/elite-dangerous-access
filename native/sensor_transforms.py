@@ -338,10 +338,11 @@ def _enrich_contacts_transforms(
     our_fwd: tuple[float, float, float],
     cache: Any | None = None,
     now_mono: float | None = None,
+    schema_off: int = 0x10,
 ) -> dict[int, tuple[bool, float, tuple[float, float, float], tuple[float, float, float], float, float]]:
     """Resolve contact Entity -> TransformComponent in an isolated Phase 2 fast packet.
 
-    Runs serial non-pipelined ``object_fields(base_ptr, ent_vt, ((0x10, 16),))`` first
+    Runs serial non-pipelined ``object_fields(base_ptr, ent_vt, ...)`` first
     to validate each Entity vtable/owner, then batches subsequent owner-anchored
     ECS/transform hops via ``session.read_batch(...)`` when supported.
     """
@@ -390,8 +391,8 @@ def _enrich_contacts_transforms(
             for idx in indices[:max_contacts_budget]:
                 cur_idx = idx
                 _h, _fl, dist_f14, _lk, base_ptr = raw_contacts[idx]
-                efields = session.object_fields(base_ptr, ent_vt, ((0x10, 16),))
-                schema_ptr, comp_arr = struct.unpack('<2Q', efields[(0x10, 16)])
+                efields = session.object_fields(base_ptr, ent_vt, ((schema_off, 16),))
+                schema_ptr, comp_arr = struct.unpack('<2Q', efields[(schema_off, 16)])
                 if _is_plausible_user_ptr(schema_ptr) and _is_plausible_user_ptr(comp_arr):
                     validated_entities.append((idx, dist_f14, base_ptr, schema_ptr, comp_arr))
             cur_idx = None
@@ -405,7 +406,7 @@ def _enrich_contacts_transforms(
                 # Serial per-contact fallback (also identifies exact cur_idx on transient abort)
                 for idx, dist_f14, base_ptr, schema_ptr, comp_arr in validated_entities:
                     cur_idx = idx
-                    scraw = session.read(schema_ptr + 0x30, 8, base_ptr + 0x10, schema_ptr, 0x38)
+                    scraw = session.read(schema_ptr + 0x30, 8, base_ptr + schema_off, schema_ptr, 0x38)
                     if len(scraw) < 8:
                         continue
                     slot_map = struct.unpack_from('<Q', scraw, 0)[0]
@@ -418,7 +419,7 @@ def _enrich_contacts_transforms(
                     if slot_idx >= _MAX_COMPONENT_SLOT:
                         continue
                     xf_raw = session.read(
-                        comp_arr + slot_idx * 8, 8, base_ptr + 0x18, comp_arr, (slot_idx + 1) * 8,
+                        comp_arr + slot_idx * 8, 8, base_ptr + schema_off + 8, comp_arr, (slot_idx + 1) * 8,
                     )
                     if len(xf_raw) < 8:
                         continue
@@ -444,7 +445,7 @@ def _enrich_contacts_transforms(
 
             # Batched owner-anchored hops across validated contacts:
             # Step B: schema_ptr -> slot_map
-            sc_reqs = [(sp + 0x30, 8, bp + 0x10, sp, 0x38) for _idx, _d, bp, sp, _ca in validated_entities]
+            sc_reqs = [(sp + 0x30, 8, bp + schema_off, sp, 0x38) for _idx, _d, bp, sp, _ca in validated_entities]
             sc_blobs = _read_batch_chunked(session, sc_reqs)
             step_c_items: list[tuple[int, float, int, int, int, int]] = []
             for (idx, dist_f14, bp, sp, ca), scraw in zip(validated_entities, sc_blobs):
@@ -470,7 +471,7 @@ def _enrich_contacts_transforms(
             step_e1_items: list[tuple[int, float, int, int]] = []
             if step_d_items:
                 xf_reqs = [
-                    (ca + slot_idx * 8, 8, bp + 0x18, ca, (slot_idx + 1) * 8)
+                    (ca + slot_idx * 8, 8, bp + schema_off + 8, ca, (slot_idx + 1) * 8)
                     for _i, _d, bp, ca, slot_idx in step_d_items
                 ]
                 xf_blobs = _read_batch_chunked(session, xf_reqs)

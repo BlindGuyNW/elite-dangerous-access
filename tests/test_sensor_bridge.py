@@ -4,6 +4,7 @@ import math
 import struct
 import unittest
 
+from native.gunsight_bridge import GunsightNode, classify_gunsight_nodes
 from native.menu_watch_probe import PacketAnchorChanged
 from native.radar_bridge import RadarBridgeCache
 from native.sensor_bridge import (
@@ -132,9 +133,10 @@ class _StrictSensorSession:
 
 
 class _MemoryBuilder:
-    def __init__(self) -> None:
+    def __init__(self, recipe: dict[str, int] | None = None) -> None:
+        self.recipe = recipe or RECIPE
         self.mem: dict[int, bytes] = {}
-        self.mod_mem: dict[int, bytes] = {RECIPE['xform_type_id_rva']: struct.pack('<I', 162)}
+        self.mod_mem: dict[int, bytes] = {self.recipe['xform_type_id_rva']: struct.pack('<I', 162)}
         self._alloc = 0x20100000
 
     def write(self, addr: int, data: bytes) -> None:
@@ -153,20 +155,20 @@ class _MemoryBuilder:
         own_vel: tuple[float, float, float] = (0.0, 0.0, 50.0),
     ) -> tuple[int, int, int, int]:
         ss_base = 0x20000000
-        robj_addr = ss_base + RECIPE['radar_obj_to_sensor_offset']
+        robj_addr = ss_base + self.recipe['radar_obj_to_sensor_offset']
         buckets_addr = 0x20010000
         own_xf = 0x20020000
         targ_if = 0x20030000
 
-        self.write(ss_base, struct.pack('<Q', MB + RECIPE['sensor_vtable_rva']))
-        self.write(ss_base + RECIPE['contacts_hash_offset'], struct.pack('<2Q', buckets_addr, num_buckets))
-        self.write(ss_base + RECIPE['own_xform_offset'], struct.pack('<Q', own_xf))
-        self.write(ss_base + RECIPE['targeting_offset'], struct.pack('<Q', targ_if))
+        self.write(ss_base, struct.pack('<Q', MB + self.recipe['sensor_vtable_rva']))
+        self.write(ss_base + self.recipe['contacts_hash_offset'], struct.pack('<2Q', buckets_addr, num_buckets))
+        self.write(ss_base + self.recipe['own_xform_offset'], struct.pack('<Q', own_xf))
+        self.write(ss_base + self.recipe['targeting_offset'], struct.pack('<Q', targ_if))
 
-        self.write(own_xf, struct.pack('<Q', MB + RECIPE['xform_dynamic_vtable_rva']))
+        self.write(own_xf, struct.pack('<Q', MB + self.recipe['xform_dynamic_vtable_rva']))
         self.write(own_xf + 0x410, b'\x01')
         self.write(own_xf + 0x188, struct.pack('<4f4f4f4f', 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1))
-        self.write(own_xf + RECIPE['xform_dyn_vel_offset'], struct.pack('<3f', *own_vel))
+        self.write(own_xf + self.recipe['xform_dyn_vel_offset'], struct.pack('<3f', *own_vel))
 
         for bi in range(num_buckets):
             self.write(buckets_addr + bi * 8, struct.pack('<Q', buckets_addr + bi * 8))
@@ -195,16 +197,16 @@ class _MemoryBuilder:
         prev_head = struct.unpack('<Q', _raw_mem_read(self.mem, baddr, 8))[0]
         self.write(baddr, struct.pack('<Q', node))
         self.write(node, struct.pack('<QQIfII', prev_head, handle, 0, dist_m, 0, flags))
-        self.write(handle + RECIPE['entity_handle_ent_offset'], struct.pack('<Q', ent_base + RECIPE['entity_interface_to_base_offset']))
-        self.write(ent_base, struct.pack('<QQQ', MB + RECIPE['entity_vtable_rva'], 0, schema))
-        self.write(ent_base + 0x10, struct.pack('<QQ', schema, comp_arr))
+        self.write(handle + self.recipe['entity_handle_ent_offset'], struct.pack('<Q', ent_base + self.recipe['entity_interface_to_base_offset']))
+        self.write(ent_base, struct.pack('<Q', MB + self.recipe['entity_vtable_rva']))
+        self.write(ent_base + self.recipe.get('entity_schema_offset', 0x10), struct.pack('<QQ', schema, comp_arr))
         self.write(schema + 0x30, struct.pack('<Q', slot_map))
         self.write(slot_map + 162 * 16, struct.pack('<Q', 2))
         self.write(comp_arr + 2 * 8, struct.pack('<Q', xf))
-        self.write(xf, struct.pack('<Q', MB + RECIPE['xform_dynamic_vtable_rva']))
+        self.write(xf, struct.pack('<Q', MB + self.recipe['xform_dynamic_vtable_rva']))
         self.write(xf + 0x410, b'\x01')
         self.write(xf + 0x188, struct.pack('<4f4f4f4f', 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, pos[0], pos[1], pos[2], 1))
-        self.write(xf + RECIPE['xform_dyn_vel_offset'], struct.pack('<3f', *vel))
+        self.write(xf + self.recipe['xform_dyn_vel_offset'], struct.pack('<3f', *vel))
         return handle, ent_base, xf
 
     def add_non_entity_contact(
@@ -224,12 +226,12 @@ class _MemoryBuilder:
         prev_head = struct.unpack('<Q', _raw_mem_read(self.mem, baddr, 8))[0]
         self.write(baddr, struct.pack('<Q', node))
         self.write(node, struct.pack('<QQIfII', prev_head, handle, 0, dist_m, 0, flags))
-        self.write(handle + RECIPE['entity_handle_ent_offset'], struct.pack('<Q', ent_bad + RECIPE['entity_interface_to_base_offset']))
+        self.write(handle + self.recipe['entity_handle_ent_offset'], struct.pack('<Q', ent_bad + self.recipe['entity_interface_to_base_offset']))
         self.write(ent_bad, struct.pack('<Q', MB + bad_vtable_rva))
         return handle, ent_bad
 
     def add_gunsight_lead(self, *, target_pos: tuple[float, float, float], lead_pos: tuple[float, float, float]) -> None:
-        pool_rva = RECIPE['gunsight_pool_rva']
+        pool_rva = self.recipe['gunsight_pool_rva']
         slab = self.alloc(0x2000)
         stride = 0x400
         slab_sz = 0x80 + stride * 2
@@ -240,13 +242,13 @@ class _MemoryBuilder:
         self.mod_mem[pool_rva] = bytes(hdr)
 
         gs_addr = slab + 0x80 + stride
-        self.write(gs_addr, struct.pack('<Q', MB + RECIPE['gunsight_vtable_rva']))
+        self.write(gs_addr, struct.pack('<Q', MB + self.recipe['gunsight_vtable_rva']))
 
         root_nd = self.alloc()
         lead_nd = self.alloc()
         tgt_nd = self.alloc()
-        sentinel = gs_addr + RECIPE['gunsight_tree_root_offset']
-        self.write(gs_addr + RECIPE['gunsight_tree_count_offset'], struct.pack('<2Q', 3, root_nd))
+        sentinel = gs_addr + self.recipe['gunsight_tree_root_offset']
+        self.write(gs_addr + self.recipe['gunsight_tree_count_offset'], struct.pack('<2Q', 3, root_nd))
 
         def write_node(addr: int, lp: int, rp: int, wid: int, act: int, vis: int, s0: float, pos: tuple[float, float, float]) -> None:
             buf = bytearray(0x58)
@@ -262,6 +264,60 @@ class _MemoryBuilder:
         write_node(root_nd, lead_nd, tgt_nd, 1, 0, 0, 0.375, (0.0, 0.0, 100.0))
         write_node(lead_nd, sentinel, sentinel, 101, 1, 1, 0.0938, lead_pos)
         write_node(tgt_nd, sentinel, sentinel, 0, 1, 1, 0.375, target_pos)
+
+
+class CurrentBuildLayoutTests(unittest.TestCase):
+    def test_game_4502_reads_distance_lock_speed_and_lead(self) -> None:
+        # Offsets found live on 2026-12-23. The old ones made every read return None without a word.
+        build = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
+        recipe = KNOWN_SENSOR_RECIPES_BY_BUILD[build]
+        self.assertEqual(
+            [recipe[k] for k in ('radar_obj_to_sensor_offset', 'own_xform_offset', 'targeting_offset',
+                                 'targeting_handle1_offset', 'entity_interface_to_base_offset', 'entity_schema_offset')],
+            [0x7A0, 0x3D8, 0x468, 0x2F0, 0x28, 0x8],
+        )
+        mb = _MemoryBuilder(recipe)
+        robj, buckets, targ_if, _n = mb.build_sensor_system()
+        handle, _ent, _xf = mb.add_dynamic_ship(buckets, 3, dist_m=2400.0, pos=(0.0, 0.0, 2400.0), vel=(150.0, 0.0, 0.0))
+        mb.write(targ_if + recipe['targeting_mode_offset'], struct.pack('<I', 1))
+        mb.write(targ_if + recipe['targeting_handle1_offset'], struct.pack('<Q', handle))
+        mb.add_gunsight_lead(target_pos=(0.0, 0.0, 2400.0), lead_pos=(180.0, 0.0, 2390.0))
+        snap = read_sensor_snapshot(_StrictSensorSession(mb.mem, mb.mod_mem), radar_obj_addr=robj, build_id=build)
+        assert snap is not None
+        self.assertEqual(len(snap.contacts), 1)
+        self.assertTrue(snap.contacts[0].is_locked)
+        self.assertAlmostEqual(snap.contacts[0].distance_m, 2400.0, delta=0.5)
+        self.assertAlmostEqual(snap.contacts[0].speed_mps or 0.0, 150.0, delta=0.5)
+        self.assertGreater((snap.lead_unit_xyz or (0.0, 0.0, 0.0))[0], 0.05)
+        self.assertFalse(snap.gimbal_tracking)
+
+
+class GunFollowsTargetTests(unittest.TestCase):
+    def _look(self, target_deg: float, gun_deg: float, *, follows: bool, lead_deg: float | None = None):
+        def node(wid, deg, scale=0.0938, dist=600.0):
+            r = math.radians(deg)
+            return GunsightNode(wid, True, True, (0, 0), (scale, 1.0), dist, (math.sin(r), 0.0, math.cos(r)), abs(deg))
+        nodes = [node(0, target_deg, 0.375), node(19, 0.0, 0.1875), node(100, gun_deg)]
+        if lead_deg is not None:
+            nodes.append(node(101, lead_deg, dist=560.0))
+        if follows:
+            nodes.append(node(104, gun_deg))
+        r = math.radians(target_deg)
+        return classify_gunsight_nodes(
+            tuple(nodes), target_unit_xyz=(math.sin(r), 0.0, math.cos(r)), target_distance_m=600.0)
+
+    def test_states_recorded_in_a_training_fight(self) -> None:
+        # 00:41:06: 25 degrees off the nose with the gun turned onto the ship. These shots hit.
+        far = self._look(25.0, 28.5, follows=True, lead_deg=28.0)
+        self.assertTrue(far.gimbal_tracking and far.gimbal_seen)
+        # 00:42:22: 12 degrees off, but the gun points straight ahead. 42 rounds, no hit.
+        idle = self._look(11.9, 0.1, follows=False, lead_deg=16.0)
+        self.assertFalse(idle.gimbal_tracking)
+        self.assertTrue(idle.gimbal_seen)
+
+    def test_no_gun_reticle_is_unknown_not_idle(self) -> None:
+        empty = classify_gunsight_nodes((), target_unit_xyz=(0.0, 0.0, 1.0), target_distance_m=600.0)
+        self.assertFalse(empty.gimbal_seen)
 
 
 class SensorBridgeRetryAndNegativeCacheTests(unittest.TestCase):
