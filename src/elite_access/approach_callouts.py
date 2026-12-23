@@ -4,13 +4,16 @@ from __future__ import annotations
 from .i18n import pick
 
 DROP_RANGE_KM = 1_000.0
-APPROACH_MILESTONES_KM: tuple[float, ...] = (10_000.0, 5_000.0, DROP_RANGE_KM, 500.0)
+LIGHT_SECOND_KM = 299_792.458
+APPROACH_MILESTONES_KM: tuple[float, ...] = (LIGHT_SECOND_KM, 100_000.0, 10_000.0, 5_000.0, DROP_RANGE_KM, 500.0)
 # A milestone can speak again only after the ship has backed off this far beyond it.
 _REARM_RATIO = 1.25
 
 
 def format_milestone(km: float) -> str:
     """Name a milestone, for example ``10 megameters`` or ``500 kilometers``."""
+    if km == LIGHT_SECOND_KM:
+        return pick('1광초', '1 light second')
     if km >= 1_000.0:
         count = round(km / 1_000.0)
         return pick(f'{count}메가미터', f'{count} megameter' if count == 1 else f'{count} megameters')
