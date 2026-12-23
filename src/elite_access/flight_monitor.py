@@ -15,6 +15,7 @@ import re
 import time
 from typing import Any, Callable
 
+from .approach_speed import ApproachSpeedCoach
 from .flight_coaching import (
     MANEUVER_ROLL_PITCH_BEHIND_OFF_DEG,
     MANEUVER_ROLL_PITCH_COOLDOWN_S,
@@ -434,9 +435,7 @@ class FlightStateMonitor:
         # Supercruise ETA 7-second rule tracking (per target approach)
         self._sc_target_key: str | None = None
         self._sc_prev_dist_km: float | None = None
-        self._sc_eta_prep_announced = False
-        self._sc_eta_seven_announced = False
-        self._sc_overspeed_warn_at: float | None = None
+        self._approach_speed = ApproachSpeedCoach(repeat_s=self._cooldown_s)
         self._sc_safe_zone_near_announced = False
         # Receding / overshoot tracking (per target approach). ``supercruise_receding`` is read by
         # on-demand HUD telemetry so it never reports a closing ETA while the target falls behind.
@@ -471,9 +470,7 @@ class FlightStateMonitor:
     def _reset_supercruise_approach(self) -> None:
         self._sc_target_key = None
         self._sc_prev_dist_km = None
-        self._sc_eta_prep_announced = False
-        self._sc_eta_seven_announced = False
-        self._sc_overspeed_warn_at = None
+        self._approach_speed.reset()
         self._sc_safe_zone_near_announced = False
         self._sc_receding_streak = 0
         self._sc_receding_announced = False
@@ -648,7 +645,6 @@ class FlightStateMonitor:
                 )
                 self._sc_prev_dist_km = dist_km
                 eta_s = dist_km / speed_kms
-                thr = getattr(snapshot, 'throttle_desired', None)
                 if closing:
                     self._sc_receding_streak = 0
                     self._sc_receding_announced = False
@@ -690,37 +686,12 @@ class FlightStateMonitor:
                             alerts.append((near_text, 70, 'flight:sc_safe_zone_near'))
                     elif dist_km > SAFE_DISENGAGE_MAX_DIST_KM and not supercruise_assist:
                         self._sc_safe_zone_near_announced = False
-                        if 8.5 < eta_s <= 11.5 and not self._sc_eta_prep_announced and not self._sc_eta_seven_announced:
-                            self._sc_eta_prep_announced = True
-                            alerts.append((
-                                pick(
-                                    '도달 약 10초, 7초에서 감속 준비',
-                                    'ETA about 10 seconds, prepare to throttle down at 7 seconds',
-                                ),
-                                65, 'flight:eta_prep',
-                            ))
-                        elif 5.2 < eta_s <= 8.0 and not self._sc_eta_seven_announced:
-                            self._sc_eta_seven_announced = True
-                            if isinstance(thr, (int, float)) and 0.0 < thr <= 0.78:
-                                msg_7 = pick('도달 7초, 현재 감속 유지', 'ETA 7 seconds, maintain current throttle')
-                            else:
-                                msg_7 = pick('도달 7초, 지금 스로틀을 75%로 줄이세요', 'ETA 7 seconds, set throttle to 75% now')
-                            alerts.append((msg_7, 80, 'flight:eta_seven'))
-                        elif eta_s <= 5.2 and speed_kms > SAFE_DISENGAGE_MAX_SPEED_KMS:
-                            self._sc_eta_seven_announced = True
-                            if warn_text is None and (
-                                self._sc_overspeed_warn_at is None
-                                or (now - self._sc_overspeed_warn_at) >= self._cooldown_s
-                            ):
-                                self._sc_overspeed_warn_at = now
-                                alerts.append((
-                                    pick('접근 과속 주의, 스로틀을 더 줄이세요', 'Approaching too fast, reduce throttle further'),
-                                    80, 'flight:eta_overspeed',
-                                ))
-                        elif eta_s > 16.0:
-                            # Re-arm if the pilot looped around or backed far off.
-                            self._sc_eta_prep_announced = False
-                            self._sc_eta_seven_announced = False
+                        advice = self._approach_speed.update(
+                            eta_s, now, can_overshoot=speed_kms > SAFE_DISENGAGE_MAX_SPEED_KMS,
+                            hud_warning=warn_text is not None,
+                        )
+                        if advice is not None:
+                            alerts.append(advice)
             elif dist_km is None:
                 self._sc_prev_dist_km = None
 
