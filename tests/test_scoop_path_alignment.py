@@ -67,7 +67,7 @@ class ScoopPathAlignmentTests(unittest.TestCase):
         for reading in MISS:
             beacon.update_compass(snapshot(*reading))
             tick = TickPlanner().plan(
-                0.0, elevation_deg=beacon._target_el_deg, off_axis_deg=beacon._target_off_deg, in_front=True)
+                0.0, elevation_deg=beacon._target_el_deg, in_front=True)
             self.assertEqual(tick.name, 'below', reading)
 
     def test_capture_zone_is_spoken_only_when_the_path_reaches_the_scoop(self):
