@@ -6,7 +6,7 @@ from unittest.mock import patch
 from elite_access.native_client import NativeReadError
 from native.movie_timeline import DISPLAY_VTABLE_RVA
 from native.scaleform.hud import turn_zone
-from native.scaleform.hud.turn_zone import MARK_COUNT, read_turn_zone, zone_from_marks
+from native.scaleform.hud.turn_zone import MARK_COUNT, read_turn_limits, read_turn_zone, zone_from_marks
 
 BASE, HOLDER, ARRAY, MARKS, AS3 = 0x140000000, 0x20000, 0x30000, 0x40000, 0x50000
 
@@ -66,6 +66,20 @@ class TurnZoneTests(unittest.TestCase):
         io.read = lambda *a: (_ for _ in ()).throw(NativeReadError('gone'))
         with self.assertRaises(NativeReadError):
             _read(io, 29)
+
+    def test_exact_limits_come_from_the_gauges_own_numbers(self):
+        def limits(top, low, high, holder={'display': HOLDER, 'as3': AS3, 'own_visible': True}):
+            values = {'_maxSpeed': top, '_lower': low, '_upper': high}
+            with patch.object(turn_zone, '_read_number_field', side_effect=lambda _g, _i, name, _c: values[name]), \
+                 patch.object(turn_zone, '_read_reference_fast', return_value=holder):
+                return read_turn_limits(None, {'as3': 1}, None)
+
+        self.assertEqual(limits(0.727273, 0.181818, 0.545455), (0.1818, 0.5455))
+        self.assertEqual(limits(1.0, 0.25, 0.75), (0.25, 0.75))
+        for bad in ((None, 0.18, 0.55), (0.73, None, 0.55), (0.73, 0.55, 0.18), (0.73, 0.18, 0.9)):
+            self.assertIsNone(limits(*bad))
+        self.assertIsNone(limits(1.0, 0.25, 0.75, None))
+        self.assertIsNone(limits(1.0, 0.25, 0.75, {'own_visible': False}))
 
     def test_zone_from_marks_needs_all_marks(self):
         self.assertIsNone(zone_from_marks([True] * 5))

@@ -22,7 +22,7 @@ from native.scaleform.dom import (
     _read_text_ref,
 )
 from native.scaleform.focus_format import _clean_text_token
-from native.scaleform.hud.turn_zone import read_turn_zone
+from native.scaleform.hud.turn_zone import read_turn_limits, read_turn_zone
 from native.scaleform.hud._fast_root import (
     _batch_fields,
     _batch_refs,
@@ -318,6 +318,7 @@ def read_hud_telemetry(
     legal_plate_text: str | None = None
     speed_bars: int | None = None
     turn_zone: tuple[int, int] | None = None
+    turn_limits: tuple[float, float] | None = None
     packet_end = None
     failed = False
 
@@ -328,7 +329,7 @@ def read_hud_telemetry(
         nonlocal heat_warning, hull_warning, fsd_cooldown_hud
         nonlocal docking_info_text, docking_speed_text, docking_speed_correct, docking_speed_too_fast
         nonlocal target_shield_state, target_shield_pct, target_hull_text, target_info_lines
-        nonlocal target_module_name, target_module_health, legal_plate_text, speed_bars, turn_zone
+        nonlocal target_module_name, target_module_health, legal_plate_text, speed_bars, turn_zone, turn_limits
 
         crefs = _batch_refs(graph, root, ('_content', 'content'), cache, single_fn=_read_reference_fast)
         content = crefs.get('_content') or crefs.get('content')
@@ -370,6 +371,7 @@ def read_hud_telemetry(
                         throttle_top = round(top, 4)
                 if topic == 'all':  # the topic polled in a fight
                     speed_bars, turn_zone = read_turn_zone(graph, spd_sub, cache)
+                    turn_limits = read_turn_limits(graph, spd_sub, cache)
 
         if need_heat:
             heat_sub = content_refs.get('heat')
@@ -655,6 +657,7 @@ def read_hud_telemetry(
         legal_plate_text=legal_plate_text,
         speed_bars=speed_bars,
         turn_zone=turn_zone,
+        turn_limits=turn_limits,
         validated=True,
         elapsed_ms=packet_end.get('elapsed_ms', 0),
         request_count=io.count,

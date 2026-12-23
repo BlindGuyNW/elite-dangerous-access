@@ -119,6 +119,7 @@ class ShipEngineView:
     speed_m_s: float
     throttle_ratio: float | None = None
     speed_ratio: float | None = None
+    full_speed_m_s: float | None = None  # top speed with full engine power, without boost
 
     @property
     def speed_c(self) -> float | None:

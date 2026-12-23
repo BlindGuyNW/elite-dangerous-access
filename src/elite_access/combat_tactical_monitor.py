@@ -206,12 +206,19 @@ class CombatTacticalMonitor:
         self._turn_zone_next: str | None = None
         self._turn_zone_since = 0.0
 
-    def _update_turn_zone(self, now: float, speed_bars: int | None, turn_zone: tuple[int, int] | None) -> str | None:
-        """Return 'slow', 'blue' or 'fast' once the speed has settled there, given what the gauge shows."""
+    def _update_turn_zone(
+        self, now: float, speed_bars: int | None, turn_zone: tuple[int, int] | None,
+        speed_mps: float | None = None, turn_zone_mps: tuple[float, float] | None = None,
+    ) -> str | None:
+        """Return 'slow', 'blue' or 'fast' once the speed has settled there.
+
+        The gauge's exact limits are used when both they and the speed are known, else its marks and lit bars.
+        """
         state = None
-        if speed_bars is not None and speed_bars >= 0 and turn_zone is not None:
-            low, high = turn_zone
-            state = 'slow' if speed_bars < low else 'fast' if speed_bars > high else 'blue'
+        value, zone = (speed_bars, turn_zone) if speed_mps is None or turn_zone_mps is None else (speed_mps, turn_zone_mps)
+        if speed_bars is not None and speed_bars >= 0 and zone is not None:
+            low, high = zone
+            state = 'slow' if value < low else 'fast' if value > high else 'blue'
         if state != self._turn_zone_next:
             self._turn_zone_next, self._turn_zone_since = state, now
         if state is None or state == self._turn_zone_spoken or now - self._turn_zone_since < TURN_ZONE_HOLD_S:
@@ -249,6 +256,8 @@ class CombatTacticalMonitor:
         target_aspect_deg: float | None = None,
         speed_bars: int | None = None,
         turn_zone: tuple[int, int] | None = None,
+        speed_mps: float | None = None,
+        turn_zone_mps: tuple[float, float] | None = None,
         target_shield_pct: Any = None,
         target_hull_pct: Any = None,
         own_shields_up: bool | None = None,
@@ -412,7 +421,8 @@ class CombatTacticalMonitor:
         if not self._was_target_locked:
             self._reset_turn_zone()
         aiming = self._was_target_locked and not quiet
-        turn_state = self._update_turn_zone(now, speed_bars if aiming else None, turn_zone)
+        turn_state = self._update_turn_zone(
+            now, speed_bars if aiming else None, turn_zone, speed_mps, turn_zone_mps)
         if turn_state is not None:
             out.alerts.append((
                 {'slow': pick('너무 느림', 'Too slow'), 'blue': pick('블루존', 'Blue zone'),

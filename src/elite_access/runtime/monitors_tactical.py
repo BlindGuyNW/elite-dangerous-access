@@ -9,6 +9,7 @@ import time
 from ..accessibility import AccessibilityEngine
 from ..combat_arbiter import detect_defense_modules, evaluate_combat_range, resolve_firing_cone_deg
 from ..combat_tactical_monitor import _parse_pct
+from ..flight_monitor import parse_normal_space_speed_ms
 from ..proximity_beacon import ProximityAudioBeacon
 from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference
 from ..state_catalog import state_entry_value
@@ -727,6 +728,11 @@ class TacticalMonitorsMixin:
                 if isinstance(fault, str) and fault.strip()
             )
 
+        speed_mps = parse_normal_space_speed_ms((getattr(hud_snap, 'speed_text', None) or '').replace(',', '').strip())
+        limits = getattr(hud_snap, 'turn_limits', None)
+        # The full-power top speed stays the same when power is moved, so an older ship reading does no harm.
+        full_mps = getattr(getattr(ship_snap, 'engine', None), 'full_speed_m_s', None)
+        zone_mps = (limits[0] * full_mps, limits[1] * full_mps) if limits and full_mps else None
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
         res = mon.update(
             now=time.monotonic(),
@@ -741,6 +747,8 @@ class TacticalMonitorsMixin:
             target_aspect_deg=getattr(rad_snap, 'targeted_aspect_deg', None),
             speed_bars=getattr(hud_snap, 'speed_bars', None),
             turn_zone=getattr(hud_snap, 'turn_zone', None),
+            speed_mps=speed_mps,
+            turn_zone_mps=zone_mps,
             target_shield_pct=t_shield,
             target_hull_pct=t_hull,
             own_shields_up=own_shields_up,
@@ -784,6 +792,7 @@ class TacticalMonitorsMixin:
                     'speed': getattr(hud_snap, 'speed_text', None),
                     'bars': getattr(hud_snap, 'speed_bars', None),
                     'blue_zone': list(getattr(hud_snap, 'turn_zone', None) or ()),  # the log refuses tuples
+                    'blue_zone_mps': [round(v, 1) for v in zone_mps or ()],
                 },
                 'cone': {'enter': cone.enter_deg, 'mount': cone.mount_kind, 'source': cone.source},
             })

@@ -400,6 +400,18 @@ class BlueZoneSpeechTests(unittest.TestCase):
         steps = [(0, 6, z), (1, 6, z), (2, 6, z, off), (3, 6, z, off), (4, 6, z), (5, 6, z)]
         self.assertEqual(self._run(steps), [(1, 'combat:turn_blue'), (5, 'combat:turn_blue')])
 
+    def test_exact_limits_win_over_the_marks(self):
+        # 120 m/s at even power lights 11 bars, one past the last mark, but it is inside the gauge's exact limits.
+        exact = {'speed_mps': 120.0, 'turn_zone_mps': (42.2, 126.5)}
+        steps = [(t, 11, (4, 10), exact) for t in range(3)]
+        self.assertEqual(self._run(steps), [(1, 'combat:turn_blue')])
+        for speed, word in ((40.0, 'slow'), (130.0, 'fast')):
+            steps = [(t, 6, (4, 10), {**exact, 'speed_mps': speed}) for t in range(3)]
+            self.assertEqual(self._run(steps), [(1, f'combat:turn_{word}')])
+        for part in ({'speed_mps': None}, {'turn_zone_mps': None}):
+            self.assertEqual(self._run([(t, 11, (4, 10), {**exact, **part}) for t in range(3)]), [(1, 'combat:turn_fast')])
+        self.assertEqual(self._run([(t, -3, (4, 10), exact) for t in range(3)]), [])
+
     def test_a_missed_reading_does_not_repeat_the_same_words(self):
         steps = [(0, 6, (4, 10)), (1, 6, (4, 10)), (2, None, None), (3, 6, (4, 10)), (4.5, 6, (4, 10))]
         self.assertEqual(self._run(steps), [(1, 'combat:turn_blue')])
@@ -928,7 +940,7 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
             )
             rt._poll_combat_tactical_monitor()
             gauges = [p['gauge'] for k, p in rt.recorded if k == 'combat_tactical_alert']
-            self.assertEqual(gauges[-1], {'speed': '64', 'bars': 6, 'blue_zone': [4, 10]})
+            self.assertEqual(gauges[-1], {'speed': '64', 'bars': 6, 'blue_zone': [4, 10], 'blue_zone_mps': []})
             scb = [m.text for m in rt.delivered if m.key.startswith('combat:scb_window')]
             heat = [m.text for m in rt.delivered if m.key.startswith('combat:overheat_heatsink')]
             self.assertTrue(scb and 'Shift+V' in scb[0] and 'Shift+X' in scb[0])

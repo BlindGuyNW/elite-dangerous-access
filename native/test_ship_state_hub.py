@@ -233,7 +233,7 @@ def _build_full_ship_session(
     struct.pack_into('<f', fsd_buf, base + 0x764, 5.0)
 
     # 6b. EngineSystem (normal-space speed)
-    _, eng_buf = alloc_comp('EngineSystem', 0x700)
+    _, eng_buf = alloc_comp('EngineSystem', 0x800)
     struct.pack_into('<f', eng_buf, base + 0x638, 0.5)
     struct.pack_into('<f', eng_buf, base + 0x644, 0.75)
     struct.pack_into('<f', eng_buf, base + 0x648, 120.0)
@@ -574,6 +574,25 @@ class TestShipStateHub(unittest.TestCase):
         self.assertIn('16.5c', format_ship_telemetry_summary(snap, lang='ko'))
         self.assertIn('16.5c', format_ship_telemetry_summary(snap, lang='en'))
         self.assertEqual(sess.scan_calls, [])
+
+    def test_full_power_top_speed_is_read_only_on_the_build_it_is_known_for(self) -> None:
+        from unittest.mock import patch
+        from native.ship_state.constants import _ENG_TOP_SPEED_OFF_BY_BUILD
+
+        sess = _build_full_ship_session()
+        eng_sp = {sp.name: sp for sp in KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD[VERIFIED_BUILD]}['EngineSystem']
+        slab = struct.unpack('<Q', sess.module_batch([(eng_sp.pool_rva + eng_sp.slab_offset, 8)])[0])[0]
+        self.assertIsNone(ShipStateHub().read_snapshot(sess, sess.game).engine.full_speed_m_s)
+        with patch.dict(_ENG_TOP_SPEED_OFF_BY_BUILD, {VERIFIED_BUILD: 0x750}):
+            # Top speed and its mark, as read live at even power, at weapons power and at full engine power
+            for top, mark in ((168.6933, 0.727273), (152.8783, 0.659091), (231.9533, 1.0)):
+                struct.pack_into('<f', sess._heap[slab], 0x80 + 0x750, top)
+                struct.pack_into('<f', sess._heap[slab], 0x80 + 0x698, mark)
+                engine = ShipStateHub().read_snapshot(sess, sess.game).engine
+                self.assertAlmostEqual(engine.full_speed_m_s, 231.95, places=1)
+                self.assertAlmostEqual(engine.speed_m_s, 120.0, places=2)
+            struct.pack_into('<f', sess._heap[slab], 0x80 + 0x698, 0.0)
+            self.assertIsNone(ShipStateHub().read_snapshot(sess, sess.game).engine.full_speed_m_s)
 
     def test_nav_target_location_and_supercruise_approach_1hop(self) -> None:
         """Verify LocationTargetingSystem bitset map + CockpitHUD ref-strings + XOR cruise approach."""

@@ -41,6 +41,8 @@ from .constants import (
     _ENG_SPEED_MS_OFF,
     _ENG_SPEED_RATIO_OFF,
     _ENG_THROTTLE_RATIO_OFF,
+    _ENG_TOP_MARK_OFF,
+    _ENG_TOP_SPEED_OFF_BY_BUILD,
     _FSD_CHARGE_DURATION_OFF,
     _FSD_CHARGE_ELAPSED_OFF,
     _FSD_COOLDOWN_DURATION_OFF,
@@ -573,17 +575,25 @@ class ShipTelemetryReaderMixin:
                         )
 
         # 4b. EngineSystem (real-time speed including Supercruise m/s -> c, plus throttle/speed ratio)
-        eng_read = _read_verified('EngineSystem', 0x6C0)
+        top_off = _ENG_TOP_SPEED_OFF_BY_BUILD.get(str(build_id))
+        eng_read = _read_verified('EngineSystem', 0x6C0 if top_off is None else top_off + 8)
         if eng_read is not None and _entity_matches(eng_read[1]):
             _, buf = eng_read
             spd_ms = _clean_float(struct.unpack_from('<f', buf, _ENG_SPEED_MS_OFF)[0], min_v=0.0, max_v=1e14)
             thr_r = _clean_float(struct.unpack_from('<f', buf, _ENG_THROTTLE_RATIO_OFF)[0], min_v=0.0, max_v=2.0)
             spd_r = _clean_float(struct.unpack_from('<f', buf, _ENG_SPEED_RATIO_OFF)[0], min_v=0.0, max_v=2.0)
+            full_spd: float | None = None
+            if top_off is not None and len(buf) >= top_off + 4:
+                top_spd = _clean_float(struct.unpack_from('<f', buf, top_off)[0], min_v=1.0, max_v=2000.0)
+                mark = _clean_float(struct.unpack_from('<f', buf, _ENG_TOP_MARK_OFF)[0], min_v=0.05, max_v=1.05)
+                if top_spd is not None and mark is not None:
+                    full_spd = top_spd / mark
             if spd_ms is not None:
                 engine_view = ShipEngineView(
                     speed_m_s=spd_ms,
                     throttle_ratio=thr_r,
                     speed_ratio=spd_r,
+                    full_speed_m_s=full_spd,
                 )
 
         # 5. ShipHyperdriveComponent

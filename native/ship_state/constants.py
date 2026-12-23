@@ -221,6 +221,13 @@ _NIGHT_VISION_OFF = _SUB_OFF + 0x149
 _ENG_SPEED_RATIO_OFF = _SUB_OFF + 0x638
 _ENG_THROTTLE_RATIO_OFF = _SUB_OFF + 0x644
 _ENG_SPEED_MS_OFF = _SUB_OFF + 0x648
+# Top speed in m/s with the present engine power. Read live at four power settings on 2026-12-23, each time in
+# step with the gauge's top speed mark, which the engine keeps at +0x698 as a share of the top speed with full
+# engine power. Only known for this build.
+_ENG_TOP_MARK_OFF = 0x698
+_ENG_TOP_SPEED_OFF_BY_BUILD: dict[str, int] = {
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x750,
+}
 _SPEED_OF_LIGHT_M_S = 299_792_458.0
 
 # Verified DefenceSystem (0x5FA7A20) & ShipPersonalisationComponent (0x5FAAF30) offsets
@@ -506,6 +513,9 @@ def _component_subspan_for_build(
             lts_off.read_size,
             ((0x00, 0x40), (lts_off.map_count_off, 0x18), (lts_off.locked_id_off, 4)),
         )
+    if comp_name == 'EngineSystem' and build_id in _ENG_TOP_SPEED_OFF_BY_BUILD:
+        top_off = _ENG_TOP_SPEED_OFF_BY_BUILD[build_id]
+        return (top_off + 8, (*_COMPONENT_SUBSPANS[comp_name][1], (top_off, 4)))
     return _COMPONENT_SUBSPANS.get(comp_name)
 
 
