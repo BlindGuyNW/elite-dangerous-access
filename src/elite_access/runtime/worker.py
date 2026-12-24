@@ -38,6 +38,7 @@ from .constants import PRODUCT_ACTIVE, PRODUCT_RECOVERY, PRODUCT_STOPPED
 from .dashboard_helpers import DashboardHelpersMixin
 from .dashboard_sync import DashboardSyncMixin
 from .dashboard_tactical_sync import DashboardTacticalSyncMixin
+from .assist_line import AssistLineMixin
 from .beacon_line import BeaconLineMixin
 from .glide_start import GlideStartMixin
 from .enhanced_beacon_sync import EnhancedBeaconSyncMixin
@@ -69,6 +70,7 @@ class ProductWorker(
     TacticalMonitorsMixin,
     GlideStartMixin,
     BeaconLineMixin,
+    AssistLineMixin,
 ):
     JOURNAL_POLL_INTERVAL_S = 0.15
     STATUS_POLL_INTERVAL_S = 0.05

@@ -155,10 +155,26 @@ def format_destination_readout(
     return format_hud_telemetry(row, 'distance', supercruise=supercruise, receding=receding)
 
 
+def supercruise_assist_state(worker: Any) -> str | None:
+    """Return 'active' while the assist flies, 'waiting' while it is only switched on, 'off', or None if unknown."""
+    flying = worker._read_valid_state('flight.supercruise_assist')
+    supercruise = worker._read_valid_state('flight.supercruise')
+    if type(flying) is not bool or type(supercruise) is not bool:
+        return None
+    if flying:
+        return 'active'
+    assist = getattr(worker._latest_ship_state_snapshot(), 'assist', None)
+    target = getattr(assist, 'supercruise_assist_target', None)
+    return 'waiting' if supercruise and type(target) is int and target != -1 else 'off'
+
+
 def build_destination_readout(worker: Any, hud: Any, *, supercruise: bool, receding: bool) -> str:
     """Collect the worker's destination and format the ``Left Alt + D`` readout."""
     destination, known = current_destination(worker)
     text = format_destination_readout(destination, hud, known=known, supercruise=supercruise, receding=receding)
-    if supercruise and worker._read_valid_state('flight.supercruise_assist') is True:
+    assist = supercruise_assist_state(worker) if supercruise else None
+    if assist == 'active':
         text = f"{text}, {pick('슈퍼크루즈 어시스트 활성', 'Supercruise Assist active')}"
+    elif assist == 'waiting':
+        text = f"{text}, {pick('슈퍼크루즈 어시스트 대기 중', 'Supercruise Assist waiting')}"
     return text

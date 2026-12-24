@@ -139,7 +139,7 @@ class WorkerDestinationTests(unittest.TestCase):
 
     def test_supercruise_assist_is_named_while_it_flies(self):
         worker = self._worker(_nav())
-        states = {'location.system': 'Orna', 'flight.supercruise_assist': True}
+        states = {'location.system': 'Orna', 'flight.supercruise_assist': True, 'flight.supercruise': True}
         worker._read_valid_state = states.get
         with use_language('en'):
             for supercruise, assist, named in ((True, True, True), (True, False, False), (False, True, False)):

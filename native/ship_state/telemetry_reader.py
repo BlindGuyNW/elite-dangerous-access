@@ -628,7 +628,9 @@ class ShipTelemetryReaderMixin:
         ac = _read_verified('AutoCruise', 0x260)
         if ac is not None and _entity_matches(ac[1]):
             _, buf = ac
-            assist_kwargs['supercruise_assist_active'] = struct.unpack_from('<i', buf, _AUTOCRUISE_STATE_OFF)[0] != -1
+            assisted = int(struct.unpack_from('<i', buf, _AUTOCRUISE_STATE_OFF)[0])
+            assist_kwargs['supercruise_assist_target'] = assisted
+            assist_kwargs['supercruise_assist_active'] = assisted != -1
 
         sw = _read_verified('ScanWarning', 0x360)
         if sw is not None and _entity_matches(sw[1]):

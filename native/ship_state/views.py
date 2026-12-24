@@ -144,7 +144,8 @@ class ShipAssistView:
     docking_computer_phase: int = 0
     auto_dock_enabled: bool = False
     auto_launch_enabled: bool = False
-    supercruise_assist_active: bool = False
+    supercruise_assist_active: bool = False  # switched on for a destination, also while it waits and does not fly
+    supercruise_assist_target: int | None = None  # that destination's number, -1 for none, None if it was not read
     night_vision_enabled: bool = False
     is_being_scanned: bool = False
     has_target: bool = False

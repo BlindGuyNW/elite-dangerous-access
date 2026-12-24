@@ -72,7 +72,6 @@ class ShipOperationFeedback:
         ('flight.glide_mode', '글라이드 모드 진입', 'Glide engaged', '글라이드 모드 종료', 'Glide ended', 'ship:glide_mode', INFO),
         ('flight.scooping_fuel', '연료 스쿠핑 시작', 'Fuel scooping started', '연료 스쿠핑 종료', 'Fuel scooping ended', 'ship:fuel_scoop', INFO),
         ('flight.supercruise_overcharge', '슈퍼크루즈 과충전 활성화', 'Supercruise Overcharge active', '슈퍼크루즈 과충전 해제', 'Supercruise Overcharge disengaged', 'ship:sco', FOCUS),
-        ('flight.supercruise_assist', '슈퍼크루즈 어시스트 활성화', 'Supercruise Assist active', '슈퍼크루즈 어시스트 해제', 'Supercruise Assist disengaged', 'ship:sca', FOCUS),
         ('context.in_operation', '오퍼레이션 모드 진입', 'Operation mode entered', '오퍼레이션 모드 종료', 'Operation mode exited', 'ship:in_operation', INFO),
     )
 
