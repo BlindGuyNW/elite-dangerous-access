@@ -38,6 +38,7 @@ from .constants import PRODUCT_ACTIVE, PRODUCT_RECOVERY, PRODUCT_STOPPED
 from .dashboard_helpers import DashboardHelpersMixin
 from .dashboard_sync import DashboardSyncMixin
 from .dashboard_tactical_sync import DashboardTacticalSyncMixin
+from .glide_start import GlideStartMixin
 from .enhanced_beacon_sync import EnhancedBeaconSyncMixin
 from .game_attach import GameAttachMixin
 from .hotkeys import HotkeysMixin
@@ -65,6 +66,7 @@ class ProductWorker(
     SpeechDeliveryMixin,
     FlightMonitorsMixin,
     TacticalMonitorsMixin,
+    GlideStartMixin,
 ):
     JOURNAL_POLL_INTERVAL_S = 0.15
     STATUS_POLL_INTERVAL_S = 0.05
@@ -217,6 +219,7 @@ class ProductWorker(
         self._docking_monitor_active = False
         self._docking_monitor_interval_s = 0.35
         self._docking_granted_active = False
+        self._forget_supercruise_left()
         self._docking_pad_number: int | None = None
         self._docking_pad_live = False
         self._cs_monitor_active = False

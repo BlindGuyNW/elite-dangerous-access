@@ -267,7 +267,7 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             txt_inv_en = format_orbital_hud(inv)
             self.assertEqual(
                 txt_inv_en,
-                'Altitude 200 meters, nose 12 degrees down, upside down, tilted left 175 degrees, '
+                'Altitude 200 meters, nose 12 degrees below the horizon, upside down, tilted left 175 degrees, '
                 'heading 270 degrees west, gravity 0.50 G',
             )
             self.assertFalse(_HANGUL_RE.search(txt_inv_en))
@@ -277,7 +277,7 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
             # It says how the ship is, not which way to roll
             self.assertEqual(format_roll_korean(-36.0), 'tilted left 36 degrees')
             self.assertEqual(format_roll_korean(36.0), 'tilted right 36 degrees')
-            self.assertEqual(format_pitch_korean(27.0), 'nose 27 degrees up')
+            self.assertEqual(format_pitch_korean(27.0), 'nose 27 degrees above the horizon')
             self.assertEqual(format_heading_korean(180.0), 'heading 180 degrees south')
             self.assertIn('not active', format_orbital_hud(OrbitalHudSnapshot(active=False)))
 

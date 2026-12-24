@@ -603,9 +603,10 @@ def format_pitch_korean(pitch_deg: float | None, *, level_tol: float = 2.5) -> s
     if abs(pitch_deg) <= level_tol:
         return _pick('기수 수평', 'nose level')
     deg = _format_degrees(max(1, int(round(abs(pitch_deg)))))
+    # "Up" and "down" are only for what to do with the stick, because they turn around when the ship is upside down.
     if pitch_deg > 0:
-        return _t('기수 수평 위 {}', 'nose {} up', deg)
-    return _t('기수 수평 아래 {}', 'nose {} down', deg)
+        return _t('기수 수평 위 {}', 'nose {} above the horizon', deg)
+    return _t('기수 수평 아래 {}', 'nose {} below the horizon', deg)
 
 
 def format_roll_korean(roll_deg: float | None, *, level_tol: float = 2.5) -> str | None:
@@ -674,6 +675,8 @@ def format_orbital_hud(
         inactive_msg = _pick('행성 지평선 HUD가 활성화되어 있지 않습니다.', 'Orbital HUD is not active.')
         return f'{body_name}, {inactive_msg}' if body_name else inactive_msg
 
+    # The game shows the angle scale only once orbital cruise has begun.
+    above_orbital_cruise = bool(supercruise and not glide_mode and live and snap.pitch_deg is None and snap.roll_deg is None)
     parts: list[str | None] = []
     if live and snap.altitude_text:
         parts.append(_spoken_altitude(snap.altitude_text))
@@ -682,6 +685,8 @@ def format_orbital_hud(
 
     if live:
         parts += [format_pitch_korean(snap.pitch_deg), format_roll_korean(snap.roll_deg)]
+        if above_orbital_cruise:
+            parts.append(_pick('기수와 기울기 아직 표시 안 됨', 'nose and tilt not shown yet'))
         if snap.landing_guide_shown:
             parts.append(_landing_guide_text(snap))
     elif snap is None:
@@ -692,7 +697,7 @@ def format_orbital_hud(
     if glide_mode:
         parts.append(_pick('글라이드 중', 'gliding'))
     elif supercruise:
-        parts.append(_pick('궤도 크루즈', 'orbital cruise'))
+        parts.append(_pick('슈퍼크루즈', 'supercruise') if above_orbital_cruise else _pick('궤도 크루즈', 'orbital cruise'))
     if mass_locked is True:
         parts.append(_pick('질량 잠금', 'mass locked'))
 

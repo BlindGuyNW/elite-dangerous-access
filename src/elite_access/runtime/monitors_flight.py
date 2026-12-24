@@ -124,6 +124,8 @@ class FlightMonitorsMixin:
             if alerts:
                 if docking_comp_now:
                     alerts = [a for a in alerts if a[2] != 'sc:proximity']
+                if any(a[2] == 'sc:orbital_drop' for a in alerts) and self._descending_to_glide():
+                    alerts = [a for a in alerts if a[2] != 'sc:orbital_drop']
                 batched_alerts.extend(alerts)
         prox_after = self.ship_computer_monitor.proximity_active() or self.ship_computer_monitor.recent_impact()
         if prox_after != prox_before:
@@ -376,7 +378,9 @@ class FlightMonitorsMixin:
         docked_now = _val('vehicle.docked') is True
         landed_now = _val('vehicle.landed') is True
         supercruise_now = _val('flight.supercruise') is True
-        glide_now = _val('flight.glide_mode') is True
+        _left, glide_now, leaving = self._flight_mode()
+        if leaving:
+            supercruise_now = False
         mass_locked_val = _val('flight.mass_locked')
         mass_locked_now = mass_locked_val if isinstance(mass_locked_val, bool) else None
         landing_gear_now = _val('controls.landing_gear') is True
@@ -491,6 +495,12 @@ class FlightMonitorsMixin:
                 latest_by_key[key] = (text, prio, key)
                 planet_alerts.append((text, prio, key))
 
+        if leaving and not glide_now:
+            # For a moment nobody knows whether a glide begins, so only the ground itself may speak.
+            latest_by_key = {k: v for k, v in latest_by_key.items() if k in ('planet:pull_up', 'planet:gravity')}
+        if not getattr(self, '_glide_confirmed', True):
+            latest_by_key.pop('planet:glide_complete', None)
+            latest_by_key.pop('planet:glide_early_end', None)
         if docking_now:
             latest_by_key = {
                 k: v for k, v in latest_by_key.items() if v[1] >= CRITICAL and not docking_computer

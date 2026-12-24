@@ -1529,7 +1529,9 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
             self.assertIn('Threat 1', cleaned_en)
 
         # Attitude heading chatter suppressed while 3D beacon actively tracks combat radar target
-        class _Host(FlightMonitorsMixin):
+        from elite_access.runtime.glide_start import GlideStartMixin
+
+        class _Host(FlightMonitorsMixin, GlideStartMixin):
             def __init__(self, cmp_source: str) -> None:
                 self.stop = threading.Event()
                 self.provider = None

@@ -325,7 +325,9 @@ class RuntimeDashboardHotkeysPerfTests(unittest.TestCase):
         self.assertIs(kwargs.get('include_outfitting'), True)
 
     def test_m11_all_nine_hotkey_handlers_deliver_before_record(self):
-        class _DummyHotkeys(HotkeysMixin):
+        from elite_access.runtime.glide_start import GlideStartMixin
+
+        class _DummyHotkeys(HotkeysMixin, GlideStartMixin):
             def __init__(self):
                 self.events: list[str] = []
                 self.provider = None

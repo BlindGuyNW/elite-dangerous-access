@@ -646,7 +646,8 @@ class RadarCompassMixin:
 
     def _on_docking_sample(self, snapshot) -> None:
         docking_granted = bool(getattr(self, '_docking_granted_active', False))
-        effective_snap = snapshot if docking_granted else None
+        by_computer = bool(getattr(self, '_docking_computer_active', False))  # it lines the ship up by itself
+        effective_snap = snapshot if docking_granted and not by_computer else None
         if self.docking_beacon is not None:
             self.docking_beacon.update_pad(effective_snap)
         self._docking_pad_live = bool(

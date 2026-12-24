@@ -94,6 +94,30 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
                         self.assertNotIn(gone, text)
                 self.assertGreater(len(calls), 50)
 
+    def test_nothing_warns_of_the_planet_while_the_flags_still_say_supercruise(self):
+        """The ship has begun to glide, but the status flags follow seconds later (the owner's first landing)."""
+        for nose_down in (35.0, 55.0, 70.0):
+            flight = Flight(DROMI, 22_000.0, 0.45, nose_down_deg=nose_down)  # about 32 kilometres from the port
+            rt, _calls = _worker()
+            glides = [False]
+            rt._latest_orbital_snapshot = lambda: SimpleNamespace(
+                active=True, pitch_deg=-nose_down, pitch_sweet_min=-60 if glides[0] else -6, pitch_sweet_max=-5 if glides[0] else 6)
+            base = time.monotonic()
+            with use_language('en'), unittest.mock.patch('time.monotonic', lambda: base + flight.time):
+                for moment in range(16):
+                    flight.time += 0.4
+                    if moment == 4:  # still descending in orbital cruise until here
+                        rt.said.clear()
+                        rt._note_supercruise_left('Planet')
+                        rt._status_planet_radius_m = None  # the guide lost its readings here and gave up after 3 seconds
+                    glides[0] = moment >= 5
+                    rt._poll_glide_start()
+                    self._look(rt, flight, base)
+            self.assertEqual(rt.said.count('Glide engaged'), 1, rt.said)
+            for text in rt.said:
+                for gone in ('blocking', 'detour', 'Path clear', 'behind the planet', 'Keep pitching', 'Start descent'):
+                    self.assertNotIn(gone, text)
+
     def test_beacon_off_keeps_the_spoken_planet_warning_only_when_the_planet_is_in_between(self):
         for around, warned in ((34, False), (150, True)):
             with self.subTest(around=around):

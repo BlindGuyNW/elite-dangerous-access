@@ -577,7 +577,9 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
                     self.assertIn(token, txt)
 
     def test_enhanced_context_and_hotkey_suspend_compass_align_during_sca(self) -> None:
-        class _CtxHarness(EnhancedBeaconSyncMixin):
+        from elite_access.runtime.glide_start import GlideStartMixin
+
+        class _CtxHarness(EnhancedBeaconSyncMixin, GlideStartMixin):
             _owner_thread_id = threading.get_ident()
             dashboard_gate = None
             controller = None

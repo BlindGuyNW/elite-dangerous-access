@@ -488,7 +488,9 @@ class RadarReadoutsTests(unittest.TestCase):
             def consume_official(self, event, item):
                 return []
 
-        class _FakePollWorker(PollLoopMixin):
+        from elite_access.runtime.glide_start import GlideStartMixin
+
+        class _FakePollWorker(PollLoopMixin, GlideStartMixin):
             def __init__(self) -> None:
                 self.stop = threading.Event()
                 self.state = {'product_running': True}

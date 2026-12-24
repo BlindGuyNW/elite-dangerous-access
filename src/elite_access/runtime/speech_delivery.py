@@ -463,6 +463,7 @@ class SpeechDeliveryMixin:
         self._pja_native_trigger_ts_ns = 0
         self._pending_fsd_jump_arrival = None
         self._current_ship_name = None
+        self._forget_supercruise_left()
         self._docking_computer_active = False
         self._near_body_for_escape = False
         self._fsd_charge_started_mono = None

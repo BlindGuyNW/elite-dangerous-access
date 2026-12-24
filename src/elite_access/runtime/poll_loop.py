@@ -34,6 +34,7 @@ class PollLoopMixin:
         """Clear cross-session docking, hyperspace, monitor, beacon, and queue state."""
         self._awaiting_cockpit_location = awaiting_cockpit_location
         self._ship_destroyed = ship_destroyed
+        self._forget_supercruise_left()
         self._docking_computer_active = False
         self._star_blocks_forward_path = False
         self.ship_computer_monitor.reset()
@@ -364,6 +365,7 @@ class PollLoopMixin:
                             self._hyperspace_jump_in_progress = False
                             self._pending_jump_star_class = None
                     elif ev_kind == 'SupercruiseExit':
+                        self._note_supercruise_left(ev_payload.get('BodyType'))
                         self._hyperspace_jump_in_progress = False
                         self._pending_jump_star_class = None
                         self._last_generic_hud_message = None
@@ -389,6 +391,7 @@ class PollLoopMixin:
                     elif ev_kind in ('SupercruiseEntry', 'FSDJump', 'Docked', 'LeaveBody'):
                         self._near_body_for_escape = False
                         if ev_kind in ('SupercruiseEntry', 'FSDJump', 'Docked'):
+                            self._forget_supercruise_left()
                             self._awaiting_cockpit_location = False
                             self._hyperspace_jump_in_progress = False
                             if ev_kind in ('SupercruiseEntry', 'Docked'):
@@ -482,6 +485,8 @@ class PollLoopMixin:
                     ev_gui = st_payload.get('GuiFocus') if isinstance(st_payload, dict) else None
                     if type(ev_gui) is int and ev_gui in (1, 2, 3, 4, 5):
                         consumed_msgs = [m for m in consumed_msgs if m.key != 'status:gui_focus']
+                consumed_msgs = self._sort_exit_words(
+                    event.get('kind') if isinstance(event, dict) else getattr(event, 'kind', None), consumed_msgs)
                 official_messages.extend(consumed_msgs)
             if official_messages:
                 self.deliver(official_messages)
@@ -491,6 +496,7 @@ class PollLoopMixin:
         self._poll_companions(now_mono)
         self._drain_pending_settings()
         self._sync_dashboard_context()
+        self._poll_glide_start()
         self._poll_dashboard()
         self._poll_collision_monitor()
         self._poll_radar_monitor()

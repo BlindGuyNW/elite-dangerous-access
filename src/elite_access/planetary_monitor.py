@@ -33,10 +33,13 @@ CRITICAL = 80
 CLIMB_MILESTONES_M = (500.0, 1000.0, 1500.0)
 OC_APPROACH_MILESTONES_KM = (400.0, 300.0, 200.0, 150.0, 100.0)
 GLIDE_MILESTONES_M = (20000.0, 10000.0, 5000.0)
+GLIDE_MILESTONE_LATE_M = 2500.0  # a second of glide. A height passed longer ago is old news
 GPWS_LANDING_THRESHOLDS_M = (200.0, 100.0, 50.0, 30.0, 20.0, 10.0, 5.0, 2.0)
 GPWS_CRUISE_THRESHOLDS_M = (500.0, 200.0, 100.0, 50.0)
 
-STEEP_PITCH_DEG = -52.0
+STEEP_PITCH_DEG = -52.0  # only when the game's own red range can't be read
+BEFORE_RED_DEG = 3.0  # our own choice: warn this long before the red range
+DOCKING_RANGE_KM = 7.5
 # The game's own angle scale turned red at 60 degrees on Dromi 3 a (read 2026-12-23). The guide itself keeps the
 # angle right, so its warning comes only shortly before that.
 GUIDED_STEEP_PITCH_DEG = -57.0
@@ -60,6 +63,48 @@ def compute_glide_slope_deg(altitude_m: float | None, target_dist_km: float | No
         return None
     ratio = min(1.0, max(0.0, alt_km / target_dist_km))
     return math.degrees(math.asin(ratio))
+
+
+def says_glide(snap: Any | None) -> bool:
+    """True while the game's angle scale is the one for a glide: its blue range lies wholly below the horizon.
+
+    Read on 2026-12-24: 60 to 5 degrees below in the glide, 6 below to 6 above in orbital cruise, none otherwise.
+    """
+    low, high = getattr(snap, 'pitch_sweet_min', None), getattr(snap, 'pitch_sweet_max', None)
+    return bool(getattr(snap, 'active', False)) and type(low) is int and type(high) is int and low < high < 0
+
+
+def steep_limit_deg(snap: Any | None, *, guided: bool) -> float:
+    """The nose angle at which to warn: shortly before the game's own red range, if it shows one."""
+    red = getattr(snap, 'pitch_danger_min', None)
+    if type(red) is int and -90 < red < -10:
+        return red + BEFORE_RED_DEG
+    return GUIDED_STEEP_PITCH_DEG if guided else STEEP_PITCH_DEG
+
+
+def glide_complete_text(
+    distance: str, distance_km: float | None, *, port: str | None, pitch_deg: float | None, inverted: bool, throttle: float | None,
+) -> str:
+    """Where the ship is when the glide is over. "Press X" only comes when it is close and still under power."""
+    parts = [pick('글라이드 완료', 'Glide complete')]
+    if distance:
+        parts.append(t('{port}까지 {dist}', '{port} {dist}', port=port or pick('목표', 'target'), dist=distance))
+    if pitch_deg is not None:
+        deg = int(round(abs(pitch_deg)))
+        parts.append(
+            pick('기수 수평', 'nose level') if deg <= 2
+            else t('기수 수평 아래 {deg}도', 'nose {deg} degrees below the horizon', deg=deg) if pitch_deg < 0
+            else t('기수 수평 위 {deg}도', 'nose {deg} degrees above the horizon', deg=deg))
+    if inverted:
+        parts.append(pick('기체 뒤집힘', 'upside down'))
+    if distance_km is not None and distance_km > DOCKING_RANGE_KM:
+        parts.append(pick('7.5킬로미터 이내에서 도킹 요청', 'docking request within 7.5 kilometers'))
+    else:
+        if throttle is None or abs(throttle) > 0.02:
+            parts.append(pick('X로 정지', 'press X to stop'))
+        parts.append(pick('도킹 요청 가능', 'you can request docking') if distance_km is not None
+                     else pick('7.5킬로미터 이내에서 도킹 요청', 'docking request within 7.5 kilometers'))
+    return ', '.join(parts)
 
 
 @dataclass(frozen=True)
@@ -424,8 +469,8 @@ class PlanetaryFlightMonitor:
                     alt_km = max(1, int(round(alt_m / 1000.0)))
                     if is_inverted:
                         climb_msg = t(
-                            '고도 아직 {km}킬로미터입니다. 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 100킬로미터까지 기수를 위로 유지하세요',
-                            'Altitude still {km} kilometers. Ship inverted, roll {side} upright first, then keep pitching up to 100 kilometers above drop line',
+                            '고도 아직 {km}킬로미터입니다. 기체 뒤집힘, {side} 롤하세요',
+                            'Altitude still {km} kilometers. Upside down, roll {side}',
                             km=alt_km, side=roll_upright_side,
                         )
                     else:
@@ -542,13 +587,13 @@ class PlanetaryFlightMonitor:
 
         # 4. Pitch guards during Orbital Cruise & Glide
         if (supercruise or glide_mode) and pitch_deg is not None:
-            if (pitch_deg <= (GUIDED_STEEP_PITCH_DEG if guided else STEEP_PITCH_DEG) and not (guided and alt_m is not None and alt_m > GUIDED_STEEP_BELOW_M)
+            if (pitch_deg <= steep_limit_deg(orbital_snap, guided=guided) and not (guided and alt_m is not None and alt_m > GUIDED_STEEP_BELOW_M)
                     and (now - self._last_steep_warn_at) >= 6.0):
                 self._last_steep_warn_at = now
                 if is_inverted:
                     steep_msg = t(
-                        '하강 각도 너무 가파름, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 기수를 올리세요',
-                        'Descent angle too steep, ship inverted, roll {side} upright first, then pitch up',
+                        '하강 각도 너무 가파름, 기체 뒤집힘, {side} 롤하세요',
+                        'Descent angle too steep, upside down, roll {side}',
                         side=roll_upright_side,
                     )
                 else:
@@ -558,8 +603,8 @@ class PlanetaryFlightMonitor:
                 self._last_shallow_warn_at = now
                 if is_inverted:
                     shallow_msg = t(
-                        '하강 각도 너무 완만함, 기체 뒤집힘, 먼저 {side} 롤해 정자세로 세운 뒤 기수를 약간 내리세요',
-                        'Descent angle too shallow, ship inverted, roll {side} upright first, then pitch down slightly',
+                        '하강 각도 너무 완만함, 기체 뒤집힘, {side} 롤하세요',
+                        'Descent angle too shallow, upside down, roll {side}',
                         side=roll_upright_side,
                     )
                 else:
@@ -573,31 +618,20 @@ class PlanetaryFlightMonitor:
                     for passed in GLIDE_MILESTONES_M:
                         if passed >= gm:
                             self._glide_milestones_hit.add(passed)
-                    alerts.append((
-                        t('글라이드 고도 {km}킬로미터', 'Glide altitude {km} kilometers', km=int(gm // 1000)),
-                        INFO,
-                        'planet:glide_alt',
-                    ))
+                    if gm - alt_m <= GLIDE_MILESTONE_LATE_M:
+                        alerts.append((
+                            t('글라이드 고도 {km}킬로미터', 'Glide altitude {km} kilometers', km=int(gm // 1000)),
+                            INFO,
+                            'planet:glide_alt',
+                        ))
                     break
 
         if prev_glide is True and not glide_mode and not supercruise:
             dist_txt = _fmt_dist(target_dist_km)
             if target_dist_km is None or target_dist_km <= 30.0:
-                if dist_txt:
-                    msg = t(
-                        '글라이드 완료, 목표 거리 {dist}, X로 정지 후 7.5킬로미터 이내에서 도킹을 요청하세요. '
-                        '허가 전에는 패드 위로 내려가지 마세요',
-                        'Glide complete, target distance {dist}, press X to stop and request docking within '
-                        '7.5 kilometers. Do not descend over pads before clearance',
-                        dist=dist_txt,
-                    )
-                else:
-                    msg = pick(
-                        '글라이드 완료, X로 정지 후 7.5킬로미터 이내에서 도킹을 요청하세요. '
-                        '허가 전에는 패드 위로 내려가지 마세요',
-                        'Glide complete, press X to stop and request docking within 7.5 kilometers. '
-                        'Do not descend over pads before clearance',
-                    )
+                msg = glide_complete_text(
+                    dist_txt or '', target_dist_km, port=getattr(hud_snap, 'cruise_name', None), pitch_deg=pitch_deg,
+                    inverted=is_inverted, throttle=getattr(hud_snap, 'throttle_desired', None))
                 alerts.append((msg, FOCUS + 10, 'planet:glide_complete'))
             else:
                 alerts.append((

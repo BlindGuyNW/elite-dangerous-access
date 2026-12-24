@@ -336,8 +336,7 @@ class EnhancedBeaconSyncMixin:
 
         _val = self._read_valid_state
         docked_now = _val('vehicle.docked') is True
-        supercruise_now = _val('flight.supercruise') is True
-        glide_now = _val('flight.glide_mode') is True
+        supercruise_now, glide_now, _leaving = self._flight_mode()
         overheating_now = _val('warning.overheating') is True
         scooping_now = _val('flight.scooping_fuel') is True
         interdicted_now = _val('warning.interdicted') is True
@@ -625,7 +624,8 @@ class EnhancedBeaconSyncMixin:
                 and not dash_open_now
                 and is_fg_now
             )
-            soundscape_allowed = cockpit_clear and not (docking_comp_now and not supercruise_now)
+            by_computer = docking_comp_now and not supercruise_now  # the docking computer flies, so nobody follows the beacon
+            soundscape_allowed = cockpit_clear and not by_computer
             silent_kinds = ('planet_body',) if beacon_live else ('planet_body', 'hazard_star')
             soundscape_colliders = tuple(c for c in solution.colliders if c.kind not in silent_kinds)
             if getattr(self, '_proximity_audio_enabled', True) and soundscape_allowed and (soundscape_colliders or play_clear_chime):
@@ -665,7 +665,7 @@ class EnhancedBeaconSyncMixin:
                 sb.set_duck_scale(1.0 if preserve_escape_vec else solution.beacon_duck_scale)
                 if not (combat_mode_now and compass_snap is None):
                     sb.update_compass(
-                        effective_cmp,
+                        None if by_computer else effective_cmp,
                         # Around a planet the chime says that the ship is on the right way, as always.
                         suppress_lock_chime=(
                             solution.detour_active and solution.detour_kind not in (AROUND, GATE)
@@ -678,7 +678,7 @@ class EnhancedBeaconSyncMixin:
             if ca is not None:
                 allow_align = True if dec is None else bool(getattr(dec, 'allow_compass_align', True))
                 eff_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
-                if combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
+                if by_computer or combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
                     ca.update_compass(None)
                 elif escape_active and preserve_escape_vec:
                     ca.update_context(suspended=(post_jump_active or interdicted_now or sca_now))
@@ -697,6 +697,7 @@ class EnhancedBeaconSyncMixin:
                 enqueue_speech
                 and cockpit_clear
                 and beacon_live
+                and not by_computer
                 and not suppress_whispers
                 and (effective_cmp is not None or cd_path_clear)
             ):

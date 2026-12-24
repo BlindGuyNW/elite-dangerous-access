@@ -394,8 +394,7 @@ class HotkeysMixin:
         altitude_m = _val('position.altitude')
         heading_deg = _val('position.heading')
         mass_locked = _val('flight.mass_locked') is True
-        glide_mode = _val('flight.glide_mode') is True
-        supercruise = _val('flight.supercruise') is True
+        supercruise, glide_mode, _leaving = self._flight_mode()
         text = format_orbital_hud(
             snap,
             body_name=body_name if isinstance(body_name, str) else None,

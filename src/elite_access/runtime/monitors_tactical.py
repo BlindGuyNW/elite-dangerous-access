@@ -203,8 +203,7 @@ class TacticalMonitorsMixin:
         _val = self._read_valid_state
 
         docked_now = _val('vehicle.docked') is True
-        supercruise_now = _val('flight.supercruise') is True
-        glide_now = _val('flight.glide_mode') is True
+        supercruise_now, glide_now, _leaving = self._flight_mode()
         overheating_now = _val('warning.overheating') is True
         scooping_now = _val('flight.scooping_fuel') is True
         body_name_now = _val('location.body')
@@ -361,6 +360,8 @@ class TacticalMonitorsMixin:
             pad_active_changed = True
         if pad_active_changed:
             self._sync_dashboard_context()
+        if self._docking_by_computer():
+            all_alerts = []  # it lines the ship up by itself
         if all_alerts:
             msgs = [
                 self.engine.make_message(text, prio, f'{key}:{time.monotonic_ns()}', scope='status')
@@ -708,6 +709,7 @@ class TacticalMonitorsMixin:
         full_mps = getattr(getattr(ship_snap, 'engine', None), 'full_speed_m_s', None)
         zone_mps = (limits[0] * full_mps, limits[1] * full_mps) if limits and full_mps else None
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
+        docking_now = bool(getattr(self, '_docking_granted_active', False) or getattr(self, '_docking_computer_active', False))
         res = mon.update(
             now=time.monotonic(),
             combat_active=combat_active,
@@ -719,7 +721,8 @@ class TacticalMonitorsMixin:
             target_off_axis_deg=(getattr(latest_cmp, 'off_axis_deg', None) if t_locked and cmp_is_target else None),
             target_distance_text=t_dist_txt,
             target_aspect_deg=getattr(rad_snap, 'targeted_aspect_deg', None),
-            speed_bars=getattr(hud_snap, 'speed_bars', None),
+            # While docking, the best speed for turning is of no use.
+            speed_bars=None if docking_now else getattr(hud_snap, 'speed_bars', None),
             turn_zone=getattr(hud_snap, 'turn_zone', None),
             speed_mps=speed_mps,
             turn_zone_mps=zone_mps,
