@@ -9,6 +9,7 @@ from ..accessibility import AccessibilityEngine
 from ..combat_arbiter import detect_defense_modules, evaluate_combat_range, resolve_firing_cone_deg
 from ..combat_tactical_monitor import _parse_pct
 from ..proximity_beacon import ProximityAudioBeacon
+from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
 
@@ -21,10 +22,16 @@ class TacticalMonitorsMixin:
 
     def _poll_collision_monitor(self, *, suppress_speech: bool = False) -> None:
         col_q = getattr(self, '_collision_samples', None)
-        if self.engine is None or col_q is None or col_q.empty():
+        if self.engine is None:
             return
-
         _val = self._read_valid_state
+        scoop_state = _val('controls.cargo_scoop')
+        forget_canister = getattr(self, '_forget_scoop_canister', None)
+        if scoop_state is False and callable(forget_canister):
+            # Closed for certain, not just unreadable for a moment.
+            forget_canister()
+        if col_q is None or col_q.empty():
+            return
 
         docked_now = _val('vehicle.docked') is True
         supercruise_now = _val('flight.supercruise') is True
@@ -54,6 +61,7 @@ class TacticalMonitorsMixin:
 
         obs_adv = getattr(self, 'obstacle_advisor', None)
         traj_rec = getattr(self, 'trajectory_recorder', None)
+        scoop_open = scoop_state is True and not supercruise_now
         latest_snap = None
         samples: list = []
         while not self.stop.is_set() and not col_q.empty():
@@ -63,12 +71,17 @@ class TacticalMonitorsMixin:
                 break
             if snap is None:
                 continue
-            latest_snap = snap
-            samples.append(snap)
             if traj_rec is not None:
                 trec = traj_rec.update(snap)
                 if trec is not None:
                     self.record('native', 'flight_trajectory', trec)
+            if scoop_open:
+                self._scoop_filter_alerts = getattr(self, '_scoop_filter_alerts', None) or ScoopTargetFilter()
+                now_scoop = time.monotonic()
+                snap = self._scoop_filter_alerts.apply(snap, fresh_scoop_reference(
+                    getattr(self, '_latest_scoop_reference', None), now_scoop), now_scoop)
+            latest_snap = snap
+            samples.append(snap)
 
         evasion_audio_live = False
         if latest_snap is not None:

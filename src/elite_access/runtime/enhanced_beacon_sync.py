@@ -1,6 +1,7 @@
 """Thread-safe Enhanced 3D Beacon routing, collider soundscape, and turn countdown mixin."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 import threading
 import time
@@ -10,6 +11,7 @@ from ..enhanced_beacon import (
     ColliderSoundscapeEngine,
     ship_angular_speed_deg_s,
 )
+from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading
 from ..ui import UIProvider
 
 
@@ -105,6 +107,19 @@ class EnhancedBeaconSyncMixin:
             if q is not None:
                 self._drain_queue(q)
 
+    def _forget_scoop_canister(self) -> None:
+        """Stop ignoring obstacles that fit the last canister. The beacon reads this on another thread."""
+        stored = getattr(self, '_latest_scoop_reference', None)
+        if (
+            getattr(self, '_scoop_filter_beacon', None) is None
+            and getattr(self, '_scoop_filter_alerts', None) is None
+            and not is_scoop_reading(stored[0] if stored else None)
+        ):
+            return
+        with getattr(self, '_enhanced_lock', None) or nullcontext():
+            self._latest_scoop_reference = None
+            self._scoop_filter_beacon = self._scoop_filter_alerts = None
+
     def _reset_enhanced_beacon_state(
         self,
         *,
@@ -137,7 +152,8 @@ class EnhancedBeaconSyncMixin:
             if countdown is not None:
                 countdown.reset()
             self._latest_enhanced_solution = None
-            self._latest_raw_compass_snap = None
+            self._latest_raw_compass_snap = self._latest_scoop_reference = None
+            self._scoop_filter_beacon = self._scoop_filter_alerts = None
             self._latest_collision_snap = None
             self._latest_collision_snap_mono = 0.0
             self._latest_radar_snap = None
@@ -461,6 +477,14 @@ class EnhancedBeaconSyncMixin:
                 col_snap = getattr(ship_snap, 'collision', None)
             spd_txt = getattr(self, '_latest_hud_speed_text', None)
             fresh_heat = self._fresh_heat_pct()
+            if not supercruise_now:
+                scoop_filter = getattr(self, '_scoop_filter_beacon', None)
+                scoop_ref = compass_snap if compass_snap is not None else fresh_scoop_reference(
+                    getattr(self, '_latest_scoop_reference', None), now_m)
+                if scoop_filter is None and is_scoop_reading(scoop_ref):
+                    scoop_filter = self._scoop_filter_beacon = ScoopTargetFilter()
+                if scoop_filter is not None:
+                    col_snap = scoop_filter.apply(col_snap, scoop_ref, now_m)
             solution = router.evaluate(
                 raw_cmp,
                 radar_snap=rad_snap,
