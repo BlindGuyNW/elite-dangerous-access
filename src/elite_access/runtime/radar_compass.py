@@ -23,9 +23,6 @@ from ..scanner_attitude import SCANNER_FRESH_S, attitude_from_scanner
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
 
-# Our own choice: the scanner sometimes misses the target for one reading, so a target counts as gone after this.
-TARGET_GONE_S = 3.0
-
 
 class RadarCompassMixin:
     """Mixin synthesizing live compass snapshots from radar/Scaleform and ingesting provider callbacks."""
@@ -347,28 +344,15 @@ class RadarCompassMixin:
         )
 
     def _note_target_for_beacon(self, flags: dict, read_val: Any) -> None:
-        """Work out on the main thread whether the selected target may take the beacon from the destination.
+        """Note on the main thread what decides whether the selected target takes the beacon.
 
-        It may not when it is the destination itself, because the compass already leads there, nor when it
-        is the station the ship has just left, which the game keeps selected for the first kilometers.
+        A target that is the destination itself stays on the compass, which already leads there. Any other
+        target takes the beacon, also a station that is still selected after undocking (the owner's choice).
         """
         ship_locked = read_val('target.locked') is True  # the journal reports only ships here
         flags['target_ship_locked'] = ship_locked
         flags['fsd_charging'] = read_val('flight.fsd_charging') is True
         flags['target_yields'] = False
-        if flags.get('docked'):
-            station = read_val('location.station')
-            if isinstance(station, str) and station.strip():
-                self._station_left = station.strip()
-            return
-        now = time.monotonic()
-        radar_age = now - float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0)
-        if getattr(self, '_latest_radar_target_pos', None) is not None or radar_age > 2.5:
-            self._target_seen_mono = now  # without the scanner nobody knows that the target is gone
-        elif now - float(getattr(self, '_target_seen_mono', now)) > TARGET_GONE_S:
-            self._station_left = None
-        if ship_locked or getattr(self, '_docking_granted_active', False):
-            self._station_left = None
         if ship_locked or getattr(self, '_latest_radar_target_pos', None) is None:
             return
 
@@ -378,12 +362,7 @@ class RadarCompassMixin:
                    or provider.latest_hud_snapshot(max_age_s=3.5, topic='summary'))
         name = getattr(hud, 'target_name', None) if not getattr(hud, 'cruise_name', None) else None
         name = clean_beacon_destination_name(name) if isinstance(name, str) else None
-        left = clean_beacon_destination_name(getattr(self, '_station_left', None))
-        if name and left and name.casefold() != left.casefold():
-            left = self._station_left = None
-        if left:
-            flags['target_yields'] = True
-        elif name:
+        if name:
             destination = clean_beacon_destination_name(self._recent_destination_name())
             flags['target_yields'] = bool(destination) and destination.casefold() == name.casefold()
 

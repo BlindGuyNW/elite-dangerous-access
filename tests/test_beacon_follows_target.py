@@ -1,7 +1,6 @@
 """The beacon follows whatever the player targets, and goes back to the destination afterwards."""
 from __future__ import annotations
 
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -33,7 +32,6 @@ class _Ship(RadarCompassMixin):
         self.provider, self.engine = _Hud(), SimpleNamespace()
         self.states = {'location.station': None, **flags}
         self._manual_beacon_enabled = True
-        self._docking_granted_active = False
         self.spatial_beacon, self.compass_align = Mock(), Mock()
         self.combat_audio = self.post_jump_avoidance = None
         self._radar_samples = Mock()
@@ -91,27 +89,12 @@ class BeaconFollowsTargetTests(unittest.TestCase):
         ship.destination = 'Mawson Dock'
         self.assertEqual(ship.scan('Mawson Dock'), 'compass')
 
-    def test_the_station_just_left_does_not_pull_the_beacon_back(self):
+    def test_a_station_still_targeted_after_undocking_takes_the_beacon(self):
         ship = _Ship(**{'vehicle.docked': True, 'location.station': 'Dimery Prospect'})
         ship._refresh_flight_flags_cache()
         ship.states.update({'vehicle.docked': False, 'location.station': None})
-        self.assertEqual(ship.scan('Dimery Prospect'), 'compass')
-        self.assertEqual(ship.scan('Pirate Cobra', ship=True), 'radar_target')
-        # Chosen again after something else, the station is a target like any other.
         self.assertEqual(ship.scan('Dimery Prospect'), 'radar_target')
-
-    def test_the_station_just_left_counts_again_once_it_was_not_targeted_for_a_while(self):
-        ship = _Ship(**{'vehicle.docked': True, 'location.station': 'Dimery Prospect'})
-        ship._refresh_flight_flags_cache()
-        ship.states.update({'vehicle.docked': False, 'location.station': None})
-        ship.scan('Dimery Prospect')
-        ship._target_seen_mono = time.monotonic() - 1.0
-        ship.scan(None)
-        self.assertEqual(ship.scan('Dimery Prospect'), 'compass')  # one missed reading is not enough
-        ship.scan(None)
-        ship._target_seen_mono = time.monotonic() - 10.0
-        ship.scan(None)
-        self.assertEqual(ship.scan('Dimery Prospect'), 'radar_target')
+        self.assertEqual(ship.scan(None), 'compass')
 
     def test_a_charging_drive_leads_to_the_destination_even_with_a_hostile_target(self):
         ship = _Ship(**{'flight.fsd_charging': True})
