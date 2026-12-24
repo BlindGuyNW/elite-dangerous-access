@@ -5,6 +5,8 @@ name: my-build tests
 on:
   push:
     branches: [my-build]
+  pull_request:
+    branches: [my-build]
   workflow_dispatch:
 
 concurrency:
