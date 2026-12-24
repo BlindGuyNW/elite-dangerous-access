@@ -36,6 +36,13 @@ GLIDE_MILESTONES_M = (20000.0, 10000.0, 5000.0)
 GPWS_LANDING_THRESHOLDS_M = (200.0, 100.0, 50.0, 30.0, 20.0, 10.0, 5.0, 2.0)
 GPWS_CRUISE_THRESHOLDS_M = (500.0, 200.0, 100.0, 50.0)
 
+# Where the game's own angle scale turned red on Dromi 3 a (read 2026-12-23).
+STEEP_PITCH_DEG = -60.0
+STEEP_GLIDE_PITCH_DEG = -52.0  # not measured yet
+# Our own choice: with the planet guide on, a steep nose matters only this close to the ground. Higher up
+# the horizon still turns so much on the way that the ship arrives at a good angle.
+GUIDED_STEEP_BELOW_M = 120_000.0
+
 DIVE_SLOPE_ENTER_MIN_DEG = 32.0
 DIVE_SLOPE_ENTER_MAX_DEG = 48.0
 DIVE_SLOPE_HOLD_MIN_DEG = 25.0
@@ -160,6 +167,7 @@ class PlanetaryFlightMonitor:
         docked: bool = False,
         landed: bool = False,
         landing_gear: bool = False,
+        guided_stage: str | None = None,
         hud_snap: Any | None = None,
         compass_snap: Any | None = None,
         verbosity: str = 'normal',
@@ -387,6 +395,7 @@ class PlanetaryFlightMonitor:
 
         # 3. Orbital Cruise climb safety, 30km DRP, 100km safe band, occlusion, & exact glide slope timing
         hold_level = False
+        guided = guided_stage is not None
         if supercruise and not glide_mode:
             slope_deg = compute_glide_slope_deg(alt_m, target_dist_km)
             was_in_dive = self._in_dive_corridor
@@ -407,7 +416,7 @@ class PlanetaryFlightMonitor:
             far_target = (target_dist_km is None or (slope_deg is None or slope_deg < 28.0))
             if alt_m is not None:
                 # Climbing out from planet: warn if leveling off too early below 35km DRP!
-                if (far_target and alt_m < 35_000.0 and pitch_deg is not None and pitch_deg < 15.0
+                if (far_target and guided_stage != 'descend' and alt_m < 35_000.0 and pitch_deg is not None and pitch_deg < 15.0
                         and (now - self._last_low_oc_warn_at) >= 12.0):
                     self._last_low_oc_warn_at = now
                     alt_km = max(1, int(round(alt_m / 1000.0)))
@@ -425,7 +434,7 @@ class PlanetaryFlightMonitor:
                         )
                     alerts.append((climb_msg, WARNING, 'planet:climb_hold'))
                 # Crossing DRP 30km upward while climbing out
-                if (verbosity != 'quiet' and far_target and not self._drp_climb_announced
+                if (verbosity != 'quiet' and not guided and far_target and not self._drp_climb_announced
                         and prev_alt is not None and prev_alt < 30_000.0 <= alt_m):
                     self._drp_climb_announced = True
                     alerts.append((
@@ -437,7 +446,7 @@ class PlanetaryFlightMonitor:
                         'planet:drp_climb',
                     ))
                 # Crossing 100km safe Orbital Cruise altitude upward
-                if (not self._oc_100k_announced
+                if (not guided and not self._oc_100k_announced
                         and prev_alt is not None and prev_alt < 100_000.0 <= alt_m):
                     self._oc_100k_announced = True
                     alerts.append((
@@ -450,7 +459,7 @@ class PlanetaryFlightMonitor:
                     ))
 
             # Target occluded behind planet curve (> 280km away & below horizon)
-            if (verbosity != 'quiet' and alt_m is not None and alt_m >= 35_000.0
+            if (verbosity != 'quiet' and not guided and alt_m is not None and alt_m >= 35_000.0
                     and target_dist_km is not None and target_dist_km > 280.0
                     and ((compass_el is not None and compass_el < -12.0)
                          or (pitch_deg is not None and pitch_deg < -12.0))
@@ -466,7 +475,7 @@ class PlanetaryFlightMonitor:
                 ))
 
             # Exact glide dive corridor entry (32..48 deg depression angle -> lands 5..10km over port!)
-            if self._in_dive_corridor and not was_in_dive and (now - self._last_dive_announce_at) >= 15.0:
+            if not guided and self._in_dive_corridor and not was_in_dive and (now - self._last_dive_announce_at) >= 15.0:
                 self._last_dive_announce_at = now
                 target_pitch = max(30, min(42, int(round(slope_deg or 35.0))))
                 if is_inverted:
@@ -482,7 +491,7 @@ class PlanetaryFlightMonitor:
                         dist=int(round(target_dist_km)), pitch=target_pitch,
                     )
                 alerts.append((dive_msg, FOCUS + 10, 'planet:glide_window'))
-            elif (not self._in_dive_corridor and slope_deg is not None and slope_deg > DIVE_SLOPE_HOLD_MAX_DEG
+            elif (not guided and not self._in_dive_corridor and slope_deg is not None and slope_deg > DIVE_SLOPE_HOLD_MAX_DEG
                   and alt_m is not None and 30_000.0 <= alt_m <= 250_000.0
                   and (now - self._last_overhead_warn_at) >= 15.0):
                 self._last_overhead_warn_at = now
@@ -494,7 +503,7 @@ class PlanetaryFlightMonitor:
                     WARNING,
                     'planet:overhead',
                 ))
-            elif (not self._in_dive_corridor and verbosity != 'quiet'
+            elif ((guided or not self._in_dive_corridor) and verbosity != 'quiet'
                   and alt_m is not None and alt_m >= 30_000.0
                   and target_dist_km is not None and prev_dist_km is not None
                   and target_dist_km < prev_dist_km and compass_in_front is not False):
@@ -503,7 +512,9 @@ class PlanetaryFlightMonitor:
                         for passed in OC_APPROACH_MILESTONES_KM:
                             if passed >= dm:
                                 self._oc_dist_milestones_hit.add(passed)
-                        if slope_deg is not None and slope_deg >= 24.0:
+                        if guided:
+                            alerts.append((t('{dist}킬로미터', '{dist} kilometers', dist=int(dm)), INFO, 'planet:oc_dist'))
+                        elif slope_deg is not None and slope_deg >= 24.0:
                             alerts.append((
                                 t(
                                     '목표 {dist}킬로미터, 곧 하강 구간입니다, 수평 유지',
@@ -529,7 +540,8 @@ class PlanetaryFlightMonitor:
 
         # 4. Pitch guards during Orbital Cruise & Glide
         if (supercruise or glide_mode) and pitch_deg is not None:
-            if pitch_deg <= -52.0 and (now - self._last_steep_warn_at) >= 6.0:
+            if (pitch_deg <= (STEEP_GLIDE_PITCH_DEG if glide_mode else STEEP_PITCH_DEG) and not (guided and alt_m is not None and alt_m > GUIDED_STEEP_BELOW_M)
+                    and (now - self._last_steep_warn_at) >= 6.0):
                 self._last_steep_warn_at = now
                 if is_inverted:
                     steep_msg = t(

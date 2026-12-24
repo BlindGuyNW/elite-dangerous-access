@@ -9,8 +9,11 @@ from typing import Any
 
 from ..enhanced_beacon import (
     ColliderSoundscapeEngine,
+    PlanetFacts,
+    apply_planet_step,
     ship_angular_speed_deg_s,
 )
+from ..flight_monitor import parse_distance_km
 from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading
 from ..ui import UIProvider
 
@@ -156,6 +159,12 @@ class EnhancedBeaconSyncMixin:
             router = getattr(self, 'enhanced_router', None)
             if router is not None:
                 router.reset()
+            guide = getattr(self, 'planet_guide', None)
+            if guide is not None:
+                guide.reset()
+            self._planet_stage = None
+            self._planet_guiding = False
+            self._planet_texts = []
             countdown = getattr(self, 'turn_countdown', None)
             if countdown is not None:
                 countdown.reset()
@@ -373,9 +382,47 @@ class EnhancedBeaconSyncMixin:
             'dest_bid': getattr(self, '_status_dest_body_id', None),
             'verbosity': getattr(ctrl, 'verbosity', 'normal') if ctrl is not None else 'normal',
             'post_jump_active': bool(pja is not None and pja.active),
+            'planet': self._read_planet_facts(body_name_now) if supercruise_now else None,
         }
         self._cached_enhanced_ctx = ctx
         return ctx
+
+    def _read_planet_facts(self, body_name: Any) -> PlanetFacts | None:
+        """The planet nearby and the destination, as the game reports them. Only for the owner's thread."""
+        radius = getattr(self, '_status_planet_radius_m', None)
+        height = self._read_valid_state('position.altitude')
+        provider = getattr(self, 'provider', None)
+        latest = getattr(provider, 'latest_hud_snapshot', None)
+        hud = latest(max_age_s=2.5) if callable(latest) else None
+        distance_km = parse_distance_km(getattr(hud, 'cruise_distance', None))
+        if radius is None or distance_km is None or not isinstance(height, (int, float)):
+            return None
+        recent_name = getattr(self, '_recent_destination_name', None)
+        name = getattr(hud, 'cruise_name', None) or (recent_name() if callable(recent_name) else None)
+        if isinstance(name, str) and isinstance(body_name, str) and name.strip().casefold() == body_name.strip().casefold():
+            return None  # the planet itself is the destination
+        approach, dest = getattr(self, '_current_approach_body_id', None), getattr(self, '_status_dest_body_id', None)
+        return PlanetFacts(
+            radius, float(height), distance_km * 1000.0, name.strip() if isinstance(name, str) and name.strip() else None,
+            True if approach is not None and approach == dest else None,
+        )
+
+    def _update_planet_guide(self, facts: PlanetFacts | None, compass: Any, radar: Any, now: float) -> Any:
+        """One decision about the planet for this moment, or None. The caller holds ``_enhanced_lock``."""
+        guide = getattr(self, 'planet_guide', None)
+        if guide is None:
+            return None
+        body = getattr(radar, 'primary_body', None) if radar is not None and getattr(radar, 'visible', False) else None
+        usable = (
+            body is not None and not getattr(body, 'is_hazard', False)
+            and compass is not None and getattr(compass, 'active', False)
+            and getattr(compass, 'source', 'compass') == 'compass'
+        )
+        down = (body.x, body.z, body.y) if usable else None  # the scanner has up and forward the other way round
+        step = guide.update(facts, down, tuple(compass.vector) if usable else None, now=now)
+        if step is not None:
+            self.enhanced_router.release_planet()
+        return step
 
     def _evaluate_enhanced_beacon(
         self,
@@ -493,6 +540,7 @@ class EnhancedBeaconSyncMixin:
                     scoop_filter = self._scoop_filter_beacon = ScoopTargetFilter()
                 if scoop_filter is not None:
                     col_snap = scoop_filter.apply(col_snap, scoop_ref, now_m)
+            planet = self._update_planet_guide(ctx.get('planet') if supercruise_now else None, raw_cmp, rad_snap, now_m)
             solution = router.evaluate(
                 raw_cmp,
                 radar_snap=rad_snap,
@@ -510,7 +558,10 @@ class EnhancedBeaconSyncMixin:
                 scooping=scooping_now,
                 heat_pct=fresh_heat,
                 obscured_armed=obscured_now,
+                planet_guided=planet is not None,
             )
+            if planet is not None:
+                solution = apply_planet_step(solution, planet, raw_cmp)
             self._latest_enhanced_solution = solution
             if not is_bg and isinstance(getattr(self, 'state', None), dict):
                 self.state['enhanced_beacon'] = solution.to_record()
@@ -538,11 +589,19 @@ class EnhancedBeaconSyncMixin:
                 heat_pct=fresh_heat,
                 obscured_now=obscured_now,
             )
-            play_clear_chime = bool(solution.path_just_cleared and not preserve_escape_vec)
+            play_clear_chime = bool(
+                (solution.path_just_cleared or (planet is not None and planet.came_into_view)) and not preserve_escape_vec
+            )
             sb = getattr(self, 'spatial_beacon', None)
             beacon_live = bool(sb is not None and sb.enabled)
             # Whether the beacon really leads around the obstacle, so that no second warning is needed.
-            self._beacon_leads_around = bool(beacon_live and solution.detour_active and not preserve_escape_vec)
+            self._beacon_leads_around = bool(
+                beacon_live and (solution.detour_active or solution.planet_stage) and not preserve_escape_vec
+            )
+            self._planet_stage = solution.planet_stage
+            self._planet_guiding = bool(beacon_live and solution.planet_stage and not preserve_escape_vec)
+            if planet is not None and planet.text and self._planet_guiding:
+                self._planet_texts.append((now_m, planet.text))
 
             # 1. Update 3D collider soundscape (muted during normal-space docking computer;
             #    omit hazard_star loop while the safe-direction guide beacon is off so players
@@ -596,7 +655,10 @@ class EnhancedBeaconSyncMixin:
                 if not (combat_mode_now and compass_snap is None):
                     sb.update_compass(
                         effective_cmp,
-                        suppress_lock_chime=(False if preserve_escape_vec else solution.detour_active),
+                        # Around a planet the chime says that the ship is on the right way, as always.
+                        suppress_lock_chime=(
+                            solution.detour_active and solution.planet_stage is None and not preserve_escape_vec
+                        ),
                     )
 
             # 3. Update CompassAlignAssist (preserve interdiction suspension, escape vector, & pure-audio combat)
@@ -626,6 +688,11 @@ class EnhancedBeaconSyncMixin:
                 and not suppress_whispers
                 and (effective_cmp is not None or cd_path_clear)
             ):
+                planet_queue = getattr(self, '_enhanced_speech_queue', None)
+                pending, self._planet_texts = getattr(self, '_planet_texts', []), []
+                for said_at, text in pending:
+                    if planet_queue is not None and now_m - said_at <= 5.0:
+                        planet_queue.put((text, 67, 'beacon:planet'))
                 countdown = getattr(self, 'turn_countdown', None)
                 if countdown is not None:
                     detour_now = False if preserve_escape_vec else solution.detour_active

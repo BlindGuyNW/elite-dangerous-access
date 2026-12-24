@@ -172,7 +172,7 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 ### Stage 4: Planetary Surface Ports (e.g., `Dromi 3 a / Aitkins Hub`)
 1. Lock the surface settlement from Navigation and approach in Supercruise.
-2. In **Orbital Cruise**, fly level using `Left Alt + P` (attitude, altitude, gravity) until the mod announces the **32°–48° descent corridor** below the horizon, then pitch down to descend while keeping pitch gentler than **-52°** (and steeper than **-7°** during Glide).
+2. Turn on the beacon with `Left Alt + C` and follow it. The mod says whether the port is on this side or on the far side of the planet. The beacon leads you around the planet if it must, and then to a point from which the descent has a good angle. At **"Descend now"** it points down to the port. During Glide keep the nose steeper than **-7°** and gentler than **-52°**. `Left Alt + P` reads your altitude and angles.
 3. Follow the **Glide** callouts down to normal space, approach within 7.5 km, request docking in `1` Contacts, and let the Docking Computer land you on the surface pad.
 
 ---

@@ -262,6 +262,11 @@ class PollLoopMixin:
                         self._status_dest_body_id = st_dest['Body']
                     else:
                         self._status_dest_body_id = None
+                    radius = st_payload.get('PlanetRadius')
+                    self._status_planet_radius_m = (
+                        float(radius) if isinstance(radius, (int, float)) and not isinstance(radius, bool) and radius > 0.0
+                        else None
+                    )
                 if source == 'journal' and isinstance(event, dict):
                     ev_kind = event.get('kind')
                     ev_payload = event.get('payload') or {}

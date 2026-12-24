@@ -166,9 +166,9 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
         self.assertFalse(r_win.hold_level)
         self.assertTrue(any('지금 하강 시작' in t and '피치 아래' in t for t, _, _ in r_win.alerts))
 
-        # Pitching too steep (-55 deg) triggers warning
+        # Pitching too steep (-61 deg, in the red range of the game's scale) triggers warning
         r_steep = mon.update(
-            _orb(pitch=-55.0), body_name='Dromi 3 a', altitude_m=50_000.0,
+            _orb(pitch=-61.0), body_name='Dromi 3 a', altitude_m=50_000.0,
             supercruise=True, hud_snap=_hud(cruise_dist='90km'),
             compass_snap=_cmp(in_front=True, el=-40.0), now_mono=22.0,
         )
@@ -392,7 +392,7 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
             )
             self.assertTrue(any('Start descent now!' in t and 'pitch down' in t for t, _, _ in r_dive.alerts))
             r_steep = mon_oc.update(
-                _orb(gravity_g=0.41, pitch=-55.0), body_name='Dromi 3 a', altitude_m=50_000.0,
+                _orb(gravity_g=0.41, pitch=-61.0), body_name='Dromi 3 a', altitude_m=50_000.0,
                 supercruise=True, hud_snap=_hud(cruise_dist='90km'), now_mono=12.0,
             )
             self.assertTrue(any('Descent angle too steep' in t for t, _, _ in r_steep.alerts))
@@ -705,7 +705,7 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                     compass_snap=_cmp(in_front=True, el=-35.0), now_mono=0.0,
                 )
                 r_steep = mon.update(
-                    _orb(pitch=-55.0, roll=-103.0), body_name='Matet 3', altitude_m=50_000.0,
+                    _orb(pitch=-61.0, roll=-103.0), body_name='Matet 3', altitude_m=50_000.0,
                     supercruise=True, hud_snap=_hud(cruise_dist='90km'),
                     compass_snap=_cmp(in_front=True, el=-40.0), now_mono=2.0,
                 )
@@ -716,10 +716,10 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                 # Boundary: |roll| == 90.0 is NOT inverted; |roll| == 90.5 IS inverted
                 mon_b = PlanetaryFlightMonitor()
                 mon_b.update(_orb(pitch=-30.0, roll=90.0), body_name='Matet 3', altitude_m=60_000.0, supercruise=True, now_mono=0.0)
-                r_90 = mon_b.update(_orb(pitch=-55.0, roll=90.0), body_name='Matet 3', altitude_m=50_000.0, supercruise=True, now_mono=1.0)
+                r_90 = mon_b.update(_orb(pitch=-61.0, roll=90.0), body_name='Matet 3', altitude_m=50_000.0, supercruise=True, now_mono=1.0)
                 txt_90 = next(t for t, _, k in r_90.alerts if k == 'planet:too_steep')
                 self.assertNotIn(inv_tok, txt_90.lower())
-                r_905 = mon_b.update(_orb(pitch=-55.0, roll=90.5), body_name='Matet 3', altitude_m=49_000.0, supercruise=True, now_mono=8.0)
+                r_905 = mon_b.update(_orb(pitch=-61.0, roll=90.5), body_name='Matet 3', altitude_m=49_000.0, supercruise=True, now_mono=8.0)
                 txt_905 = next(t for t, _, k in r_905.alerts if k == 'planet:too_steep')
                 self.assertIn(inv_tok, txt_905.lower())
                 self.assertIn(left_tok, txt_905.lower())

@@ -204,6 +204,7 @@ class GuidedBeaconSolution:
     nav_distance_m: float | None = None
     nav_eta_s: float | None = None
     telemetry_source: str = 'hud'
+    planet_stage: str | None = None  # see planet_guide: around, gate, descend or direct
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -222,6 +223,7 @@ class GuidedBeaconSolution:
             'nav_distance_m': round(self.nav_distance_m, 1) if self.nav_distance_m is not None else None,
             'nav_eta_s': round(self.nav_eta_s, 1) if self.nav_eta_s is not None else None,
             'telemetry_source': self.telemetry_source,
+            'planet_stage': self.planet_stage,
         }
 
 

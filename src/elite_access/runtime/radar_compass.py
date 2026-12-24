@@ -629,7 +629,8 @@ class RadarCompassMixin:
             tell = getattr(self.horizon_beacon, 'set_beacon_guiding', None)
             if callable(tell):
                 tell(getattr(getattr(self, 'spatial_beacon', None), 'guiding', False) is True)
-            self.horizon_beacon.update_orbital(snapshot)
+            docking = getattr(self, '_docking_granted_active', False) or getattr(self, '_docking_computer_active', False)
+            self.horizon_beacon.update_orbital(None if docking else snapshot)
         active = bool(snapshot is not None and getattr(snapshot, 'active', False))
         pitch_deg = getattr(snapshot, 'pitch_deg', None) if active else None
         pitch_val = float(pitch_deg) if isinstance(pitch_deg, (int, float)) else None

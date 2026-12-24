@@ -58,7 +58,9 @@ def _detour_prefix(detour_kind: str | None) -> str:
     if detour_kind == 'hazard_star':
         return pick('항성 우회', 'Star detour')
     if detour_kind == 'planet_body':
-        return pick('행성 우회', 'Planet detour')
+        return pick('행성 우회', 'Around the planet')
+    if detour_kind == 'planet_gate':
+        return pick('하강 준비', 'Before the descent')
     if detour_kind == 'normal_obstacle':
         return pick('장애물 우회', 'Obstacle detour')
     return pick('안전 우회', 'Detour')
@@ -93,7 +95,8 @@ def format_turn_directive(
         )
 
     prefix_parts: list[str] = []
-    if detour_active:
+    if detour_active and not (concise and detour_kind in ('planet_body', 'planet_gate')):
+        # The way around a planet is announced once, so the short turn lines need not repeat it.
         prefix_parts.append(_detour_prefix(detour_kind))
     elif not concise and clean_dest:
         prefix_parts.append(str(clean_dest))
@@ -141,6 +144,9 @@ def format_turn_directive(
             core = t('{h} 회전', 'Turn {h}', h=h_part)
         elif v_part:
             core = t('{v} 회전', 'Pitch {v}', v=v_part)
+        elif detour_active and detour_kind in ('planet_body', 'planet_gate'):
+            where = _detour_prefix(detour_kind)
+            return pick(f'{where} 방향 유지', f'Hold course, {where.lower()}')
         elif detour_active:
             return pick(
                 f'{_detour_prefix(detour_kind)} 방향 유지',

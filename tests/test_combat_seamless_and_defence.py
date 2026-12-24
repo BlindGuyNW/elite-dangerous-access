@@ -225,6 +225,7 @@ class SeamlessBeaconAndDefenceFallbackTests(unittest.TestCase):
                     colliders=(),
                     path_just_cleared=True,
                     beacon_duck_scale=1.0,
+                    planet_stage=None,
                     detour_active=False,
                     detour_kind=None,
                     detour_entered=False,

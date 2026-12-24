@@ -19,7 +19,7 @@ from ..attitude_monitor import AttitudeSpeechMonitor
 from ..combat_survival_monitor import CombatSurvivalMonitor
 from ..combat_tactical_monitor import CombatTacticalMonitor
 from ..docking_monitor import ManualDockingMonitor
-from ..enhanced_beacon import EnhancedBeaconRouter, TurnCountdownMonitor
+from ..enhanced_beacon import EnhancedBeaconRouter, PlanetGuide, TurnCountdownMonitor
 from ..flight_monitor import CompassWhisperGate, FlightStateMonitor
 from ..fuel_estimate import FuelBurnEstimator
 from ..i18n import pick
@@ -236,6 +236,11 @@ class ProductWorker(
         self._last_orbital_body_name: str | None = None
         self._current_approach_body_id: int | None = None
         self._status_dest_body_id: int | None = None
+        self._status_planet_radius_m: float | None = None
+        self.planet_guide = PlanetGuide()
+        self._planet_stage: str | None = None
+        self._planet_guiding = False
+        self._planet_texts: list[tuple[float, str]] = []
         self._last_generic_hud_message: str | None = None
         self._prev_fsd_jump_flag = False
         self._hyperspace_jump_in_progress = False

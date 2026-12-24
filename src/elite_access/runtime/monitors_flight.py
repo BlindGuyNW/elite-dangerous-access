@@ -9,6 +9,7 @@ from ..fuel_estimate import format_fuel_runtime
 from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick
 from ..post_jump_avoidance import parse_heat_percent
+from ..planetary_monitor import CRITICAL
 from ..proximity_beacon import ProximityAudioBeacon
 from ..ui import UIProvider
 
@@ -307,6 +308,9 @@ class FlightMonitorsMixin:
             proximity_active=prox_now,
             recent_impact=impact_now,
         )
+        if getattr(self, '_planet_guiding', False) and self._planet_stage in ('around', 'gate'):
+            # On the way around a planet the distance may grow, and that is right.
+            alerts = [a for a in alerts if a[2] != 'flight:sc_receding']
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
         speed_ms = None
         raw_spd = getattr(latest, 'speed_text', None)
@@ -403,6 +407,11 @@ class FlightMonitorsMixin:
         )
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
 
+        # Once docking is granted, only the docking guidance speaks. A pilot who docks by hand still hears the
+        # warnings about hitting the ground, and a docking computer needs none.
+        docking_computer = bool(getattr(self, '_docking_computer_active', False))
+        docking_now = docking_computer or bool(getattr(self, '_docking_granted_active', False))
+        guided_stage = self._planet_stage if getattr(self, '_planet_guiding', False) else None
         latest_by_key: dict[str, tuple[str, int, str]] = {}
         planet_alerts: list[tuple[str, int, str]] = []
         fire_terrain_chime = False
@@ -431,7 +440,7 @@ class FlightMonitorsMixin:
             # The fork's owner wants nose, roll and heading quiet near planets (2026-12-23). Left Alt+P reads
             # them. 'quiet' leaves only the lines about the ship being upside down and upright again.
             alerts = self.attitude_monitor.update(snap, docked=docked_now, landed=landed_now, verbosity='quiet')
-            if not beacon_combat_tracking:
+            if not beacon_combat_tracking and not docking_now:
                 for text, prio, key in alerts:
                     latest_by_key[key] = (text, prio, key)
             cue_res = self.planetary_monitor.update(
@@ -447,10 +456,11 @@ class FlightMonitorsMixin:
                 landing_gear=landing_gear_now,
                 hud_snap=hud_snap,
                 compass_snap=compass_snap,
+                guided_stage=guided_stage,
                 verbosity=verbosity,
             )
             self._orbital_hold_level = cue_res.hold_level
-            if cue_res.terrain_ready_chime:
+            if cue_res.terrain_ready_chime and not docking_now:
                 fire_terrain_chime = True
             for text, prio, key in cue_res.alerts:
                 latest_by_key[key] = (text, prio, key)
@@ -470,6 +480,7 @@ class FlightMonitorsMixin:
                 landing_gear=landing_gear_now,
                 hud_snap=hud_snap,
                 compass_snap=compass_snap,
+                guided_stage=guided_stage,
                 verbosity=verbosity,
             )
             self._orbital_hold_level = cue_res.hold_level
@@ -477,6 +488,12 @@ class FlightMonitorsMixin:
                 latest_by_key[key] = (text, prio, key)
                 planet_alerts.append((text, prio, key))
 
+        if docking_now:
+            latest_by_key = {
+                k: v for k, v in latest_by_key.items() if v[1] >= CRITICAL and not docking_computer
+            }
+        if guided_stage is not None:
+            self._orbital_hold_level = False  # the guide decides when to go down
         if self._orbital_hold_level != prev_hold_level and self.compass_align is not None:
             self.compass_align.update_context(orbital_hold_level=self._orbital_hold_level)
 

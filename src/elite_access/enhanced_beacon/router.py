@@ -42,6 +42,12 @@ class EnhancedBeaconRouter:
         self._last_compass_key: tuple[str, str] | None = None
         self._star_latched: bool = False
 
+    def release_planet(self) -> None:
+        """Forget a way around a planet without a "path clear", because the planet guide takes over."""
+        if self._detour_kind == 'planet_body':
+            self._detour_active = False
+            self._detour_kind = self._clear_since_mono = self._side_bias = self._smoothed_vec = None
+
     def _extract_supercruise_colliders(
         self,
         radar_snap: Any,
@@ -57,6 +63,7 @@ class EnhancedBeaconRouter:
         obscured_armed: bool,
         dest_vec: tuple[float, float, float] | None,
         now_mono: float,
+        planet_guided: bool = False,
     ) -> list[ColliderPoint]:
         if radar_snap is None or not getattr(radar_snap, 'visible', False):
             self._prev_primary_dist = None
@@ -163,6 +170,8 @@ class EnhancedBeaconRouter:
             if ang_rad_deg < 6.0 and (is_hazard or primary_emergency):
                 ang_rad_deg = 6.0
 
+            if planet_guided and sp is primary and kind == 'planet_body':
+                continue  # the planet guide decides about this one
             # If landing on this planet and target is in front, do not treat destination planet as repulsive.
             if kind == 'planet_body' and suppress_planet_body and not obscured_armed and not impact:
                 if dest_vec is None or _dot3(dest_vec, pos_unit) > 0.35:
@@ -367,6 +376,7 @@ class EnhancedBeaconRouter:
         scooping: bool = False,
         heat_pct: float | None = None,
         obscured_armed: bool = False,
+        planet_guided: bool = False,
         now_mono: float | None = None,
     ) -> GuidedBeaconSolution:
         """Compute live 3D collider soundscape points and speed/TTC-scaled safe guide vector."""
@@ -427,6 +437,7 @@ class EnhancedBeaconRouter:
                 obscured_armed=obscured_armed,
                 dest_vec=dest_vec,
                 now_mono=now,
+                planet_guided=planet_guided,
             )
         else:
             self._star_latched = False
