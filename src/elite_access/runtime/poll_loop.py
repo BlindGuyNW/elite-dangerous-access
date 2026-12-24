@@ -431,9 +431,12 @@ class PollLoopMixin:
                                 self.proximity_beacon.update_proximity(0, impact=False, suppressed=True)
                             if ev_kind == 'Docked':
                                 self.ship_computer_monitor.clear_runtime_faults()
-                        if ev_kind in ('FSDJump', 'Docked', 'LeaveBody'):
+                        if ev_kind == 'LeaveBody':  # still near the planet, so what was said about it stays said
+                            self.planetary_monitor.leave_orbit()
+                        elif ev_kind in ('FSDJump', 'Docked'):
                             self.attitude_monitor.reset()
                             self.planetary_monitor.reset()
+                        if ev_kind in ('FSDJump', 'Docked', 'LeaveBody'):
                             self._orbital_hud_live = False
                             self._last_orbital_pitch_deg = None
                             self._orbital_hold_level = False

@@ -34,6 +34,8 @@ CLIMB_MILESTONES_M = (500.0, 1000.0, 1500.0)
 OC_APPROACH_MILESTONES_KM = (400.0, 300.0, 200.0, 150.0, 100.0)
 GLIDE_MILESTONES_M = (20000.0, 10000.0, 5000.0)
 GLIDE_MILESTONE_LATE_M = 2500.0  # a second of glide. A height passed longer ago is old news
+DROP_LINE_M = 30_000.0  # only while the game's own DRP mark is unknown
+NEAR_DROP_LINE_M = 15_000.0  # our own choice: warn this far above the drop line while sinking
 GPWS_LANDING_THRESHOLDS_M = (200.0, 100.0, 50.0, 30.0, 20.0, 10.0, 5.0, 2.0)
 GPWS_CRUISE_THRESHOLDS_M = (500.0, 200.0, 100.0, 50.0)
 
@@ -63,6 +65,29 @@ def compute_glide_slope_deg(altitude_m: float | None, target_dist_km: float | No
         return None
     ratio = min(1.0, max(0.0, alt_km / target_dist_km))
     return math.degrees(math.asin(ratio))
+
+
+def game_lines_m(snap: Any | None) -> dict[str, float]:
+    """The heights of the marks on the game's altimeter by their own names: OC for orbital cruise, DRP for the drop line.
+
+    The altimeter gives its marks and the ship as a share of the same scale. Both flights of 2026-12-23 gave
+    about 700 and 25 kilometres on Dromi 3 a, where the journal's ApproachBody and LeaveBody came at 700.
+    """
+    ratio = getattr(snap, 'altitude_ratio', None)
+    height_km = parse_distance_km(getattr(snap, 'altitude_text', None))
+    if height_km is None or ratio is None or not 0.005 <= ratio <= 1.0:
+        return {}
+    marks = ((getattr(snap, f'marker_{end}_text', None), getattr(snap, f'marker_{end}_ratio', None)) for end in ('low', 'high'))
+    return {name: share * height_km * 1000.0 / ratio for name, share in marks if name in ('OC', 'DRP') and share}
+
+
+def line_height_text(metres: float) -> str:
+    """The height of a line in round numbers, because the altimeter's text has only three digits."""
+    km = metres / 1000.0
+    if km < 100.0:
+        return t('{v}킬로미터', '{v} kilometers', v=round(km))
+    km = 50 * round(km / 50.0)
+    return t('{v}킬로미터', '{v} kilometers', v=km) if km < 1000 else t('{v:g}메가미터', '{v:g} megameters', v=km / 1000.0)
 
 
 def says_glide(snap: Any | None) -> bool:
@@ -154,6 +179,11 @@ class PlanetaryFlightMonitor:
 
     def reset(self) -> None:
         self._gravity_announced_body: str | None = None
+        self.lines_m: dict[str, float] = {}
+        self._reset_flight_state()
+
+    def leave_orbit(self) -> None:
+        """The ship climbs out of orbital cruise, still near the same planet."""
         self._reset_flight_state()
 
     def _reset_flight_state(self) -> None:
@@ -169,6 +199,7 @@ class PlanetaryFlightMonitor:
         self._climb_milestones_hit: set[float] = set()
         self._oc_dist_milestones_hit: set[float] = set()
         self._drp_climb_announced = False
+        self._near_drop_said = False
         self._oc_100k_announced = False
         self._in_dive_corridor = False
         self._last_dive_announce_at = -999.0
@@ -215,6 +246,7 @@ class PlanetaryFlightMonitor:
         landing_gear: bool = False,
         guided_stage: str | None = None,
         destination_in_view: bool = False,
+        destination_here: bool = False,
         hud_snap: Any | None = None,
         compass_snap: Any | None = None,
         verbosity: str = 'normal',
@@ -234,6 +266,8 @@ class PlanetaryFlightMonitor:
         now = time.monotonic() if now_mono is None else float(now_mono)
         alerts: list[tuple[str, int, str]] = []
         terrain_chime = False
+        self.lines_m.update(game_lines_m(orbital_snap))
+        drop_line = self.lines_m.get('DRP', DROP_LINE_M)
 
         if orbital_active:
             pitch_deg = getattr(orbital_snap, 'pitch_deg', None)
@@ -338,7 +372,7 @@ class PlanetaryFlightMonitor:
                 for m in CLIMB_MILESTONES_M:
                     if alt_m >= m:
                         self._climb_milestones_hit.add(m)
-                if supercruise and alt_m >= 30_000.0:
+                if supercruise and alt_m >= drop_line:
                     self._drp_climb_announced = True
                 if supercruise and alt_m >= 100_000.0:
                     self._oc_100k_announced = True
@@ -366,7 +400,8 @@ class PlanetaryFlightMonitor:
 
         # Mode transition resets
         if supercruise and not prev_sc:
-            self._drp_climb_announced = bool(alt_m is not None and alt_m >= 30_000.0)
+            self._drp_climb_announced = bool(alt_m is not None and alt_m >= drop_line)
+            self._near_drop_said = False
             self._oc_100k_announced = bool(alt_m is not None and alt_m >= 100_000.0)
             self._in_dive_corridor = False
             self._oc_dist_milestones_hit.clear()
@@ -462,8 +497,18 @@ class PlanetaryFlightMonitor:
             hold_level = bool(target_dist_km is not None and not self._in_dive_corridor)
             far_target = (target_dist_km is None or (slope_deg is None or slope_deg < 28.0))
             if alt_m is not None:
-                # Climbing out from planet: warn if leveling off too early below 35km DRP!
-                if (far_target and guided_stage != 'descend' and alt_m < 35_000.0 and pitch_deg is not None and pitch_deg < 15.0
+                # Sinking towards the line where orbital cruise ends, without the guide leading down
+                if alt_m > drop_line + 2.0 * NEAR_DROP_LINE_M:
+                    self._near_drop_said = False
+                elif (not self._near_drop_said and guided_stage not in ('descend', 'gate')
+                        and prev_alt is not None and drop_line < alt_m < min(prev_alt, drop_line + NEAR_DROP_LINE_M)):
+                    self._near_drop_said = True
+                    self._last_low_oc_warn_at = now
+                    alerts.append((
+                        t('이탈선에 가까움, {line}', 'Close to the drop line, {line}', line=line_height_text(drop_line)),
+                        WARNING, 'planet:near_drop_line'))
+                # Climbing out from planet: warn if leveling off too early, below or little above the drop line
+                if (far_target and guided_stage != 'descend' and alt_m < drop_line + 5_000.0 and pitch_deg is not None and pitch_deg < 15.0
                         and (now - self._last_low_oc_warn_at) >= 12.0):
                     self._last_low_oc_warn_at = now
                     alt_km = max(1, int(round(alt_m / 1000.0)))
@@ -475,25 +520,22 @@ class PlanetaryFlightMonitor:
                         )
                     else:
                         climb_msg = t(
-                            '고도 아직 {km}킬로미터입니다. 이탈선 위 100킬로미터까지 기수를 위로 유지하세요',
-                            'Altitude still {km} kilometers. Keep pitching up to 100 kilometers above drop line',
-                            km=alt_km,
+                            '고도 아직 {km}킬로미터, 이탈선 {line}. 기수를 위로 유지하세요',
+                            'Altitude still {km} kilometers, drop line at {line}. Keep pitching up',
+                            km=alt_km, line=line_height_text(drop_line),
                         )
                     alerts.append((climb_msg, WARNING, 'planet:climb_hold'))
-                # Crossing DRP 30km upward while climbing out
-                if (verbosity != 'quiet' and not guided and far_target and not self._drp_climb_announced
-                        and prev_alt is not None and prev_alt < 30_000.0 <= alt_m):
+                # Climbing past the drop line, wherever the ship is going
+                if (verbosity != 'quiet' and guided_stage != 'descend' and not self._drp_climb_announced
+                        and prev_alt is not None and prev_alt < drop_line <= alt_m):
                     self._drp_climb_announced = True
                     alerts.append((
-                        pick(
-                            '이탈선 30킬로미터 통과, 100킬로미터까지 계속 상승하세요',
-                            'Passed 30 kilometer drop line, keep climbing to 100 kilometers',
-                        ),
+                        t('이탈선 통과, {line}', 'Passed the drop line, {line}', line=line_height_text(drop_line)),
                         INFO,
                         'planet:drp_climb',
                     ))
-                # Crossing 100km safe Orbital Cruise altitude upward
-                if (not guided and not self._oc_100k_announced
+                # High enough to fly level to another port on the same planet. On the way out it would be wrong advice.
+                if (destination_here and not guided and not self._oc_100k_announced
                         and prev_alt is not None and prev_alt < 100_000.0 <= alt_m):
                     self._oc_100k_announced = True
                     alerts.append((

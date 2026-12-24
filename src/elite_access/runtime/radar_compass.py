@@ -1,7 +1,7 @@
 """Live 3D radar-to-compass synthesis and provider telemetry sample callbacks."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import is_dataclass, replace
 import math
 import threading
 import time
@@ -17,6 +17,7 @@ from ..combat_audio import compute_crosshair_state, compute_lock_pan
 from ..combat_tactical_monitor import TAIL_ASPECT_DEG
 from ..destination import current_destination
 from ..i18n import pick
+from ..scanner_attitude import SCANNER_FRESH_S, attitude_from_scanner
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
 
@@ -736,6 +737,17 @@ class RadarCompassMixin:
         if (time.monotonic() - ts) > max_age_s:
             return None
         return float(val)
+
+    def _with_scanner_attitude(self, snapshot, supercruise: bool):
+        """Fill in nose and tilt from the scanner while the game hides its own scale, above orbital cruise."""
+        if (
+            not supercruise or not is_dataclass(snapshot) or not snapshot.active
+            or snapshot.pitch_deg is not None or snapshot.roll_deg is not None
+            or time.monotonic() - float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0) > SCANNER_FRESH_S
+        ):
+            return snapshot
+        attitude = attitude_from_scanner(getattr(self, '_latest_radar_snap', None))
+        return snapshot if attitude is None else replace(snapshot, pitch_deg=attitude[0], roll_deg=attitude[1])
 
     def _latest_orbital_snapshot(self):
         if isinstance(self.provider, UIProvider):

@@ -395,6 +395,12 @@ class HotkeysMixin:
         heading_deg = _val('position.heading')
         mass_locked = _val('flight.mass_locked') is True
         supercruise, glide_mode, _leaving = self._flight_mode()
+        above_orbital_cruise = bool(
+            supercruise and not glide_mode and snap is not None and getattr(snap, 'active', False)
+            and getattr(snap, 'pitch_deg', None) is None and getattr(snap, 'roll_deg', None) is None)
+        add_scanner = getattr(self, '_with_scanner_attitude', None)
+        if above_orbital_cruise and callable(add_scanner):
+            snap = add_scanner(snap, supercruise)
         text = format_orbital_hud(
             snap,
             body_name=body_name if isinstance(body_name, str) else None,
@@ -403,6 +409,7 @@ class HotkeysMixin:
             mass_locked=mass_locked,
             glide_mode=glide_mode,
             supercruise=supercruise,
+            above_orbital_cruise=above_orbital_cruise,
         )
         msg = self.engine.make_message(text, 55, f'hud:planetary_status:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])

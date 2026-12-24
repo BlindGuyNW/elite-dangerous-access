@@ -417,6 +417,8 @@ class FlightMonitorsMixin:
         docking_now = docking_computer or bool(getattr(self, '_docking_granted_active', False))
         guided_stage = self._planet_stage if getattr(self, '_planet_guiding', False) else None
         destination_in_view = getattr(self, '_planet_stage', None) not in (None, 'around')
+        planet_id = getattr(self, '_current_approach_body_id', None)
+        destination_here = planet_id is not None and planet_id == getattr(self, '_status_dest_body_id', None)
         latest_by_key: dict[str, tuple[str, int, str]] = {}
         planet_alerts: list[tuple[str, int, str]] = []
         fire_terrain_chime = False
@@ -444,7 +446,9 @@ class FlightMonitorsMixin:
             processed_any_sample = True
             # The fork's owner wants nose, roll and heading quiet near planets (2026-12-23). Left Alt+P reads
             # them. 'quiet' leaves only the lines about the ship being upside down and upright again.
-            alerts = self.attitude_monitor.update(snap, docked=docked_now, landed=landed_now, verbosity='quiet')
+            add_scanner = getattr(self, '_with_scanner_attitude', None)
+            seen = add_scanner(snap, supercruise_now) if callable(add_scanner) else snap
+            alerts = self.attitude_monitor.update(seen, docked=docked_now, landed=landed_now, verbosity='quiet')
             if not beacon_combat_tracking and not docking_now:
                 for text, prio, key in alerts:
                     latest_by_key[key] = (text, prio, key)
@@ -463,6 +467,7 @@ class FlightMonitorsMixin:
                 compass_snap=compass_snap,
                 guided_stage=guided_stage,
                 destination_in_view=destination_in_view,
+                destination_here=destination_here,
                 verbosity=verbosity,
             )
             self._orbital_hold_level = cue_res.hold_level
@@ -488,6 +493,7 @@ class FlightMonitorsMixin:
                 compass_snap=compass_snap,
                 guided_stage=guided_stage,
                 destination_in_view=destination_in_view,
+                destination_here=destination_here,
                 verbosity=verbosity,
             )
             self._orbital_hold_level = cue_res.hold_level
@@ -501,6 +507,10 @@ class FlightMonitorsMixin:
         if not getattr(self, '_glide_confirmed', True):
             latest_by_key.pop('planet:glide_complete', None)
             latest_by_key.pop('planet:glide_early_end', None)
+        feedback = getattr(self.controller, '_ship_feedback', None)
+        line = getattr(self.planetary_monitor, 'lines_m', {}).get('OC')
+        if feedback is not None and line is not None and body_name:
+            feedback.orbital_line = (body_name, line)
         if docking_now:
             latest_by_key = {
                 k: v for k, v in latest_by_key.items() if v[1] >= CRITICAL and not docking_computer

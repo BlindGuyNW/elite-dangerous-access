@@ -78,7 +78,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 7. `Left Alt + R`: Current system, fuel %, next jump on your route (including whether the star is scoopable), and any FSD blockers (landing gear, cargo scoop, hardpoints, mass-lock, cooldown).
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.
 9. `Left Alt + O`: Active objectives and mission prompts.
-10. `Left Alt + P`: How the ship is near a planet: altitude, nose, tilt of the wings, landing guide, heading, and gravity. The nose is given in degrees above or below the horizon, which means the same whether the ship is upright or upside down. The game shows nose and tilt only once orbital cruise has begun, so higher up you hear "nose and tilt not shown yet". Nose, tilt, and heading are not spoken by themselves. Only being upside down is.
+10. `Left Alt + P`: How the ship is near a planet: altitude, nose, tilt of the wings, landing guide, heading, and gravity. The nose is given in degrees above or below the horizon, which means the same whether the ship is upright or upside down. Above orbital cruise the game hides both, so the mod works them out from where the scanner shows the planet. With the nose steeper than 70 degrees you hear "tilt not clear", and "nose and tilt not shown yet" when the scanner gives nothing. Nose, tilt, and heading are not spoken by themselves. Only being upside down is.
 11. `Left Alt + A`: Toggle the horizon sounds near a planet: a tone while the ship is upside down, and a chime when it is level again.
 12. `Left Alt + L`: Manual landing-pad alignment status (inside stations and on exterior pads once docking is granted).
 13. `Left Alt + T`: Target (name, distance, and shields, hull and subsystem for a ship) and weapon/hardpoint/fire-group status.
@@ -171,6 +171,9 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 8. You can double-check your hold in `4` Internal Panel -> **Inventory** -> **Cargo** (each row reads item name, tons, average price, and `Mission` tag—matching mission items are numbered `1st`, `2nd`, `3rd`). Return to the station and turn in your completed missions.
 
 ### Stage 4: Planetary Surface Ports (e.g., `Dromi 3 a / Aitkins Hub`)
+
+Two lines around a planet matter, and each planet has its own heights. On Dromi 3 a, orbital cruise begins at about 700 kilometers and the drop line is at about 25. Orbital cruise is a slower kind of supercruise. Below the drop line the ship glides if the nose is at a good angle, and otherwise drops to normal flight. The mod says "Entering orbital cruise", "Leaving orbital cruise" and "Passed the drop line" with the height of the line, and "Close to the drop line" when you sink towards it without the beacon leading you down.
+
 1. Lock the surface settlement from Navigation and approach in Supercruise.
 2. Follow the beacon (`Left Alt + C` if you switched it off). The mod says whether the port is on this side or on the far side of the planet. The beacon leads you around the planet if it must, and then to a point from which the descent has a good angle. At **"Descend now"** it points down to the port. If you hear **"Ship inverted"**, roll the way it says until the tone stops, because upside down the beacon's "up" leads towards the ground. During Glide keep the nose between 7 and 57 degrees below the horizon. `Left Alt + P` reads your altitude and angles.
 3. At **"Glide complete"** the mod says how far the port is and where your nose points. Bring the nose up to about level, approach within 7.5 km if you are farther away, request docking in `1` Contacts, and let the Docking Computer land you on the surface pad.

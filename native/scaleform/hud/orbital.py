@@ -267,6 +267,8 @@ def read_orbital_hud(
     altitude_ratio: float | None = None
     marker_low_text: str | None = None
     marker_high_text: str | None = None
+    marker_low_ratio: float | None = None
+    marker_high_ratio: float | None = None
     gravity_g: float | None = None
     landing_guide_shown = False
     landing_guide_state = 0
@@ -284,6 +286,7 @@ def read_orbital_hud(
         nonlocal active, pitch_deg, roll_deg, raw_rot_deg, heading_deg
         nonlocal pitch_sweet_min, pitch_sweet_max, pitch_danger_min, pitch_danger_max
         nonlocal altitude_text, altitude_ratio, marker_low_text, marker_high_text, gravity_g
+        nonlocal marker_low_ratio, marker_high_ratio
         nonlocal landing_guide_shown, landing_guide_state, suitable_terrain, landing_locked
         nonlocal pitch_lock_ratio, roll_lock_ratio, landing_feedback
         nonlocal rate_of_descent_shown, rate_of_descent_danger
@@ -370,14 +373,20 @@ def read_orbital_hud(
             alt_ref = root_refs.get('altimeter')
             if alt_ref is not None and alt_ref.get('own_visible') is not False:
                 alt_vals = _batch_fields(
-                    graph, alt_ref, (('_shown', 'boolean'), ('_altitude', 'number')), cache,
-                    single_fn=_read_field_fast, number_fn=_read_number_field,
+                    graph, alt_ref,
+                    (('_shown', 'boolean'), ('_altitude', 'number'),
+                     ('_minorIndicatorPosition0', 'number'), ('_minorIndicatorPosition1', 'number')),
+                    cache, single_fn=_read_field_fast, number_fn=_read_number_field,
                 )
                 alt_shown = (alt_vals.get('_shown') is not False)
                 if alt_shown:
                     alt_r = alt_vals.get('_altitude')
                     if isinstance(alt_r, (int, float)) and math.isfinite(alt_r):
-                        altitude_ratio = round(float(alt_r), 4)
+                        altitude_ratio = round(float(alt_r), 6)
+                    # Where the two marks sit on the same scale, for example OC and DRP in orbital cruise
+                    marker_low_ratio, marker_high_ratio = (
+                        round(float(v), 6) if isinstance(v, (int, float)) and math.isfinite(v) and 0.0 < v <= 1.0 else None
+                        for v in (alt_vals.get('_minorIndicatorPosition0'), alt_vals.get('_minorIndicatorPosition1')))
                     alt_refs = _batch_refs(
                         graph, alt_ref,
                         ('indicator', 'indicatorMinor0', 'indicatorMinor1', 'locationInfo'),
@@ -573,6 +582,8 @@ def read_orbital_hud(
         altitude_ratio=altitude_ratio,
         marker_low_text=marker_low_text,
         marker_high_text=marker_high_text,
+        marker_low_ratio=marker_low_ratio,
+        marker_high_ratio=marker_high_ratio,
         gravity_g=gravity_g,
         landing_guide_shown=landing_guide_shown,
         landing_guide_state=landing_guide_state,
@@ -667,8 +678,12 @@ def format_orbital_hud(
     mass_locked: bool | None = None,
     glide_mode: bool = False,
     supercruise: bool = False,
+    above_orbital_cruise: bool | None = None,
 ) -> str:
-    """What the ship is doing near a planet, for Left Alt+P. The most useful parts come first."""
+    """What the ship is doing near a planet, for Left Alt+P. The most useful parts come first.
+
+    ``above_orbital_cruise`` says that nose and tilt in ``snap`` do not come from the game's own scale.
+    """
     has_alt = isinstance(altitude_m, (int, float)) and math.isfinite(altitude_m)
     live = snap is not None and snap.active
     if not live and not has_alt:
@@ -676,7 +691,9 @@ def format_orbital_hud(
         return f'{body_name}, {inactive_msg}' if body_name else inactive_msg
 
     # The game shows the angle scale only once orbital cruise has begun.
-    above_orbital_cruise = bool(supercruise and not glide_mode and live and snap.pitch_deg is None and snap.roll_deg is None)
+    if above_orbital_cruise is None:
+        above_orbital_cruise = bool(
+            supercruise and not glide_mode and live and snap.pitch_deg is None and snap.roll_deg is None)
     parts: list[str | None] = []
     if live and snap.altitude_text:
         parts.append(_spoken_altitude(snap.altitude_text))
@@ -685,8 +702,10 @@ def format_orbital_hud(
 
     if live:
         parts += [format_pitch_korean(snap.pitch_deg), format_roll_korean(snap.roll_deg)]
-        if above_orbital_cruise:
+        if above_orbital_cruise and snap.pitch_deg is None:
             parts.append(_pick('기수와 기울기 아직 표시 안 됨', 'nose and tilt not shown yet'))
+        elif above_orbital_cruise and snap.roll_deg is None:
+            parts.append(_pick('기울기 불분명', 'tilt not clear'))
         if snap.landing_guide_shown:
             parts.append(_landing_guide_text(snap))
     elif snap is None:

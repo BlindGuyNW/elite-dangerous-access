@@ -506,6 +506,8 @@ class OrbitalHudSnapshot:
     altitude_ratio: float | None = None
     marker_low_text: str | None = None
     marker_high_text: str | None = None
+    marker_low_ratio: float | None = None
+    marker_high_ratio: float | None = None
     gravity_g: float | None = None
     landing_guide_shown: bool = False
     landing_guide_state: int = 0
@@ -535,6 +537,8 @@ class OrbitalHudSnapshot:
             'altitude_ratio': self.altitude_ratio,
             'marker_low_text': self.marker_low_text,
             'marker_high_text': self.marker_high_text,
+            'marker_low_ratio': self.marker_low_ratio,
+            'marker_high_ratio': self.marker_high_ratio,
             'gravity_g': self.gravity_g,
             'landing_guide_shown': self.landing_guide_shown,
             'landing_guide_state': self.landing_guide_state,

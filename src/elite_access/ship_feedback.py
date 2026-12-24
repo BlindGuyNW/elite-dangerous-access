@@ -13,6 +13,7 @@ from typing import Any, Mapping
 from .accessibility import AccessibilityEngine, FOCUS, INFO, WARNING
 from .dashboard import SCOOPABLE_STAR_CLASSES, find_module_issues, format_module_label
 from .i18n import format_credits, format_tons, pick, plural_en, t
+from .planetary_monitor import line_height_text
 from .post_jump_avoidance_helpers import format_post_jump_arrival_lead
 from .protocol import Observation, SpeechMessage
 from .state_catalog import state_entry_value
@@ -280,6 +281,13 @@ class ShipOperationFeedback:
         if btype == 'Planet' and not in_glide and not in_planetary_descent:
             return True
         return False
+
+    def _orbital_line_text(self, body: str) -> str:
+        """The height of the game's OC mark, if the altimeter of this very planet has been read."""
+        planet, metres = getattr(self, 'orbital_line', None) or (None, None)
+        if metres is None or not isinstance(planet, str) or planet.casefold() != body.strip().casefold():
+            return ''
+        return f', {line_height_text(metres)}'
 
     def _current_fuel_percent(self) -> int | None:
         fuel_e = self.engine.read_state('fuel.main')
@@ -1271,8 +1279,9 @@ class ShipOperationFeedback:
             body = data.get('Body')
             if isinstance(body, str) and body.strip():
                 messages.append(self.engine.make_message(
-                    t('{body} 궤도 진입', 'Approaching {body} orbit', body=body.strip()),
-                    INFO, 'ship:approach_body', scope='journal_event',
+                    t('{body} 궤도 크루즈 진입{line}', 'Entering orbital cruise, {body}{line}', body=body.strip(),
+                      line=self._orbital_line_text(body)),
+                    FOCUS, 'ship:approach_body', scope='journal_event',
                 ))
         elif event == 'LeaveBody':
             self._clear_settlement_arm()
@@ -1280,8 +1289,8 @@ class ShipOperationFeedback:
                 body = data.get('Body')
                 if isinstance(body, str) and body.strip():
                     messages.append(self.engine.make_message(
-                        t('{body} 궤도 이탈', 'Leaving {body} orbit', body=body.strip()),
-                        INFO, 'ship:leave_body', scope='journal_event',
+                        t('궤도 크루즈 이탈{line}', 'Leaving orbital cruise{line}', line=self._orbital_line_text(body)),
+                        FOCUS, 'ship:leave_body', scope='journal_event',
                     ))
         elif event == 'ApproachSettlement':
             ts = str(data.get('timestamp') or '')

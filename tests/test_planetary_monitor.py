@@ -133,19 +133,19 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
             _orb(pitch=5.0), body_name='Dromi 3 a', altitude_m=18_000.0,
             supercruise=True, hud_snap=_hud(cruise_dist='3.85Mm'), now_mono=2.0,
         )
-        self.assertTrue(any('고도 아직 18킬로미터' in t and '100킬로미터' in t for t, _, _ in r_low.alerts))
+        self.assertTrue(any('고도 아직 18킬로미터' in t and '이탈선 30킬로미터' in t for t, _, _ in r_low.alerts))
 
         # Climbing past 30km DRP line
         r_drp = mon.update(
             _orb(pitch=30.0), body_name='Dromi 3 a', altitude_m=32_000.0,
             supercruise=True, hud_snap=_hud(cruise_dist='3.80Mm'), now_mono=5.0,
         )
-        self.assertTrue(any('이탈선 30킬로미터 통과' in t for t, _, _ in r_drp.alerts))
+        self.assertTrue(any('이탈선 통과, 30킬로미터' in t for t, _, _ in r_drp.alerts))
 
         # Climbing past 100km safe band
         r_100 = mon.update(
             _orb(pitch=25.0), body_name='Dromi 3 a', altitude_m=105_000.0,
-            supercruise=True, hud_snap=_hud(cruise_dist='3.60Mm'), now_mono=8.0,
+            supercruise=True, destination_here=True, hud_snap=_hud(cruise_dist='3.60Mm'), now_mono=8.0,
         )
         self.assertTrue(any('고도 100킬로미터 궤도 진입 완료' in t for t, _, _ in r_100.alerts))
 
@@ -379,10 +379,10 @@ class PlanetaryFlightMonitorTests(unittest.TestCase):
                 _orb(gravity_g=0.41, pitch=30.0), body_name='Dromi 3 a', altitude_m=32_000.0,
                 supercruise=True, hud_snap=_hud(cruise_dist='3.80Mm'), now_mono=3.0,
             )
-            self.assertTrue(any('Passed 30 kilometer drop line' in t for t, _, _ in r_drp.alerts))
+            self.assertTrue(any('Passed the drop line, 30 kilometers' in t for t, _, _ in r_drp.alerts))
             r_100 = mon_oc.update(
                 _orb(gravity_g=0.41, pitch=25.0), body_name='Dromi 3 a', altitude_m=105_000.0,
-                supercruise=True, hud_snap=_hud(cruise_dist='3.60Mm'), now_mono=6.0,
+                supercruise=True, destination_here=True, hud_snap=_hud(cruise_dist='3.60Mm'), now_mono=6.0,
             )
             self.assertTrue(any('Reached 100 kilometer orbital altitude' in t for t, _, _ in r_100.alerts))
             r_dive = mon_oc.update(
