@@ -67,6 +67,9 @@ class LineTests(unittest.TestCase):
         self.assertEqual([s for s in self._fly((120, 60, 38, 34, 30), pitch=-30.0, guided_stage='descend') if 'drop line' in s], [])
         self.assertEqual(self._fly((120, 38, 34, 60, 38), pitch=20.0).count('Close to the drop line, 25 kilometers'), 2)
 
+    def test_nose_down_below_the_line_is_never_a_glide(self):
+        self.assertTrue(any('Keep pitching up' in s for s in self._fly((12, 10), pitch=-20.0)))
+
     def test_too_flat_while_low_still_says_to_pitch_up(self):
         self.assertIn('Altitude still 12 kilometers, drop line at 25 kilometers. Keep pitching up', self._fly((10, 12), pitch=5.0))
 

@@ -522,11 +522,13 @@ class PlanetaryFlightMonitor:
             hold_level = bool(target_dist_km is not None and not self._in_dive_corridor)
             far_target = (target_dist_km is None or (slope_deg is None or slope_deg < 28.0))
             if alt_m is not None:
+                glide_ahead = (alt_m > drop_line and pitch_deg is not None
+                               and GLIDE_NOSE_DEG[0] <= pitch_deg <= GLIDE_NOSE_DEG[1])
                 # Sinking towards the line where orbital cruise ends, with a nose at which no glide would begin
                 if alt_m > drop_line + 2.0 * NEAR_DROP_LINE_M:
                     self._near_drop_said = False
                 elif (not self._near_drop_said and guided_stage not in ('descend', 'gate')
-                        and pitch_deg is not None and not GLIDE_NOSE_DEG[0] <= pitch_deg <= GLIDE_NOSE_DEG[1]
+                        and pitch_deg is not None and not glide_ahead
                         and prev_alt is not None and drop_line < alt_m < min(prev_alt, drop_line + NEAR_DROP_LINE_M)):
                     self._near_drop_said = True
                     self._last_low_oc_warn_at = now
@@ -534,7 +536,7 @@ class PlanetaryFlightMonitor:
                         t('이탈선에 가까움, {line}', 'Close to the drop line, {line}', line=line_height_text(drop_line)),
                         WARNING, 'planet:near_drop_line'))
                 # Climbing out from planet: warn if leveling off too early, below or little above the drop line
-                if (far_target and guided_stage != 'descend' and alt_m < drop_line + 5_000.0 and pitch_deg is not None and pitch_deg < 15.0
+                if (far_target and not glide_ahead and guided_stage != 'descend' and alt_m < drop_line + 5_000.0 and pitch_deg is not None and pitch_deg < 15.0
                         and (now - self._last_low_oc_warn_at) >= 12.0):
                     self._last_low_oc_warn_at = now
                     alt_km = max(1, int(round(alt_m / 1000.0)))
