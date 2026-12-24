@@ -17,6 +17,7 @@ from ..official_ingress import (
     official_diagnostic_breaks_continuity,
     ordered_official_batch,
 )
+from ..planetary_monitor import planet_here
 from ..product_provider import MenuObservation
 from ..ui import UIProvider
 from ..windows import HotkeyConflictError
@@ -282,6 +283,7 @@ class PollLoopMixin:
                             eddn.on_journal_event(ev_payload)
                         except Exception:
                             pass
+                    self._planet_here_id = planet_here(getattr(self, '_planet_here_id', None), ev_kind, ev_payload)
                     self._release_fsd_charge_gap_hold(ev_kind)
                     if ev_kind in ('LoadGame', 'Died', 'Resurrect'):
                         coalesce = getattr(self, '_coalesce_last_mono', None)

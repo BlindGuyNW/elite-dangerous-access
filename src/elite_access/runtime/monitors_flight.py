@@ -417,7 +417,7 @@ class FlightMonitorsMixin:
         docking_now = docking_computer or bool(getattr(self, '_docking_granted_active', False))
         guided_stage = self._planet_stage if getattr(self, '_planet_guiding', False) else None
         destination_in_view = getattr(self, '_planet_stage', None) not in (None, 'around')
-        planet_id = getattr(self, '_current_approach_body_id', None)
+        planet_id = getattr(self, '_planet_here_id', None)
         destination_here = planet_id is not None and planet_id == getattr(self, '_status_dest_body_id', None)
         latest_by_key: dict[str, tuple[str, int, str]] = {}
         planet_alerts: list[tuple[str, int, str]] = []

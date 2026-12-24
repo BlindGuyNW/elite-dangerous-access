@@ -194,6 +194,8 @@ class ShipOperationFeedback:
         self._heat_damage_count = 0
         self._last_uss_drop: tuple[str | None, str | None] | None = None
         self._last_destination_drop: str | None = None
+        self._dropped_out = False  # out of supercruise since the last SupercruiseExit
+        self._supercruise_entry_ts: str | None = None
         self._after_star_emergency_exit = False
         self._slot_modules: dict[str, dict[str, Any]] = {}
         self._prev_module_issues: set[str] = set()
@@ -1066,6 +1068,7 @@ class ShipOperationFeedback:
             drop_type = data.get('Type_Localised') or data.get('Type')
             self._last_destination_drop = drop_type.strip() if isinstance(drop_type, str) else ''
         elif event == 'SupercruiseEntry':
+            self._dropped_out, self._supercruise_entry_ts = False, data.get('timestamp')
             self._last_uss_drop = None
             self._last_destination_drop = None
             self._post_interdiction_escape_armed = False
@@ -1095,6 +1098,7 @@ class ShipOperationFeedback:
                     WARNING, 'ship:star_escape_supercruise:hot', scope='journal_event',
                 ))
         elif event == 'SupercruiseExit':
+            self._dropped_out = True
             body = data.get('Body')
             body_name = body.strip() if isinstance(body, str) and body.strip() else None
             btype = data.get('BodyType')
@@ -1204,6 +1208,7 @@ class ShipOperationFeedback:
             else:
                 self._after_star_emergency_exit = False
         elif event == 'FSDJump':
+            self._dropped_out = False
             self._after_star_emergency_exit = False
             self._last_destination_drop = None
             self._post_interdiction_escape_armed = False
@@ -1277,10 +1282,13 @@ class ShipOperationFeedback:
             ))
         elif event == 'ApproachBody' and verbosity != 'quiet':
             body = data.get('Body')
-            if isinstance(body, str) and body.strip():
+            # The game names the planet again in the second of a drop to normal space, and when the ship enters
+            # supercruise low over it. The first is no orbital cruise at all, and the second not at its line.
+            started_low = data.get('timestamp') is not None and data.get('timestamp') == self._supercruise_entry_ts
+            if isinstance(body, str) and body.strip() and not self._dropped_out:
                 messages.append(self.engine.make_message(
                     t('{body} 궤도 크루즈 진입{line}', 'Entering orbital cruise, {body}{line}', body=body.strip(),
-                      line=self._orbital_line_text(body)),
+                      line='' if started_low else self._orbital_line_text(body)),
                     FOCUS, 'ship:approach_body', scope='journal_event',
                 ))
         elif event == 'LeaveBody':

@@ -35,6 +35,7 @@ OC_APPROACH_MILESTONES_KM = (400.0, 300.0, 200.0, 150.0, 100.0)
 GLIDE_MILESTONES_M = (20000.0, 10000.0, 5000.0)
 GLIDE_MILESTONE_LATE_M = 2500.0  # a second of glide. A height passed longer ago is old news
 DROP_LINE_M = 30_000.0  # only while the game's own DRP mark is unknown
+LEAST_SCALE_M = 100_000.0  # the altimeter's scale in normal flight is 2.5 km, in orbital cruise about 1,800
 NEAR_DROP_LINE_M = 15_000.0  # our own choice: warn this far above the drop line while sinking
 GPWS_LANDING_THRESHOLDS_M = (200.0, 100.0, 50.0, 30.0, 20.0, 10.0, 5.0, 2.0)
 GPWS_CRUISE_THRESHOLDS_M = (500.0, 200.0, 100.0, 50.0)
@@ -77,16 +78,32 @@ def game_lines_m(snap: Any | None) -> dict[str, float]:
     height_km = parse_distance_km(getattr(snap, 'altitude_text', None))
     if height_km is None or ratio is None or not 0.005 <= ratio <= 1.0:
         return {}
-    marks = ((getattr(snap, f'marker_{end}_text', None), getattr(snap, f'marker_{end}_ratio', None)) for end in ('low', 'high'))
-    return {name: share * height_km * 1000.0 / ratio for name, share in marks if name in ('OC', 'DRP') and share}
+    scale = height_km * 1000.0 / ratio
+    marks = {getattr(snap, f'marker_{end}_text', None): getattr(snap, f'marker_{end}_ratio', None) for end in ('low', 'high')}
+    cruise, drop = marks.get('OC'), marks.get('DRP')
+    # While the gauge changes from one set of marks to another, names and places may not belong together.
+    if not cruise or not drop or cruise <= drop or scale < LEAST_SCALE_M:
+        return {}
+    return {'OC': cruise * scale, 'DRP': drop * scale}
+
+
+def planet_here(before: int | None, event: Any, data: Any) -> int | None:
+    """The number of the planet the ship is at, after one journal event. It stays through a landing and a take-off."""
+    body = data.get('BodyID') if isinstance(data, dict) else None
+    if event in ('ApproachBody', 'ApproachSettlement'):
+        return body if type(body) is int else before
+    if event in ('Location', 'SupercruiseExit'):
+        return body if type(body) is int and data.get('BodyType') == 'Planet' else None
+    return None if event in ('LeaveBody', 'FSDJump', 'LoadGame', 'Died') else before
 
 
 def line_height_text(metres: float) -> str:
-    """The height of a line in round numbers, because the altimeter's text has only three digits."""
+    """The height of a line in round numbers. A climbing or falling ship shifts the result by up to 1 percent, because
+    the altimeter's text is a moment older than its needle, and the same line must not get two heights."""
     km = metres / 1000.0
     if km < 100.0:
         return t('{v}킬로미터', '{v} kilometers', v=round(km))
-    km = 50 * round(km / 50.0)
+    km = 25 * round(km / 25.0)
     return t('{v}킬로미터', '{v} kilometers', v=km) if km < 1000 else t('{v:g}메가미터', '{v:g} megameters', v=km / 1000.0)
 
 
@@ -180,6 +197,8 @@ class PlanetaryFlightMonitor:
     def reset(self) -> None:
         self._gravity_announced_body: str | None = None
         self.lines_m: dict[str, float] = {}
+        self._lines_planet: str | None = None
+        self._lines_ratio = 0.0
         self._reset_flight_state()
 
     def leave_orbit(self) -> None:
@@ -266,7 +285,12 @@ class PlanetaryFlightMonitor:
         now = time.monotonic() if now_mono is None else float(now_mono)
         alerts: list[tuple[str, int, str]] = []
         terrain_chime = False
-        self.lines_m.update(game_lines_m(orbital_snap))
+        planet = body_name.strip().casefold() if isinstance(body_name, str) and body_name.strip() else None
+        if planet is not None and planet != self._lines_planet:
+            self._lines_planet, self.lines_m, self._lines_ratio = planet, {}, 0.0
+        lines, ratio = game_lines_m(orbital_snap), getattr(orbital_snap, 'altitude_ratio', None) or 0.0
+        if lines and ratio >= self._lines_ratio:  # the higher the ship, the more exact
+            self.lines_m, self._lines_ratio = lines, ratio
         drop_line = self.lines_m.get('DRP', DROP_LINE_M)
 
         if orbital_active:

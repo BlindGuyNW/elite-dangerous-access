@@ -190,6 +190,11 @@ class DashboardTacticalSyncMixin:
                     self._last_valid_near_planet_mono = 0.0
                     self._last_orbital_body_name = None
                     self._drain_queue(self._orbital_samples)
+        if getattr(self, '_was_near_planet', False) and not near_planet_now and not want_orbital_monitor:
+            # The planet can go out of range while a panel is open, when the monitor above is already off.
+            self.attitude_monitor.reset()
+            self.planetary_monitor.reset()
+        self._was_near_planet = bool(near_planet_now)
         if want_orbital_monitor and self._horizon_beacon_enabled and not horizon_err:
             if self.horizon_beacon is None:
                 self.horizon_beacon = HorizonAudioBeacon()

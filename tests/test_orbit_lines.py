@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 
 from elite_access.i18n import use_language
-from elite_access.planetary_monitor import PlanetaryFlightMonitor, game_lines_m, line_height_text
+from elite_access.planetary_monitor import PlanetaryFlightMonitor, game_lines_m, line_height_text, planet_here
 from elite_access.scanner_attitude import attitude_from_scanner
 from native.scaleform.hud.orbital import OrbitalHudSnapshot, format_orbital_hud
 from test_planet_guidance_runtime import _worker
@@ -36,6 +36,11 @@ class LineTests(unittest.TestCase):
         self.assertEqual(game_lines_m(None), {})
         with use_language('en'):
             self.assertEqual(line_height_text(1_240_000.0), '1.25 megameters')
+            self.assertEqual(line_height_text(124_000.0), '125 kilometers')
+        # The names have changed already and the places have not
+        self.assertEqual(game_lines_m(OrbitalHudSnapshot(
+            active=True, altitude_text='2.00km', altitude_ratio=0.8, marker_low_text='OC', marker_high_text='DRP',
+            marker_low_ratio=0.9, marker_high_ratio=0.8)), {})
 
     def _fly(self, heights, **more):
         mon, said = PlanetaryFlightMonitor(), []
@@ -74,6 +79,44 @@ class JournalLineTests(unittest.TestCase):
             feedback.orbital_line = ('Dromi 3 a', 699_400.0)
             self.assertEqual(feedback._orbital_line_text('Dromi 3 a'), ', 700 kilometers')
             self.assertEqual(feedback._orbital_line_text('Dromi 3 b'), '')  # never the height of another planet
+
+    def test_what_the_journal_says_twice_is_not_orbital_cruise(self):
+        from elite_access.accessibility import AccessibilityEngine
+        from elite_access.ship_feedback import ShipOperationFeedback
+        feedback = ShipOperationFeedback(AccessibilityEngine())
+        feedback.orbital_line = ('Matet 3', 700_000.0)
+        said = []
+
+        def event(kind, second, **data):
+            said.extend(m.text for m in feedback._on_journal(kind, {'timestamp': f'2026-12-20T22:57:{second}Z', 'event': kind, **data}, verbosity='normal')
+                        if 'orbital' in m.text)
+        with use_language('en'):
+            event('SupercruiseEntry', 10)
+            event('ApproachBody', 10, Body='Matet 3')
+            event('ApproachBody', 48, Body='Matet 3')
+            event('SupercruiseExit', 49, Body='Matet 3', BodyType='Planet')
+            event('ApproachBody', 49, Body='Matet 3')
+        self.assertEqual(said, ['Entering orbital cruise, Matet 3', 'Entering orbital cruise, Matet 3, 700 kilometers'])
+
+    def test_which_planet_the_ship_is_at(self):
+        here = None
+        for kind, data, expected in (
+            ('ApproachBody', {'BodyID': 8}, 8), ('ApproachSettlement', {'BodyID': 8}, 8),
+            ('SupercruiseExit', {'BodyID': 8, 'BodyType': 'Planet'}, 8), ('Docked', {}, 8), ('Undocked', {}, 8), ('SupercruiseEntry', {}, 8),
+            ('LeaveBody', {'BodyID': 8}, None), ('SupercruiseExit', {'BodyID': 12, 'BodyType': 'Station'}, None),
+            ('LoadGame', {}, None), ('Location', {'BodyID': 8, 'BodyType': 'Planet'}, 8), ('FSDJump', {'BodyID': 2, 'BodyType': 'Star'}, None),
+        ):
+            here = planet_here(here, kind, data)
+            self.assertEqual(here, expected, kind)
+
+    def test_lines_of_the_last_planet_are_forgotten(self):
+        mon = PlanetaryFlightMonitor()
+        mon.update(_altimeter('1.79Mm', 0.994663), body_name='Dromi 3 a', altitude_m=1_790_000.0, supercruise=True, now_mono=0.0)
+        self.assertIn('OC', mon.lines_m)
+        mon.leave_orbit()
+        self.assertIn('OC', mon.lines_m)
+        mon.update(OrbitalHudSnapshot(active=True), body_name='Dromi 3 b', altitude_m=1_000_000.0, supercruise=True, now_mono=1.0)
+        self.assertEqual(mon.lines_m, {})
 
     def test_the_worker_hands_the_line_over(self):
         rt, _ = _worker()
