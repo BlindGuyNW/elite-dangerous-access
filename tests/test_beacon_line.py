@@ -132,6 +132,14 @@ class BeaconLineTests(unittest.TestCase):
             ship._last_radar_contact_sig = ((0, 0, 1), tier, 0.0)
             self.assertEqual(ship.fly(3), [line])
 
+    def test_nothing_is_repeated_after_the_way_out_near_a_station(self):
+        ship = _Ship(PORT)
+        ship.fly(3)
+        ship._escape_align_active, ship._escape_align_is_jump = True, False
+        self.assertEqual(ship.fly(8), [])
+        ship._escape_align_active = False
+        self.assertEqual(ship.fly(5), [])
+
     def test_silent_with_the_beacon_off_while_docked_and_during_an_interdiction(self):
         ship = _Ship()
         ship.spatial_beacon.enabled = False

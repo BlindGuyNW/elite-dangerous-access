@@ -84,7 +84,6 @@ class FlightMonitorTests(unittest.TestCase):
         }
         txt = format_route_readiness(
             system_name='Matet',
-            destination='Dromi',
             fuel_main=1.7,
             fuel_capacity=2.0,
             supercruise=False,
@@ -97,7 +96,7 @@ class FlightMonitorTests(unittest.TestCase):
         )
         self.assertIn('현재 성계 Matet', txt)
         self.assertIn('연료 85%', txt)
-        self.assertIn('다음 도약 Dromi (K형, 연료 보충 가능), 남은 2회', txt)
+        self.assertIn('Orna까지 경로, 2회, 다음 도약 Dromi, K형, 연료 보충 가능', txt)
         self.assertIn('FSD 도약 가능', txt)
 
         self.assertEqual(FLIGHT_HOTKEY_MAP.get('r'), 'route_status')
@@ -118,7 +117,6 @@ class FlightMonitorTests(unittest.TestCase):
         # Off-route: current system not in NavRoute must NOT falsely claim route[1] ('Dromi') is next hop.
         off_txt = format_route_readiness(
             system_name='Sol',
-            destination=None,
             fuel_main=1.5,
             fuel_capacity=2.0,
             supercruise=False,
@@ -137,7 +135,6 @@ class FlightMonitorTests(unittest.TestCase):
         # Unknown current system must also NOT falsely claim route[1] as next hop.
         unk_txt = format_route_readiness(
             system_name=None,
-            destination=None,
             fuel_main=1.5,
             fuel_capacity=2.0,
             supercruise=False,
@@ -155,7 +152,6 @@ class FlightMonitorTests(unittest.TestCase):
         # Final system in route should not append '설정된 경로 없음'.
         final_txt = format_route_readiness(
             system_name='Orna',
-            destination=None,
             fuel_main=1.5,
             fuel_capacity=2.0,
             supercruise=False,
@@ -367,14 +363,14 @@ class FlightMonitorTests(unittest.TestCase):
 
         for bad_star in ('BH', 'AEBE', 'MS'):
             txt = format_route_readiness(
-                system_name='Matet', destination=None, fuel_main=2.0, fuel_capacity=2.0,
+                system_name='Matet', fuel_main=2.0, fuel_capacity=2.0,
                 supercruise=False, docked=False, mass_locked=False, fsd_cooldown=False, fsd_charging=False,
                 nav_route={'Route': [{'StarSystem': 'Matet'}, {'StarSystem': 'Sag A', 'StarClass': bad_star}]},
                 scoopable_classes=frozenset({'K', 'G', 'B', 'F', 'O', 'A', 'M'}),
             )
             self.assertIn('연료 보충 불가', txt, msg=f'{bad_star} must not be scoopable')
         giant_txt = format_route_readiness(
-            system_name='Matet', destination=None, fuel_main=2.0, fuel_capacity=2.0,
+            system_name='Matet', fuel_main=2.0, fuel_capacity=2.0,
             supercruise=False, docked=False, mass_locked=False, fsd_cooldown=False, fsd_charging=False,
             nav_route={'Route': [{'StarSystem': 'Matet'}, {'StarSystem': 'Betel', 'StarClass': 'K_OrangeGiant'}]},
             scoopable_classes=frozenset({'K', 'G', 'B', 'F', 'O', 'A', 'M'}),
@@ -450,13 +446,13 @@ class FlightMonitorTests(unittest.TestCase):
                 ],
             }
             txt = format_route_readiness(
-                system_name='Matet', destination='Dromi', fuel_main=1.7, fuel_capacity=2.0,
+                system_name='Matet', fuel_main=1.7, fuel_capacity=2.0,
                 supercruise=False, docked=False, mass_locked=False, fsd_cooldown=False, fsd_charging=False,
                 nav_route=nav, scoopable_classes=SCOOPABLE_STAR_CLASSES,
             )
             self.assertIn('Current system Matet', txt)
             self.assertIn('Fuel 85%', txt)
-            self.assertIn('Next jump Dromi (class K, scoopable), 2 jumps remaining', txt)
+            self.assertIn('Route to Orna, 2 jumps, next jump Dromi, class K, scoopable', txt)
             self.assertIn('FSD ready', txt)
 
             mon = FlightStateMonitor(cooldown_s=8.0)

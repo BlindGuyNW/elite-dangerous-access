@@ -164,7 +164,6 @@ format_eta_korean = format_eta
 def format_route_readiness(
     *,
     system_name: str | None,
-    destination: str | None,
     fuel_main: float | None,
     fuel_capacity: float | None,
     supercruise: bool,
@@ -178,7 +177,11 @@ def format_route_readiness(
     cargo_scoop: bool = False,
     hardpoints: bool = False,
 ) -> str:
-    """Format a concise KO/EN route, fuel, and FSD jump-readiness briefing (Left Alt + R)."""
+    """Format the plotted route between stars, the fuel and the jump readiness (Left Alt + R).
+
+    It never names the destination, because Left Alt + D does (the owner's choice, 2026-12-24). The game keeps
+    a route when the player picks a destination in the current system, so the two can differ.
+    """
     parts: list[str] = []
     if system_name:
         parts.append(t('현재 성계 {sys}', 'Current system {sys}', sys=system_name))
@@ -219,8 +222,8 @@ def format_route_readiness(
             if system_name:
                 if final_sys:
                     parts.append(t(
-                        '경로 이탈 (저장된 경로 최종 목적지 {final})',
-                        'Off route (plotted destination {final})',
+                        '{final}까지의 경로 이탈',
+                        'Off the route to {final}',
                         final=final_sys,
                     ))
                 else:
@@ -236,25 +239,26 @@ def format_route_readiness(
                 route_status_added = True
             elif final_sys:
                 parts.append(t(
-                    '저장된 경로 최종 목적지 {final}',
-                    'Plotted route destination {final}',
+                    '{final}까지 경로',
+                    'Route to {final}',
                     final=final_sys,
                 ))
                 route_status_added = True
 
     if isinstance(next_hop, dict) and isinstance(next_hop.get('StarSystem'), str):
         hop_sys = next_hop['StarSystem'].strip()
+        final_sys = route_list[-1].get('StarSystem') if isinstance(route_list[-1], dict) else None
+        parts.append(t(
+            '{final}까지 경로, {hops}회', 'Route to {final}, {jumps}',
+            final=final_sys.strip() if isinstance(final_sys, str) and final_sys.strip() else hop_sys,
+            hops=remaining_hops, jumps=plural_en(remaining_hops, 'jump'),
+        ))
+        parts.append(t('다음 도약 {hop}', 'next jump {hop}', hop=hop_sys))
         star_cls = str(next_hop.get('StarClass') or '').strip()
-        hop_desc = t('다음 도약 {hop}', 'Next jump {hop}', hop=hop_sys)
         if star_cls:
+            parts.append(t('{star}형', 'class {star}', star=star_cls))
             scoopable = star_cls.split('_', 1)[0].upper() in scoopable_classes
-            scoop = pick('연료 보충 가능', 'scoopable') if scoopable else pick('연료 보충 불가', 'not scoopable')
-            hop_desc += t(' ({star}형, {scoop})', ' (class {star}, {scoop})', star=star_cls, scoop=scoop)
-        if remaining_hops > 0:
-            hop_desc += t(', 남은 {hops}회', ', {jumps} remaining', hops=remaining_hops, jumps=plural_en(remaining_hops, 'jump'))
-        parts.append(hop_desc)
-    elif destination:
-        parts.append(t('목적지 {dest}', 'Destination {dest}', dest=destination))
+            parts.append(pick('연료 보충 가능', 'scoopable') if scoopable else pick('연료 보충 불가', 'not scoopable'))
     elif not route_status_added:
         parts.append(pick('설정된 경로 없음', 'No route plotted'))
 
@@ -555,6 +559,7 @@ class FlightStateMonitor:
         supercruise_assist: bool = False,
         proximity_active: bool = False,
         recent_impact: bool = False,
+        ship_targeted: bool = False,
         now_mono: float | None = None,
     ) -> list[tuple[str, int, str]]:
         """Return list of ``(text, priority, key)`` alerts for new live HUD edges."""
@@ -624,7 +629,9 @@ class FlightStateMonitor:
                 self._last_align_warning = None
 
             # Supercruise 7-second rule (physical ETA = distance / speed, closing-only).
-            dist_raw = getattr(snapshot, 'cruise_distance', None) or getattr(snapshot, 'target_distance', None)
+            dist_raw = getattr(snapshot, 'cruise_distance', None)
+            if not dist_raw and not ship_targeted:  # with a ship targeted, the HUD shows how far the ship is
+                dist_raw = getattr(snapshot, 'target_distance', None)
             speed_raw = getattr(snapshot, 'speed_text', None)
             dist_km = parse_distance_km(dist_raw)
             speed_kms = parse_speed_kms(speed_raw)

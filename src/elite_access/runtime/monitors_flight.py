@@ -311,6 +311,7 @@ class FlightMonitorsMixin:
             supercruise_assist=(_val('flight.supercruise_assist') is True),
             proximity_active=prox_now,
             recent_impact=impact_now,
+            ship_targeted=(_val('target.locked') is True),
         )
         if getattr(self, '_planet_guiding', False) and self._planet_stage in ('around', 'gate'):
             # On the way around a planet the distance may grow, and that is right.

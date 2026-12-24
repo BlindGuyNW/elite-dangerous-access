@@ -158,10 +158,8 @@ class BeaconLineMixin:
         ):
             monitor.reset()
             return
-        if flags.get('interdicted') or (
-            getattr(self, '_escape_align_active', False) and not getattr(self, '_escape_align_is_jump', False)
-        ):
-            monitor.reset()  # the lines about the escape vector say it, and afterwards the pilot hears what comes next
+        if flags.get('interdicted'):
+            monitor.reset()  # the interdiction has its own line, and afterwards the pilot hears what comes next
             return
         if flags.get('fsd_jump'):
             self._beacon_line_after = now + AFTER_JUMP_S
@@ -176,12 +174,15 @@ class BeaconLineMixin:
             or (getattr(self, '_docking_computer_active', False) and not flags.get('supercruise'))
             or reading is None or now - reading[1] > FRESH_S
             or self._beacon_on_detour()
+            or (  # the mod says "Auto-aligning to escape vector"
+                getattr(self, '_escape_align_active', False) and not getattr(self, '_escape_align_is_jump', False))
         ):
             monitor.hold()
             return
+        waited = now - monitor._since
         subject = monitor.update(self._beacon_subject(now), now)
         if subject is None or getattr(getattr(self, 'controller', None), 'verbosity', 'normal') == 'quiet':
             return
         text = t('비콘: {what}', 'Beacon on {what}', what=subject.text)
         self.deliver([self.engine.make_message(text, 50, 'beacon:subject', scope='status')])
-        self.record('system', 'beacon_line', {'text': text, 'sure': subject.sure})
+        self.record('system', 'beacon_line', {'text': text, 'sure': subject.sure, 'waited_s': round(waited, 1)})

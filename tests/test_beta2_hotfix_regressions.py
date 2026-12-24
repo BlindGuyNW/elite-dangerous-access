@@ -559,7 +559,6 @@ class Beta2HotfixRegressionTests(unittest.TestCase):
             with self.subTest(lang=lang), use_language(lang):
                 txt = format_route_readiness(
                     system_name='Matet',
-                    destination='Sharur',
                     fuel_main=2.0,
                     fuel_capacity=4.0,
                     supercruise=False,

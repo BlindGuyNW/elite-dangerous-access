@@ -145,12 +145,11 @@ class NativeRouteReader4502Tests(unittest.TestCase):
 
         for lang, next_dromi, next_sharur, no_route, arrived in (
             ('ko', '다음 도약 Dromi', '다음 도약 Sharur', '설정된 경로 없음', '경로 최종 성계 도착'),
-            ('en', 'Next jump Dromi', 'Next jump Sharur', 'No route plotted', 'Arrived at final route system'),
+            ('en', 'next jump Dromi', 'next jump Sharur', 'No route plotted', 'Arrived at final route system'),
         ):
             with self.subTest(lang=lang), use_language(lang):
                 start_txt = format_route_readiness(
                     system_name='Matet',
-                    destination='Sharur',
                     fuel_main=13.6,
                     fuel_capacity=16.0,
                     supercruise=False,
@@ -167,7 +166,6 @@ class NativeRouteReader4502Tests(unittest.TestCase):
 
                 late_txt = format_route_readiness(
                     system_name='Tarnkappe',
-                    destination='Sharur',
                     fuel_main=4.0,
                     fuel_capacity=16.0,
                     supercruise=True,

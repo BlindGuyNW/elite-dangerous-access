@@ -301,7 +301,6 @@ class HotkeysMixin:
 
         text = format_route_readiness(
             system_name=_val('location.system'),
-            destination=self._recent_destination_name(),
             fuel_main=_val('fuel.main'),
             fuel_capacity=fuel_cap,
             supercruise=(_val('flight.supercruise') is True),
