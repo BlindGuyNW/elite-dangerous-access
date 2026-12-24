@@ -544,7 +544,8 @@ class EnhancedBeaconSyncMixin:
 
             # 1. Update 3D collider soundscape (muted during normal-space docking computer;
             #    omit hazard_star loop while the safe-direction guide beacon is off so players
-            #    never hear an orphaned star-location rumble without a guide tone).
+            #    never hear an orphaned star-location rumble without a guide tone). Planets stay
+            #    silent, because the fork's owner wants only the beacon to guide around them.
             cockpit_clear = (
                 in_game_now
                 and not docked_now
@@ -553,11 +554,8 @@ class EnhancedBeaconSyncMixin:
                 and is_fg_now
             )
             soundscape_allowed = cockpit_clear and not (docking_comp_now and not supercruise_now)
-            soundscape_colliders = (
-                solution.colliders
-                if beacon_live
-                else tuple(c for c in solution.colliders if c.kind != 'hazard_star')
-            )
+            silent_kinds = ('planet_body',) if beacon_live else ('planet_body', 'hazard_star')
+            soundscape_colliders = tuple(c for c in solution.colliders if c.kind not in silent_kinds)
             if getattr(self, '_proximity_audio_enabled', True) and soundscape_allowed and (soundscape_colliders or play_clear_chime):
                 snd = self._ensure_collider_soundscape_locked()
                 if snd is not None:

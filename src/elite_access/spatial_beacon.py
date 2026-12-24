@@ -10,7 +10,8 @@ Guidance towards a navigation target:
 - Combat uses the same ticks. In weapon range they carry on until the target is in the
   firing cone, where ``combat_audio`` takes over with its steady lock tone. That tone gives
   the side, and only soft above and below ticks play under it.
-- The 155 Hz solid tone only plays on audio backends that cannot play ticks.
+- The real sound output has only the ticks and the chime. The old 155 Hz tone is left for stand-in
+  backends in tests that cannot play ticks.
 - Immediately silences on toggle off, no active target, docking, open panels,
   open '/' dashboard, foreground loss, or shutdown.
 """
@@ -177,35 +178,17 @@ def release_synthizer_context() -> None:
 class SynthizerHrtfBackend:
     """Real-time Synthizer HRTF audio backend for the 3D compass beacon."""
 
-    def __init__(self, *, solid_wav: bytes, chime_wav: bytes) -> None:
+    def __init__(self, *, chime_wav: bytes) -> None:
         sy, ctx = acquire_synthizer_context()
         self._sy = sy
         self._ctx = ctx
         self._closed = False
         self._chime_sources: list[tuple[float, Any, Any]] = []
-        self._solid_buf = None
         self._chime_buf = None
-        self._src = None
-        self._gen = None
         self._ticks: TickVoices | None = None
         try:
-            self._solid_buf = sy.Buffer.from_encoded_data(solid_wav)
             self._chime_buf = sy.Buffer.from_encoded_data(chime_wav)
-
-            self._src = sy.Source3D(self._ctx, sy.PannerStrategy.HRTF)
-            self._src.position.value = (0.0, DEFAULT_RADIUS, 0.0)
-            self._src.gain.value = 0.0
-            self._gen = sy.BufferGenerator(self._ctx)
-            self._gen.buffer.value = self._solid_buf
-            self._gen.looping.value = True
-            self._src.add_generator(self._gen)
         except Exception:
-            for obj in (self._gen, self._src, self._solid_buf, self._chime_buf):
-                if obj is not None:
-                    try:
-                        obj.dec_ref()
-                    except Exception:
-                        pass
             release_synthizer_context()
             raise
 
@@ -235,14 +218,12 @@ class SynthizerHrtfBackend:
         self._chime_sources = keep
 
     def set_solid(self, position: tuple[float, float, float], gain: float, pitch_bend: float) -> None:
+        """Move the ticks. The loudness and pitch belong to the old tone, which this output does not have."""
         if self._closed:
             return
         self._reap_chimes()
-        self._src.position.value = position
-        self._src.gain.value = max(0.0, min(1.0, float(gain)))
         if self._ticks is not None:
             self._ticks.move(position)
-        self._gen.pitch_bend.value = max(0.65, min(1.5, float(pitch_bend)))
 
     def play_lock_chime(self) -> None:
         if self._closed:
@@ -271,19 +252,12 @@ class SynthizerHrtfBackend:
                 except Exception:
                     pass
         self._chime_sources.clear()
-        try:
-            self._src.gain.value = 0.0
-            self._src.remove_generator(self._gen)
-        except Exception:
-            pass
         if self._ticks is not None:
             self._ticks.close()
-        for obj in (self._gen, self._src, self._solid_buf, self._chime_buf):
-            if obj is not None:
-                try:
-                    obj.dec_ref()
-                except Exception:
-                    pass
+        try:
+            self._chime_buf.dec_ref()
+        except Exception:
+            pass
         release_synthizer_context()
 
 
@@ -360,14 +334,14 @@ class SpatialCompassBeacon:
             factory = self._backend_factory
         backend = None
         try:
-            if solid_wav is None:
-                solid_wav = synth_thick_solid_tone()
             if chime_wav is None:
                 chime_wav = synth_ascending_two_tone()
             if factory is not None:
+                if solid_wav is None:
+                    solid_wav = synth_thick_solid_tone()
                 backend = factory(solid_wav=solid_wav, chime_wav=chime_wav)
             else:
-                backend = SynthizerHrtfBackend(solid_wav=solid_wav, chime_wav=chime_wav)
+                backend = SynthizerHrtfBackend(chime_wav=chime_wav)
             ticks_supported = callable(getattr(backend, 'play_tick', None))
             if ticks_supported:
                 backend.load_ticks(synth_tick_wavs())
@@ -438,6 +412,12 @@ class SpatialCompassBeacon:
     def enabled(self) -> bool:
         with self._lock:
             return self._enabled
+
+    @property
+    def guiding(self) -> bool:
+        """Whether the beacon is on and has a target to point at."""
+        with self._lock:
+            return self._enabled and self._target_active and not self._is_stale_locked()
 
     def set_enabled(self, enabled: bool) -> bool:
         """Enable or disable the 3D beacon.

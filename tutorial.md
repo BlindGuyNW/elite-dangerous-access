@@ -79,7 +79,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.
 9. `Left Alt + O`: Active objectives and mission prompts.
 10. `Left Alt + P`: Planetary attitude, altitude, gravity, and landing guide.
-11. `Left Alt + A`: Toggle planetary horizon audio beacon.
+11. `Left Alt + A`: Toggle the horizon sounds near a planet: a tone while the ship is upside down, and a chime when it is level again.
 12. `Left Alt + L`: Manual landing-pad alignment status (inside stations and on exterior pads once docking is granted).
 13. `Left Alt + T`: Target (name, distance, and shields, hull and subsystem for a ship) and weapon/hardpoint/fire-group status.
 14. `Left Alt + B`: Nearby stars/bodies and 3D radar contacts summary (hostiles, armed ships, locked target, nearest contact).
@@ -111,7 +111,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
 3. **Check FSD Readiness & Jump:** Press `Left Alt + R` to verify landing gear, cargo scoop, and hardpoints are stowed and mass-lock is clear. Press `Ctrl+J` to charge the Frame Shift Drive.
    - If the target system is behind you or off-center, follow the 3D alignment beacon and FSD alignment cues until you are centered on the destination.
 4. **Post-Jump Star Safety:** Right after arriving at the destination star, the mod automatically cuts throttle to **0% (`X`)** and turns on the 3D directional beacon so you can safely steer away from the star toward your next target (touching any flight key gives immediate manual control).
-   - **Audio Polarity:** Follow the **3D compass ticks** described in step 5 (when `Left Alt + C` is on) or the crisp **directional double-tick** (when `Left Alt + C` is off) toward safety.
+   - **Audio Polarity:** Follow the **3D compass ticks** described in step 5 (when `Left Alt + C` is on) toward safety. With `Left Alt + C` off there is no guiding sound, only the spoken warning with the way to steer.
    - **Safe-Heat Fuel Scooping:** While actively scooping fuel in supercruise with verified heat **below 68%** and no overheating, `IMPACT`, or obscured target warning, automatic star-evasion speech and beacon detours relax into a calm, low-volume star-position soundscape so you can hold course and scoop smoothly. Full evasion resumes immediately if heat reaches **68%+**, heat telemetry is unavailable, overheating/`IMPACT`/obscured warnings trigger, or you stop scooping (and FSD-charge thermal warnings remain active whenever scooping).
    - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
@@ -172,7 +172,7 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 ### Stage 4: Planetary Surface Ports (e.g., `Dromi 3 a / Aitkins Hub`)
 1. Lock the surface settlement from Navigation and approach in Supercruise.
-2. In **Orbital Cruise**, fly level using `Left Alt + P` (attitude, altitude, gravity) and `Left Alt + A` (horizon audio beacon) until the mod announces the **32°–48° descent corridor** below the horizon, then pitch down to descend while keeping pitch gentler than **-52°** (and steeper than **-7°** during Glide).
+2. In **Orbital Cruise**, fly level using `Left Alt + P` (attitude, altitude, gravity) until the mod announces the **32°–48° descent corridor** below the horizon, then pitch down to descend while keeping pitch gentler than **-52°** (and steeper than **-7°** during Glide).
 3. Follow the **Glide** callouts down to normal space, approach within 7.5 km, request docking in `1` Contacts, and let the Docking Computer land you on the surface pad.
 
 ---

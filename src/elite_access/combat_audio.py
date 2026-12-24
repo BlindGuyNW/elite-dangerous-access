@@ -4,17 +4,9 @@ Clean-room original implementation sharing the single process-global Synthizer
 WASAPI Context from ``spatial_beacon.acquire_synthizer_context()``.
 
 Layers provided by ``CombatAudioEngine``:
-- Layer 2 (Auditory Crosshair): 1 kHz sine wave on a Doppler-free
-  ``ScalarPannedSource`` across the entire front hemisphere (``in_front=True``)
-  when in firing range. Left/right uses a crisp non-linear stereo pan; up/down
-  uses distinct musical two-note interval pulses (rising 1000->1335 Hz above,
-  flat single 1000 Hz level, falling 1000->749 Hz below) with subtle steepness
-  scaling; pulse rate accelerates as off-axis angle closes toward the firing
-  cone; inside the firing cone (or native gimbal/reticle lock) it transitions
-  to a continuous dead-center 1 kHz solid tone. Out of range or behind hands off
-  to Layer 1 (``SpatialCompassBeacon`` 155 Hz pursuit) and NEVER plays the solid
-  lock tone (out-of-range front targets with ``|el| > 6 deg`` optionally emit a
-  gentle 1.8 Hz up/down two-note cue).
+- Layer 2 (Lock tone): a steady 1 kHz tone while the gun is on the target, which moves to the
+  target's side, with a lower note while the player is on its tail. Outside the firing cone the
+  ticks of ``SpatialCompassBeacon`` guide, and this layer is silent.
 - Layer 3 (1-vs-Many Hostile Soundscape): Up to 2 simultaneous 3D HRTF looping
   emitters for non-targeted nearby/rear hostile ships on radar, pitched in a
   low 240 Hz register cleanly separated from the 1 kHz crosshair.
@@ -40,7 +32,6 @@ from .combat_sfx import (
     SOUND_KEYS,
     SYNTH_TABLE as _SYNTH_TABLE,
     CombatSoundBank,
-    synth_crosshair_demo_stereo_wav as _synth_crosshair_demo_stereo_wav,
     synth_crosshair_sine_1khz,
     synth_hit_confirm,
     synth_hostile_radar_loop,
@@ -77,12 +68,6 @@ PULSE_MAX_HZ = 6.8
 PURSUIT_ELEV_PULSE_HZ = 1.8
 PURSUIT_ELEV_GAIN = 0.21
 PULSE_DUTY = 0.44
-
-_ELEVATION_PULSE_KEY: Mapping[str, str] = {
-    'up': 'crosshair_pulse_up',
-    'level': 'crosshair_pulse_level',
-    'down': 'crosshair_pulse_down',
-}
 
 
 @dataclass(frozen=True)
@@ -231,14 +216,8 @@ def compute_crosshair_state(
     )
 
 
-def synth_crosshair_demo_stereo_wav(*, sample_rate: int = SAMPLE_RATE) -> bytes:
-    """Synthesize an 8.0s stereo demo WAV (Candidate B two-note intervals):
-    Left+Above (1000->1335 Hz) -> Level-Left (flat 1 kHz) -> Center Solid Lock -> Right+Below (1000->749 Hz)."""
-    return _synth_crosshair_demo_stereo_wav(state_fn=compute_crosshair_state, sample_rate=sample_rate)
-
-
 def export_audition_wavs(out_dir: Path | str, *, bank: CombatSoundBank | None = None) -> list[Path]:
-    """Export all provisional combat WAVs plus a stereo crosshair sweep demo for user audition."""
+    """Export all provisional combat WAVs for user audition."""
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
     sb = bank or CombatSoundBank()
@@ -247,9 +226,6 @@ def export_audition_wavs(out_dir: Path | str, *, bank: CombatSoundBank | None = 
         path = target / f'{key}.wav'
         path.write_bytes(sb.get_wav(key))
         written.append(path)
-    demo_path = target / 'demo_crosshair_sweep_to_lock_stereo.wav'
-    demo_path.write_bytes(synth_crosshair_demo_stereo_wav())
-    written.append(demo_path)
     return written
 
 
@@ -352,22 +328,6 @@ class SynthizerCombatAudioBackend:
                 hgen.pitch_bend.value = max(0.65, min(1.5, float(pitch)))
             else:
                 hsrc.gain.value = 0.0
-
-    def play_crosshair_pulse(self, key: str, *, pan: float, gain: float, pitch_bend: float = 1.0) -> None:
-        if self._closed:
-            return
-        buf = self._buffers.get(key)
-        if buf is None:
-            return
-        self._reap_oneshots()
-        src = self._sy.ScalarPannedSource(self._ctx)
-        src.panning_scalar.value = max(-1.0, min(1.0, float(pan)))
-        src.gain.value = max(0.0, min(1.0, float(gain)))
-        gen = self._sy.BufferGenerator(self._ctx)
-        gen.buffer.value = buf
-        gen.pitch_bend.value = max(0.65, min(1.6, float(pitch_bend)))
-        src.add_generator(gen)
-        self._oneshots.append((time.monotonic() + 0.22, src, gen))
 
     def play_oneshot(self, key: str, *, gain: float = ONESHOT_DEFAULT_GAIN) -> None:
         if self._closed:
@@ -478,8 +438,6 @@ class CombatAudioEngine:
         self._cur_tail_gain = 0.0
         self._cur_pan = 0.0
         self._cur_pitch = 1.0
-        self._pulse_phase = 0.0
-        self._last_step_mono = time.monotonic()
         self._sfx_count = 0
         self._backend_hostiles_active = False
 
@@ -683,7 +641,7 @@ class CombatAudioEngine:
             self._cond.notify_all()
             return True
 
-    def step_once(self, *, dt_s: float | None = None) -> None:
+    def step_once(self, *, dt_s: float | None = None) -> None:  # dt_s only served the old aiming beeps
         with self._backend_lock:
             with self._lock:
                 if self._closed or self._backend_error is not None:
@@ -701,9 +659,6 @@ class CombatAudioEngine:
                 backend = self._backend
                 if backend is None or self._closed or self._backend_error is not None:
                     return
-                now_m = time.monotonic()
-                dt = max(0.001, min(0.1, (now_m - self._last_step_mono) if dt_s is None else float(dt_s)))
-                self._last_step_mono = now_m
                 now_ns = time.monotonic_ns()
 
                 can_play = self._context_allows_audio_locked()
@@ -713,23 +668,11 @@ class CombatAudioEngine:
                 )
                 cross = self._crosshair if (can_play and not cross_stale) else CrosshairState(phase='off')
 
-                pulse_cmd: tuple[str, float, float, float] | None = None
                 if cross.phase == 'lock':
-                    self._pulse_phase = 1.0
                     target_gain = cross.gain
                     target_pan = cross.pan
                     target_pitch = 1.0
-                elif cross.phase == 'crosshair':
-                    target_gain = 0.0
-                    target_pan = cross.pan
-                    target_pitch = cross.pitch_bend
-                    self._pulse_phase += cross.pulse_hz * dt
-                    if self._pulse_phase >= 1.0:
-                        self._pulse_phase -= int(self._pulse_phase)
-                        pkey = _ELEVATION_PULSE_KEY.get(cross.elevation_zone, 'crosshair_pulse_level')
-                        pulse_cmd = (pkey, cross.pan, cross.gain, cross.pitch_bend)
                 else:
-                    self._pulse_phase = 1.0
                     target_gain = 0.0
                     target_pan = self._cur_pan
                     target_pitch = 1.0
@@ -770,10 +713,6 @@ class CombatAudioEngine:
                 backend.set_crosshair(pan=pan, gain=gain, pitch_bend=pitch)
                 if hasattr(backend, 'set_tail_note'):
                     backend.set_tail_note(pan=pan, gain=tail_gain)
-                if pulse_cmd is not None and hasattr(backend, 'play_crosshair_pulse'):
-                    backend.play_crosshair_pulse(
-                        pulse_cmd[0], pan=pulse_cmd[1], gain=pulse_cmd[2], pitch_bend=pulse_cmd[3],
-                    )
                 backend.set_hostile_emitters(hostile_cmds)
                 for key, sgain in sfx_batch:
                     backend.play_oneshot(key, gain=sgain)

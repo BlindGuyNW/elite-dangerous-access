@@ -291,7 +291,7 @@ class TacticalMonitorsMixin:
             supercruise=supercruise_now,
             body_is_planet=near_planet_now,
             suppress_planet_looming=landing_approach_now,
-            audio_evasion_active=(allow_audio or soundscape_star_active),
+            audio_evasion_active=(allow_audio and beacon_guiding_star),
             suppress_speech=suppress_legacy_star_speech,
         )
         prev_blocks = bool(getattr(self, '_star_blocks_forward_path', False))
@@ -300,35 +300,8 @@ class TacticalMonitorsMixin:
             self._star_blocks_forward_path = new_blocks
             self._sync_dashboard_context()
 
-        if soundscape_star_active:
-            if self.proximity_beacon is not None:
-                self.proximity_beacon.update_star_evasion(
-                    active=False,
-                    behind_safe=decision.behind_safe,
-                    suppressed=False,
-                )
-        elif allow_audio and decision.audio_active:
-            if self.proximity_beacon is None:
-                self.proximity_beacon = ProximityAudioBeacon(enabled=True)
-            if self.proximity_beacon.enabled:
-                self.proximity_beacon.update_star_evasion(
-                    active=True,
-                    escape_local_ruf=decision.escape_local_ruf,
-                    escape_direction_code=decision.escape_direction_code,
-                    urgency=decision.urgency,
-                    behind_safe=decision.behind_safe,
-                    suppressed=False,
-                )
-                if self.proximity_beacon.status().get('backend_error'):
-                    self._proximity_error_announced = True
-        elif self.proximity_beacon is not None:
-            self.proximity_beacon.update_star_evasion(
-                active=False,
-                behind_safe=decision.behind_safe,
-                suppressed=False,
-            )
-        if self.proximity_beacon is not None:
-            self.state['proximity_beacon'] = self.proximity_beacon.status()
+        # The fork's owner took the double tick for stars and planets out (2026-12-23). The beacon leads
+        # around them and the spoken warning stays. ProximityAudioBeacon.update_star_evasion still has it.
 
         if decision.speech and allow_speech:
             msg = self.engine.make_message(

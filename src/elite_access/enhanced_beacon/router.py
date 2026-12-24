@@ -442,7 +442,8 @@ class EnhancedBeaconRouter:
             )
         self._prev_eval_mono = now
 
-        max_threat = max((c.threat for c in colliders), default=0.0)
+        # Planets make no sound of their own, so the beacon need not make room for them.
+        max_threat = max((c.threat for c in colliders if c.kind != 'planet_body'), default=0.0)
         if max_threat <= 0.05:
             duck_scale = 1.0
         else:

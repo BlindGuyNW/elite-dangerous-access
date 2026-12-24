@@ -215,7 +215,7 @@ class CombatAudioCrosshairTests(unittest.TestCase):
             self.assertEqual(bank2.get_wav('hit_confirm'), custom_wav)
 
             exported = export_audition_wavs(tmp_path / 'audition', bank=CombatSoundBank())
-            self.assertEqual(len(exported), len(SOUND_KEYS) + 1)
+            self.assertEqual(len(exported), len(SOUND_KEYS))
             for p in exported:
                 self.assertTrue(p.is_file() and p.stat().st_size > 100)
 
@@ -233,7 +233,7 @@ class CombatAudioCrosshairTests(unittest.TestCase):
             self.assertEqual(len(backends), 1)
             bk = backends[0]
 
-            # Directional chirp pulses fire during crosshair tracking
+            # Outside the firing cone this layer is silent. The beacon's ticks guide there.
             up_st = compute_crosshair_state(
                 azimuth_deg=-30.0, elevation_deg=25.0, off_axis_deg=39.0,
                 in_front=True, in_range=True,
@@ -241,7 +241,7 @@ class CombatAudioCrosshairTests(unittest.TestCase):
             eng.update_crosshair(up_st)
             for _ in range(15):
                 eng.step_once(dt_s=0.05)
-            self.assertTrue(any(p[0] == 'crosshair_pulse_up' and p[1] < -0.5 for p in bk.pulse_calls))
+            self.assertFalse(any(gain > 0.0 for _pan, gain, _pitch in bk.crosshair_calls))
 
             down_st = compute_crosshair_state(
                 azimuth_deg=30.0, elevation_deg=-25.0, off_axis_deg=39.0,
@@ -250,7 +250,8 @@ class CombatAudioCrosshairTests(unittest.TestCase):
             eng.update_crosshair(down_st)
             for _ in range(15):
                 eng.step_once(dt_s=0.05)
-            self.assertTrue(any(p[0] == 'crosshair_pulse_down' and p[1] > 0.5 for p in bk.pulse_calls))
+            self.assertFalse(any(gain > 0.0 for _pan, gain, _pitch in bk.crosshair_calls))
+            self.assertEqual(bk.pulse_calls, [])
 
             lock_st = compute_crosshair_state(
                 azimuth_deg=0.0, elevation_deg=0.0, off_axis_deg=1.0,

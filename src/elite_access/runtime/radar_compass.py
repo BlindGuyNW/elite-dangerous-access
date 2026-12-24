@@ -626,6 +626,9 @@ class RadarCompassMixin:
 
     def _on_orbital_sample(self, snapshot) -> None:
         if self.horizon_beacon is not None:
+            tell = getattr(self.horizon_beacon, 'set_beacon_guiding', None)
+            if callable(tell):
+                tell(getattr(getattr(self, 'spatial_beacon', None), 'guiding', False) is True)
             self.horizon_beacon.update_orbital(snapshot)
         active = bool(snapshot is not None and getattr(snapshot, 'active', False))
         pitch_deg = getattr(snapshot, 'pitch_deg', None) if active else None

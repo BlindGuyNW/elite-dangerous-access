@@ -936,7 +936,6 @@ class SpatialBeaconTests(unittest.TestCase):
             danger_wav=synth_proximity_danger_tick(),
         )
         b_spatial = SynthizerHrtfBackend(
-            solid_wav=synth_thick_solid_tone(),
             chime_wav=synth_ascending_two_tone(),
         )
         try:

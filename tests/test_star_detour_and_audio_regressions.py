@@ -241,7 +241,7 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
             off_axis_deg=0.0, aligned=True, validated=True,
         )
 
-        # 1) spatial_beacon OFF -> hazard_star soundscape filtered out, proximity_beacon star evasion stays ON
+        # 1) spatial_beacon OFF -> hazard_star soundscape filtered out, and no double tick takes its place
         rt_off, sc_off, _bc_off, _al_off = _make_worker(beacon_enabled=False, rad_snap=rad, overheating=True, heat_pct=85.0)
         star_ev_calls: list = []
         rt_off.proximity_beacon = SimpleNamespace(
@@ -257,9 +257,9 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt_off._poll_radar_monitor(suppress_speech=True)
         self.assertTrue(sc_off)
         self.assertEqual(sc_off[-1], ())
-        self.assertTrue(star_ev_calls and star_ev_calls[-1].get('active') is True)
+        self.assertFalse(any(c.get('active') for c in star_ev_calls))
 
-        # Non-star colliders still pass through when guide beacon is off
+        # Planets are silent too, but the route around them still sees them
         sol_mixed = rt_off._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=False, from_callback=True)
         assert sol_mixed is not None
         planet = _sphere(0.6, 0.0, 0.8, 0.25, is_hazard=False)
@@ -267,9 +267,9 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt_off._cached_enhanced_ctx['overheating'] = False
         rt_off._fresh_heat_pct = lambda: None
         rt_off._latest_radar_snap = RadarSnapshot(visible=True, spheres=(star, planet))
-        rt_off._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=False, from_callback=True)
-        self.assertTrue(all(c.kind != 'hazard_star' for c in sc_off[-1]))
-        self.assertTrue(any(c.kind == 'planet_body' for c in sc_off[-1]))
+        sol_planet = rt_off._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=False, from_callback=True)
+        self.assertEqual(sc_off[-1], ())
+        self.assertTrue(any(c.kind == 'planet_body' for c in sol_planet.colliders))
 
         # 2) spatial_beacon ON + detour_active -> hazard_star soundscape plays, proximity_beacon yields
         rt_on, sc_on, _bc_on, _al_on = _make_worker(beacon_enabled=True, rad_snap=rad, overheating=True, heat_pct=85.0)
@@ -286,7 +286,18 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt_on._sync_dashboard_context = lambda: None
         rt_on._poll_radar_monitor(suppress_speech=True)
         self.assertTrue(sc_on and any(c.kind == 'hazard_star' for c in sc_on[-1]))
-        self.assertTrue(star_ev_on and star_ev_on[-1].get('active') is False)
+        self.assertFalse(any(c.get('active') for c in star_ev_on))
+
+        # A planet in the way is silent and does not make the guide beacon quieter
+        rt_pl, sc_pl, _bc_pl, _al_pl = _make_worker(beacon_enabled=True, rad_snap=None)
+        rt_pl._last_fsd_jump_arrival_mono = -1e9
+        rt_pl._latest_radar_snap = RadarSnapshot(visible=True, spheres=(_sphere(0.1, 0.0, 0.8, 0.3, is_hazard=False),))
+        rt_pl._latest_radar_snap_mono = time.monotonic()
+        sol_pl = rt_pl._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=False, from_callback=True)
+        self.assertEqual([c.kind for c in sol_pl.colliders], ['planet_body'])
+        self.assertTrue(sol_pl.detour_active)
+        self.assertEqual(sol_pl.beacon_duck_scale, 1.0)
+        self.assertFalse(sc_pl and sc_pl[-1])
 
     def test_hot_supercruise_jump_charge_yields_to_star_detour_in_sync_and_hotkey(self):
         star = _sphere(0.0, 0.0, 1.5, 0.48, is_hazard=True)
