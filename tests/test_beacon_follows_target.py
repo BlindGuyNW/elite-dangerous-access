@@ -47,6 +47,11 @@ class _Ship(RadarCompassMixin):
     def scan(self, name, affiliation='neutral_orange', *, ship=False):
         """One reading of the scanner, with the named object targeted on the right."""
         self.states['target.locked'] = ship
+        self._aim(name, affiliation)
+        return self.spatial_beacon.update_compass.call_args[0][0].source if (
+            self.spatial_beacon.update_compass.call_args) else None
+
+    def _aim(self, name, affiliation):
         self.provider.hud = SimpleNamespace(target_name=name, target_distance=None, cruise_name=None)
         blip = RadarBlip(
             shape='cube', hollow=False, hardpoints=False, targeted=True, affiliation=affiliation, x=0.5, y=0.0, z=0.0,
@@ -59,8 +64,6 @@ class _Ship(RadarCompassMixin):
         self._on_radar_sample(snap)
         self._refresh_flight_flags_cache()
         self._on_radar_sample(snap)
-        return self.spatial_beacon.update_compass.call_args[0][0].source if (
-            self.spatial_beacon.update_compass.call_args) else None
 
     def choice(self, **kwargs):
         return self._resolve_live_compass_snapshot(DESTINATION, **kwargs).source

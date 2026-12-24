@@ -24,6 +24,18 @@ from ..state_catalog import state_entry_value
 from ..ui import UIProvider
 
 
+def in_hyperspace(worker: Any) -> bool:
+    """True from a jump's countdown to the arrival. Safe on every thread.
+
+    The saved flag alone could be a moment old, so the jump itself must still be on as well.
+    """
+    flags = getattr(worker, '_cached_flight_flags', None)
+    return bool(
+        getattr(worker, '_hyperspace_jump_in_progress', False)
+        and isinstance(flags, dict) and flags.get('hyperspace', False)
+    )
+
+
 class RadarCompassMixin:
     """Mixin synthesizing live compass snapshots from radar/Scaleform and ingesting provider callbacks."""
 
@@ -477,6 +489,13 @@ class RadarCompassMixin:
         base['hardpoints'] = _bool_state('controls.hardpoints')
         base['hud_analysis_mode'] = _bool_state('controls.hud_analysis_mode')
         base['in_danger'] = _bool_state('warning.danger')
+        in_cockpit = getattr(self, '_is_in_game_cockpit', None)
+        # From the countdown to the arrival the compass spins and means nothing. Both halves are needed, so that
+        # the beacon can never stay quiet once the game shows the ship flying, whatever became of the jump.
+        base['hyperspace'] = bool(
+            getattr(self, '_hyperspace_jump_in_progress', False)
+            and (base['fsd_jump'] or (callable(in_cockpit) and not in_cockpit()))
+        )
         self._note_target_for_beacon(base, read_val)
         self._cached_flight_flags = base
         self._cached_supercruise_active = bool(base['supercruise'])
@@ -523,11 +542,17 @@ class RadarCompassMixin:
         from_callback: bool = False,
         enqueue_speech: bool = True,
     ) -> None:
-        self._latest_raw_compass_snap = effective
-        self._latest_scoop_reference = (effective, time.monotonic())
         flags = getattr(self, '_cached_flight_flags', None)
         if not isinstance(flags, dict):
             flags = {}
+        if in_hyperspace(self):
+            self._latest_raw_compass_snap = self._latest_scoop_reference = None
+            for guide in (getattr(self, 'spatial_beacon', None), getattr(self, 'compass_align', None)):
+                if guide is not None:
+                    guide.update_compass(None)
+            return
+        self._latest_raw_compass_snap = effective
+        self._latest_scoop_reference = (effective, time.monotonic())
         has_hostile, has_armed, target_is_ship, target_is_hostile = self._radar_combat_flags()
         eff_src = getattr(effective, 'source', None) if effective is not None else None
         eff_active = bool(effective is not None and getattr(effective, 'active', False))

@@ -17,6 +17,7 @@ from ..enhanced_beacon.planet_guide import AROUND, GATE
 from ..flight_monitor import parse_distance_km
 from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading
 from ..ui import UIProvider
+from .radar_compass import in_hyperspace
 
 FAR_FROM_PLANET_KM = 100.0  # our own choice: no port to land at is this far away in normal space
 
@@ -537,6 +538,8 @@ class EnhancedBeaconSyncMixin:
                     ca.update_compass(None)
                 self._latest_enhanced_solution = None
                 return None
+            if in_hyperspace(self):
+                return None  # the jump has begun, so there is nothing to steer to until the arrival
             raw_cmp = compass_snap if compass_snap is not None else getattr(self, '_latest_raw_compass_snap', None)
             rad_snap = getattr(self, '_latest_radar_snap', None)
             rad_ts = float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0)
@@ -771,6 +774,7 @@ class EnhancedBeaconSyncMixin:
         )
         can_speak = bool(
             in_game_now
+            and not in_hyperspace(self)
             and sb is not None
             and sb.enabled
             and not combat_suppress

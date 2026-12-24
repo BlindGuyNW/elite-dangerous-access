@@ -14,6 +14,7 @@ from ..spatial_beacon import SpatialCompassBeacon
 from ..star_avoidance import format_star_evasion_callout
 from ..ui import UIProvider
 from ..windows import InputGuard, foreground_pid
+from .radar_compass import in_hyperspace
 
 
 class AssistsMixin:
@@ -291,6 +292,8 @@ class AssistsMixin:
             return
         if getattr(self, '_latest_enhanced_solution', None) is not None:
             return
+        if in_hyperspace(self):
+            return  # the compass spins in hyperspace
         last_mode = getattr(self, '_last_beacon_mode_decision', None)
         if last_mode is not None and getattr(last_mode, 'suppress_nav_whispers', False):
             return
