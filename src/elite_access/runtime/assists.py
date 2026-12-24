@@ -6,7 +6,7 @@ import threading
 import time
 
 from ..combat_audio import CombatAudioEngine
-from ..compass_align_assist import CAPTURE_CONE_DEG, CompassAlignAssist
+from ..compass_align_assist import CAPTURE_CONE_DEG, NOSE_HELP, STEER_TO_JUMPS, CompassAlignAssist
 from ..enhanced_beacon import format_turn_directive
 from ..environment import bindings_unchanged, read_bindings
 from ..i18n import pick, t
@@ -325,7 +325,7 @@ class AssistsMixin:
             self._last_whispered_input_ns = last_human_ns
             return
         # Inside the magnetic auto-centering cone, let smooth auto-align finish silently into the chime.
-        if snap.in_front and snap.off_axis_deg <= CAPTURE_CONE_DEG:
+        if NOSE_HELP and snap.in_front and snap.off_axis_deg <= CAPTURE_CONE_DEG:
             self._last_whispered_input_ns = last_human_ns
             return
         from native.scaleform.hud.compass_math import format_compass_direction
@@ -388,6 +388,8 @@ class AssistsMixin:
                 on_escape_aligned=self._on_escape_aligned,
                 bindings=self.bindings,
                 clock_ns=align_clock,
+                steer_to_jumps=STEER_TO_JUMPS,
+                nose_help=NOSE_HELP,
             )
         else:
             self.compass_align.set_bindings(self.bindings)

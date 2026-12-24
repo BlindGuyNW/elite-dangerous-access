@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from ..compass_align_assist import CompassAlignAssist
+from ..compass_align_assist import NOSE_HELP, STEER_TO_JUMPS, CompassAlignAssist
 from ..docking_monitor import DockingAudioBeacon
 from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick
@@ -91,6 +91,8 @@ class DashboardTacticalSyncMixin:
                         on_escape_aligned=self._on_escape_aligned,
                         bindings=self.bindings,
                         clock_ns=align_clock,
+                        steer_to_jumps=STEER_TO_JUMPS,
+                        nose_help=NOSE_HELP,
                     )
                 else:
                     self.compass_align.set_bindings(self.bindings)
@@ -121,9 +123,9 @@ class DashboardTacticalSyncMixin:
                 entry_held_for_star = bool(not preserve_esc_entry and (detour_entry or star_entry))
                 if entry_held_for_star:
                     self.compass_align.update_compass(None)
-                self.compass_align.set_escape_vector_mode(True)
+                self.compass_align.set_escape_vector_mode(True, jump=self._escape_align_is_jump)
                 self.provider.set_compass_streaming(True, callback=self._on_compass_sample)
-                if not entry_held_for_star:
+                if not entry_held_for_star and (STEER_TO_JUMPS or not self._escape_align_is_jump):
                     align_msg = (
                         pick('도약 목표 자동 정렬 중', 'Auto-aligning to jump target')
                         if self._escape_align_is_jump

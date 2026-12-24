@@ -8,6 +8,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from elite_access.enhanced_beacon import (
     COLLIDER_MAX_GAIN,
@@ -443,6 +444,7 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         self.assertIsNone(real_ca.step_once())
         self.assertEqual(sent, [])
 
+    @patch('elite_access.runtime.dashboard_tactical_sync.STEER_TO_JUMPS', True)  # the line belongs to the steering
     def test_dashboard_tactical_sync_keeps_compass_align_suspended_during_hot_jump_charge(self):
         from types import SimpleNamespace
 
@@ -469,7 +471,7 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         rt.compass_align = SimpleNamespace(
             update_context=lambda **kw: al.append(('ctx', kw)),
             update_compass=lambda s: al.append(('cmp', s)),
-            set_escape_vector_mode=lambda v: al.append(('esc', v)),
+            set_escape_vector_mode=lambda v, **_kw: al.append(('esc', v)),
             set_bindings=lambda _b: None,
             status=lambda: {'enabled': False},
         )

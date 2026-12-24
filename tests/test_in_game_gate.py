@@ -412,7 +412,7 @@ class ProductWorkerInGameGateTests(unittest.TestCase):
                 w.compass_align = SimpleNamespace(
                     set_bindings=lambda _b: None,
                     set_enabled=lambda v: setattr(w, '_align_enabled_test', bool(v)),
-                    set_escape_vector_mode=lambda _v: None,
+                    set_escape_vector_mode=lambda _v, **_kw: None,
                     update_context=lambda **_kw: None,
                     update_compass=lambda _s: None,
                     status=lambda: {'enabled': getattr(w, '_align_enabled_test', False)},

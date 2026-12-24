@@ -2902,6 +2902,7 @@ class ProductWorkerTests(unittest.TestCase):
                     self.worker.docking_beacon = orig_docking_beacon
                     self.assertTrue(self.worker.pause())
 
+    @patch('elite_access.runtime.dashboard_tactical_sync.STEER_TO_JUMPS', True)  # the line belongs to the steering
     def test_escape_align_holds_across_transient_status_invalidation_gap_ko_en(self):
         from elite_access.accessibility import AccessibilityEngine
         from elite_access.ui import UIProvider
