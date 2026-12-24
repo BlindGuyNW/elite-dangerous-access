@@ -355,6 +355,7 @@ class RadarCompassMixin:
         if type(charging) is bool:  # Status.json is unreadable for a moment now and then, and the last answer holds
             flags['fsd_charging'] = charging
         flags['target_yields'] = False
+        flags['target_known'] = ship_locked  # what it is, so that the beacon's spoken line does not guess
         if ship_locked or getattr(self, '_latest_radar_target_pos', None) is None:
             return
 
@@ -364,6 +365,7 @@ class RadarCompassMixin:
                    or provider.latest_hud_snapshot(max_age_s=3.5, topic='summary'))
         name = getattr(hud, 'target_name', None) if not getattr(hud, 'cruise_name', None) else None
         name = clean_beacon_destination_name(name) if isinstance(name, str) else None
+        flags['target_known'] = bool(name)
         if name:
             destination = clean_beacon_destination_name(self._recent_destination_name())
             flags['target_yields'] = bool(destination) and destination.casefold() == name.casefold()

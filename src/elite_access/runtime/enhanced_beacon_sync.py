@@ -794,5 +794,8 @@ class EnhancedBeaconSyncMixin:
             return
         best = max(latest_by_kind, key=lambda x: (x[1], latest_by_kind.index(x)))
         text, prio, key = best
+        with_beacon = getattr(self, '_path_clear_with_beacon', None)
+        if key == 'beacon:path_clear' and callable(with_beacon):
+            text = with_beacon(text)
         msg = engine.make_message(text, prio, f'{key}:{time.monotonic_ns()}', scope='flight_guidance')
         self.deliver([msg])

@@ -517,6 +517,9 @@ class PollLoopMixin:
         self._poll_escape_aligned()
         self._poll_post_jump_complete()
         self._poll_compass_angle_whisper()
+        beacon_line = getattr(self, '_poll_beacon_line', None)
+        if callable(beacon_line):
+            beacon_line()
         if self.stop.is_set():
             self._drain_current_menu_records()
             return
