@@ -336,6 +336,36 @@ class AssistsMixin:
         msg = self.engine.make_message(text, 45, f'hud:compass_whisper:{time.monotonic_ns()}', scope='flight_guidance')
         self.deliver([msg])
 
+    def _switch_beacon_on_by_default(self) -> None:
+        """Have the beacon on from the first moment in flight, as the fork's owner asked (2026-12-23).
+
+        Once per session, so that Left Alt+C still switches it off for the rest of it.
+        """
+        if getattr(self, '_beacon_default_done', False) or not isinstance(self.provider, UIProvider):
+            return
+        if (
+            not self._is_in_game_cockpit()
+            or self._read_valid_state('context.vehicle') != 'ship'
+            or self._read_valid_state('vehicle.docked') is not False
+        ):
+            return
+        self._beacon_default_done = True
+        if self._manual_beacon_enabled:
+            return
+        self._ensure_beacon_and_align()
+        if not self.spatial_beacon.enabled:
+            self.spatial_beacon.set_enabled(True)
+        if not self.spatial_beacon.enabled or self.spatial_beacon.status().get('backend_error'):
+            return
+        self._manual_beacon_enabled = True
+        if self.combat_audio is not None:
+            self.combat_audio.set_enabled(True)
+        self.compass_align.set_enabled(self._read_valid_state('warning.interdicted') is not True)
+        self.provider.set_compass_streaming(True, callback=self._on_compass_sample)
+        self._last_dashboard_sync_key = None
+        self._sync_dashboard_context()
+        self.record('system', 'spatial_beacon_default', {'enabled': True})
+
     def _ensure_beacon_and_align(self) -> None:
         if self.spatial_beacon is None:
             self.spatial_beacon = SpatialCompassBeacon()

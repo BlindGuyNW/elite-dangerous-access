@@ -256,6 +256,7 @@ class DashboardSyncMixin:
         self._was_in_game_cockpit = in_game
         if stream_ended and not getattr(self, '_shutdown_teardown_done', False):
             self._manual_beacon_enabled = False
+            self._beacon_default_done = False
             self._horizon_beacon_enabled = False
             self._seamless_beacon_auto_active = False
             self._scoop_auto_beacon_active = False

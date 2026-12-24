@@ -228,5 +228,64 @@ class DockingComputerTests(unittest.TestCase):
             self.assertEqual(len(rt.said), count)
 
 
+class LeavingPlanetTests(unittest.TestCase):
+    """Low over a planet the compass can point through the ground, and the steering would follow it."""
+
+    def _beacon_and_steering(self, distance, **vals):
+        from native.scaleform.models import CompassSnapshot
+        rt, beacon = _worker()
+        steered = []
+        rt.compass_align = SimpleNamespace(update_compass=steered.append, update_context=lambda **_k: None)
+        rt.vals.update({'flight.supercruise': False, 'flight.glide_mode': False, 'position.altitude': 900.0, **vals})
+        rt.hud.cruise_distance = distance
+        rt._evaluate_enhanced_beacon(compass_snap=CompassSnapshot(
+            active=True, in_front=True, prev_dir=1, vector=(0.0, 0.5, -0.866), azimuth_deg=0.0, elevation_deg=-60.0,
+            off_axis_deg=60.0, aligned=False, validated=True))
+        last = beacon[-1]
+        return (last[0] if isinstance(last, tuple) else last) is not None, steered[-1] is not None
+
+    def test_both_rest_until_supercruise_when_the_destination_is_elsewhere(self):
+        self.assertEqual(self._beacon_and_steering('330Ls'), (False, False))
+
+    def test_both_work_on_the_way_to_the_port(self):
+        self.assertEqual(self._beacon_and_steering('3.6km'), (True, True))
+
+    def test_only_the_steering_rests_when_the_distance_is_unknown(self):
+        self.assertEqual(self._beacon_and_steering(None), (True, False))
+
+    def test_away_from_planets_nothing_changes(self):
+        self.assertEqual(self._beacon_and_steering('330Ls', **{'position.altitude': None}), (True, True))
+
+
+class BeaconOnByDefaultTests(unittest.TestCase):
+    def test_on_once_in_flight_and_off_stays_off(self):
+        class Beacon:
+            enabled, error = False, None
+
+            def set_enabled(self, value):
+                self.enabled = value and self.error is None
+
+            def status(self):
+                return {'backend_error': self.error}
+        for error, on in ((None, True), ('no audio', False)):
+            rt, _ = _worker(beacon=False)
+            rt._beacon_default_done = rt._manual_beacon_enabled = False
+            rt.spatial_beacon, streams = Beacon(), []
+            rt.spatial_beacon.error = error
+            rt._ensure_beacon_and_align = lambda: None
+            rt.combat_audio = SimpleNamespace(set_enabled=lambda _v: None)
+            rt.compass_align = SimpleNamespace(set_enabled=lambda _v: None)
+            rt.provider.set_compass_streaming = lambda value, callback=None: streams.append(value)
+            rt.vals['vehicle.docked'] = True
+            rt._switch_beacon_on_by_default()
+            self.assertFalse(rt.spatial_beacon.enabled)
+            rt.vals['vehicle.docked'] = False
+            rt._switch_beacon_on_by_default()
+            self.assertEqual((rt.spatial_beacon.enabled, rt._manual_beacon_enabled, streams), (on, on, [True] if on else []))
+            rt.spatial_beacon.enabled = rt._manual_beacon_enabled = False  # Left Alt+C
+            rt._switch_beacon_on_by_default()
+            self.assertFalse(rt.spatial_beacon.enabled)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -302,6 +302,7 @@ class ProductWorkerInGameGateTests(unittest.TestCase):
         for lang in ('ko', 'en'):
             with self.subTest(lang=lang), use_language(lang), tempfile.TemporaryDirectory() as tmp:
                 w, engine, _now_dt, delivered, _recorded, feed = self._build_worker(Path(tmp))
+                w._beacon_default_done = True  # this test switches the beacon on by hand
                 main_menu_snap = _make_ui_snapshot(
                     root_class='MainMenuApp',
                     screen_kind='main_menu',

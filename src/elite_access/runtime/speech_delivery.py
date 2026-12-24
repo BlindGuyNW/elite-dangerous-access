@@ -472,6 +472,7 @@ class SpeechDeliveryMixin:
         self._escape_align_is_jump = False
         self._escape_probe_active = False
         self._manual_beacon_enabled = False
+        self._beacon_default_done = False
         self._scoop_auto_beacon_active = False
         self._scoop_auto_suppressed = False
         self._latest_radar_target_pos: tuple[float, float, float] | None = None

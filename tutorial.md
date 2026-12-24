@@ -73,7 +73,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 2. `Left Alt + D`: Where you are heading. For a place in this system, its distance and, in Supercruise, the seconds at current speed. For another star system, "Next jump" with its name and distance. An object you have only selected nearby is read by `Left Alt + T`.
 3. `Left Alt + H`: Shields, hull, and heat.
 4. `Left Alt + V`: One-line flight summary.
-5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon.
+5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon. It is on from your first launch in each session. Near the ground of a planet it stays quiet until supercruise if your destination is somewhere else.
 6. `Left Alt + G`: Which way to turn, and how far, to face your destination. `Left Alt + D` says what the destination is.
 7. `Left Alt + R`: Current system, fuel %, next jump on your route (including whether the star is scoopable), and any FSD blockers (landing gear, cargo scoop, hardpoints, mass-lock, cooldown).
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.
@@ -116,7 +116,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
    - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
-   - Turn on `Left Alt + C` (3D compass beacon). It ticks from the direction of your destination, and the kind of tick tells you what to do:
+   - The 3D compass beacon is on by default, and `Left Alt + C` switches it off and on. It ticks from the direction of your destination, and the kind of tick tells you what to do:
       - **Two quick rising notes:** the destination is above your nose. Pitch up.
       - **A lower ping:** it is below your nose. Pitch down.
       - **A hollow "beep beep":** the height is right. Turn left or right, towards the sound. This one keeps the same pace.
@@ -172,7 +172,7 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 ### Stage 4: Planetary Surface Ports (e.g., `Dromi 3 a / Aitkins Hub`)
 1. Lock the surface settlement from Navigation and approach in Supercruise.
-2. Turn on the beacon with `Left Alt + C` and follow it. The mod says whether the port is on this side or on the far side of the planet. The beacon leads you around the planet if it must, and then to a point from which the descent has a good angle. At **"Descend now"** it points down to the port. If you hear **"Ship inverted"**, roll the way it says until the tone stops, because upside down the beacon's "up" leads towards the ground. During Glide keep the nose between 7 and 57 degrees below the horizon. `Left Alt + P` reads your altitude and angles.
+2. Follow the beacon (`Left Alt + C` if you switched it off). The mod says whether the port is on this side or on the far side of the planet. The beacon leads you around the planet if it must, and then to a point from which the descent has a good angle. At **"Descend now"** it points down to the port. If you hear **"Ship inverted"**, roll the way it says until the tone stops, because upside down the beacon's "up" leads towards the ground. During Glide keep the nose between 7 and 57 degrees below the horizon. `Left Alt + P` reads your altitude and angles.
 3. At **"Glide complete"** the mod says how far the port is and where your nose points. Bring the nose up to about level, approach within 7.5 km if you are farther away, request docking in `1` Contacts, and let the Docking Computer land you on the surface pad.
 
 ---

@@ -18,6 +18,8 @@ from ..flight_monitor import parse_distance_km
 from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading
 from ..ui import UIProvider
 
+FAR_FROM_PLANET_KM = 100.0  # our own choice: no port to land at is this far away in normal space
+
 
 class EnhancedBeaconSyncMixin:
     """Mixin coordinating EnhancedBeaconRouter, ColliderSoundscapeEngine, and TurnCountdownMonitor."""
@@ -383,9 +385,25 @@ class EnhancedBeaconSyncMixin:
             'verbosity': getattr(ctrl, 'verbosity', 'normal') if ctrl is not None else 'normal',
             'post_jump_active': bool(pja is not None and pja.active),
             'planet': self._read_planet_facts(body_name_now) if supercruise_now else None,
+            # Low over a planet in normal space: is the destination somewhere else? None when nobody knows.
+            'leaving_planet': self._destination_far_away() if (
+                _val('position.altitude') is not None and not supercruise_now and not glide_now) else False,
         }
         self._cached_enhanced_ctx = ctx
         return ctx
+
+    def _destination_far_away(self) -> bool | None:
+        """True when the destination is not at this place on the planet. Close to the ground the compass may then point
+        straight into it, and the steering would push the nose down. Only for the owner's thread."""
+        provider = getattr(self, 'provider', None)
+        latest = getattr(provider, 'latest_hud_snapshot', None)
+        hud = (latest(max_age_s=2.5, topic='summary') or latest(max_age_s=2.5, topic='distance')) if callable(latest) else None
+        distance_km = parse_distance_km(getattr(hud, 'cruise_distance', None))
+        now = time.monotonic()
+        if distance_km is not None:
+            self._destination_far = (now, distance_km > FAR_FROM_PLANET_KM)
+        seen_at, far = getattr(self, '_destination_far', (-1e9, None))
+        return far if now - seen_at <= 30.0 else None
 
     def _read_planet_facts(self, body_name: Any) -> PlanetFacts | None:
         """The planet nearby and the destination, as the game reports them. Only for the owner's thread."""
@@ -625,6 +643,12 @@ class EnhancedBeaconSyncMixin:
                 and is_fg_now
             )
             by_computer = docking_comp_now and not supercruise_now  # the docking computer flies, so nobody follows the beacon
+            # On the way up from a planet, the beacon starts to lead once the ship is in supercruise.
+            leaving_planet = ctx.get('leaving_planet', False)
+            if preserve_escape_vec or combat_mode_now or getattr(raw_cmp, 'source', 'compass') != 'compass':
+                leaving_planet = False  # it points at something else than the destination
+            beacon_rests = by_computer or leaving_planet is True
+            steering_rests = by_computer or leaving_planet is not False
             soundscape_allowed = cockpit_clear and not by_computer
             silent_kinds = ('planet_body',) if beacon_live else ('planet_body', 'hazard_star')
             soundscape_colliders = tuple(c for c in solution.colliders if c.kind not in silent_kinds)
@@ -665,7 +689,7 @@ class EnhancedBeaconSyncMixin:
                 sb.set_duck_scale(1.0 if preserve_escape_vec else solution.beacon_duck_scale)
                 if not (combat_mode_now and compass_snap is None):
                     sb.update_compass(
-                        None if by_computer else effective_cmp,
+                        None if beacon_rests else effective_cmp,
                         # Around a planet the chime says that the ship is on the right way, as always.
                         suppress_lock_chime=(
                             solution.detour_active and solution.detour_kind not in (AROUND, GATE)
@@ -678,7 +702,7 @@ class EnhancedBeaconSyncMixin:
             if ca is not None:
                 allow_align = True if dec is None else bool(getattr(dec, 'allow_compass_align', True))
                 eff_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
-                if by_computer or combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
+                if steering_rests or combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
                     ca.update_compass(None)
                 elif escape_active and preserve_escape_vec:
                     ca.update_context(suspended=(post_jump_active or interdicted_now or sca_now))
@@ -697,7 +721,7 @@ class EnhancedBeaconSyncMixin:
                 enqueue_speech
                 and cockpit_clear
                 and beacon_live
-                and not by_computer
+                and not beacon_rests
                 and not suppress_whispers
                 and (effective_cmp is not None or cd_path_clear)
             ):

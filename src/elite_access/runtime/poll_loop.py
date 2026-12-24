@@ -497,6 +497,9 @@ class PollLoopMixin:
         self._drain_pending_settings()
         self._sync_dashboard_context()
         self._poll_glide_start()
+        beacon_default = getattr(self, '_switch_beacon_on_by_default', None)
+        if callable(beacon_default):
+            beacon_default()
         self._poll_dashboard()
         self._poll_collision_monitor()
         self._poll_radar_monitor()
