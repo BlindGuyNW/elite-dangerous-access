@@ -61,7 +61,9 @@ class LineTests(unittest.TestCase):
         self.assertTrue(any('100 kilometer orbital altitude' in s for s in said), said)
 
     def test_sinking_towards_the_line_warns_once_unless_the_guide_leads_down(self):
-        self.assertEqual(self._fly((120, 60, 38, 34, 30), pitch=-10.0).count('Close to the drop line, 25 kilometers'), 1)
+        self.assertEqual(self._fly((120, 60, 38, 34, 30), pitch=-2.0).count('Close to the drop line, 25 kilometers'), 1)
+        self.assertEqual(self._fly((120, 60, 38, 34, 30), pitch=-70.0).count('Close to the drop line, 25 kilometers'), 1)
+        self.assertEqual([s for s in self._fly((120, 60, 38, 34, 30), pitch=-30.0) if 'drop line' in s], [])  # a glide begins
         self.assertEqual([s for s in self._fly((120, 60, 38, 34, 30), pitch=-30.0, guided_stage='descend') if 'drop line' in s], [])
         self.assertEqual(self._fly((120, 38, 34, 60, 38), pitch=20.0).count('Close to the drop line, 25 kilometers'), 2)
 

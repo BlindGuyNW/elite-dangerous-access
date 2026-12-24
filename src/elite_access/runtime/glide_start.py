@@ -12,11 +12,10 @@ import time
 from typing import Any
 
 from ..i18n import pick
-from ..planetary_monitor import FOCUS, says_glide
+from ..planetary_monitor import FOCUS, GLIDE_NOSE_DEG, says_glide
 
 FLAGS_LATE_S = 6.0        # our own choice, twice the delay that was measured
 SAID_ONCE_S = 20.0        # the flag's own "Glide engaged" within this time is the same glide
-GLIDE_NOSE_DEG = (-60.0, -5.0)  # the blue range in a glide
 EXIT_KEYS = ('journal:SupercruiseExit', 'ship:supercruise_exit_detail')
 GLIDE_KEY = 'ship:glide_mode'
 

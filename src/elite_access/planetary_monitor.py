@@ -35,6 +35,7 @@ OC_APPROACH_MILESTONES_KM = (400.0, 300.0, 200.0, 150.0, 100.0)
 GLIDE_MILESTONES_M = (20000.0, 10000.0, 5000.0)
 GLIDE_MILESTONE_LATE_M = 2500.0  # a second of glide. A height passed longer ago is old news
 DROP_LINE_M = 30_000.0  # only while the game's own DRP mark is unknown
+GLIDE_NOSE_DEG = (-60.0, -5.0)  # the game's blue range in a glide, read on 2026-12-23
 LEAST_SCALE_M = 100_000.0  # the altimeter's scale in normal flight is 2.5 km, in orbital cruise about 1,800
 NEAR_DROP_LINE_M = 15_000.0  # our own choice: warn this far above the drop line while sinking
 GPWS_LANDING_THRESHOLDS_M = (200.0, 100.0, 50.0, 30.0, 20.0, 10.0, 5.0, 2.0)
@@ -521,10 +522,11 @@ class PlanetaryFlightMonitor:
             hold_level = bool(target_dist_km is not None and not self._in_dive_corridor)
             far_target = (target_dist_km is None or (slope_deg is None or slope_deg < 28.0))
             if alt_m is not None:
-                # Sinking towards the line where orbital cruise ends, without the guide leading down
+                # Sinking towards the line where orbital cruise ends, with a nose at which no glide would begin
                 if alt_m > drop_line + 2.0 * NEAR_DROP_LINE_M:
                     self._near_drop_said = False
                 elif (not self._near_drop_said and guided_stage not in ('descend', 'gate')
+                        and pitch_deg is not None and not GLIDE_NOSE_DEG[0] <= pitch_deg <= GLIDE_NOSE_DEG[1]
                         and prev_alt is not None and drop_line < alt_m < min(prev_alt, drop_line + NEAR_DROP_LINE_M)):
                     self._near_drop_said = True
                     self._last_low_oc_warn_at = now
