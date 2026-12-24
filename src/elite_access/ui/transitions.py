@@ -140,6 +140,31 @@ class TransitionsMixin:
         return bool(any(norm_prev) and norm_prev == norm_cur)
 
     @staticmethod
+    def _list_row_key(snapshot) -> tuple | None:
+        """A list row without its number and live distance, or None for a control without a number."""
+        if snapshot is None or type(getattr(snapshot, 'focused_index', None)) is not int:
+            return None
+        texts = tuple(
+            _NAV_DISTANCE_TOKEN_RE.sub('', t).strip()
+            for t in (getattr(snapshot, 'texts', ()) or ()) if isinstance(t, str)
+        )
+        if not any(texts):
+            return None
+        return tuple(getattr(snapshot, attr, None) for attr in (
+            'root_class', 'section_name', 'popup_label', 'control_class')) + (texts,)
+
+    @classmethod
+    def _needs_list_row_settle(cls, last_row, snapshot) -> bool:
+        """True when the number of a list row moved on but its text is still that of the row before.
+
+        The game updates the number first and the focused row a moment later. Rows that really share a
+        name look the same, so this only asks for another look, not for silence.
+        """
+        key = cls._list_row_key(snapshot)
+        return (key is not None and key == cls._list_row_key(last_row)
+                and last_row.focused_index != snapshot.focused_index)
+
+    @staticmethod
     def _needs_mission_category_settle(snapshot) -> bool:
         """True when Transactions MissionCategoryItem is mid-transition (title-only or mixed stale/new)."""
         if snapshot is None:
@@ -288,7 +313,7 @@ class TransitionsMixin:
                 self._transition_candidate_sig = None
                 self._transition_candidate_since_ns = None
                 self._transition_confirm_pending = False
-                self._current_snapshot = snapshot
+                self._current_snapshot = self._last_row_snapshot = snapshot
                 self._current_completed_ns = completed_ns
                 self._current_stamp = stamp
                 now_ti = bool(getattr(snapshot, 'is_text_input', False))
@@ -303,7 +328,7 @@ class TransitionsMixin:
                 self._transition_candidate_sig = None
                 self._transition_candidate_since_ns = None
                 self._transition_confirm_pending = False
-                self._current_snapshot = snapshot
+                self._current_snapshot = self._last_row_snapshot = snapshot
                 self._current_completed_ns = completed_ns
                 self._current_stamp = stamp
                 self._announced_sig = snapshot.signature
@@ -318,14 +343,22 @@ class TransitionsMixin:
                 return False
             baseline = self._prev_announced if self._prev_announced is not None else self._current_snapshot
             mb_hydrating = self._needs_mission_board_entry_hydrate(baseline, snapshot)
-            if (self._needs_submenu_transition_confirm(baseline, snapshot)
-                    or self._needs_mission_category_settle(snapshot)
-                    or self._needs_outfitting_group_settle(baseline, snapshot)
-                    or mb_hydrating):
-                confirm_s = 0.45 if mb_hydrating else self.SUBMENU_TRANSITION_CONFIRM_S
+            submenu_settling = (
+                self._needs_submenu_transition_confirm(baseline, snapshot)
+                or self._needs_mission_category_settle(snapshot)
+                or self._needs_outfitting_group_settle(baseline, snapshot)
+            )
+            row_settling = (not (mb_hydrating or submenu_settling)
+                            and self._needs_list_row_settle(self._last_row_snapshot, snapshot))
+            if mb_hydrating or submenu_settling or row_settling:
+                confirm_s = (0.45 if mb_hydrating else self.SUBMENU_TRANSITION_CONFIRM_S if submenu_settling
+                             else self.LIST_ROW_CONFIRM_S)
                 confirm_ns = int(confirm_s * 1_000_000_000)
-                if self._transition_candidate_sig != snapshot.signature:
-                    self._transition_candidate_sig = snapshot.signature
+                # A distance that ticks while flying must not start the wait again.
+                candidate = ((self._list_row_key(snapshot), snapshot.focused_index) if row_settling
+                             else snapshot.signature)
+                if self._transition_candidate_sig != candidate:
+                    self._transition_candidate_sig = candidate
                     self._transition_candidate_since_ns = completed_ns
                     self._transition_confirm_pending = True
                     return False
@@ -340,7 +373,7 @@ class TransitionsMixin:
             self._transition_candidate_sig = None
             self._transition_candidate_since_ns = None
             self._transition_confirm_pending = False
-            self._current_snapshot = snapshot
+            self._current_snapshot = self._last_row_snapshot = snapshot
             self._current_completed_ns = completed_ns
             self._current_stamp = stamp
             now_ti = bool(getattr(snapshot, 'is_text_input', False))
