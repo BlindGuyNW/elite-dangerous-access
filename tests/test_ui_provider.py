@@ -3087,8 +3087,15 @@ class CollectorResolutionTests(unittest.TestCase):
                     self.assertTrue(provider2.stop().complete)
 
     def test_cold_start_keyup_resilience_and_diagnostics_ko_en(self):
+        from unittest.mock import patch
+
         from elite_access.input_observation import InputEpochGate
         from native.scaleform.models import UIReadAborted
+        from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
+
+        # Live status is read only on builds with ship pools, so give the synthetic build some.
+        pools = next(iter(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD.values()))
+        self.enterContext(patch.dict(KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD, {CONTEXT.build_id: pools}))
 
         s_main = UIFocusSnapshot(
             screen_kind='main_menu', root_class='MainMenuApp', screen_label='Main Menu',

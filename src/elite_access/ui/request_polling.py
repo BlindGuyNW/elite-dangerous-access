@@ -5,6 +5,7 @@ import re
 import time
 
 from native.data_flow import is_native_data_flow_build_supported
+from native.ship_state.constants import KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD
 
 _WIN_PATH_RE = re.compile(
     r"""(?:"[A-Za-z]:[\\/][^"\r\n]*"|'[A-Za-z]:[\\/][^'\r\n]*'|[A-Za-z]:[\\/][^'",;)}\]:\r\n]+)"""
@@ -21,7 +22,10 @@ class RequestPollingMixin:
         else:
             ns_interval = 0.25
         if (now_ns_poll - loop_state.last_native_status_poll) >= ns_interval:
-            live_st_fn = getattr(reader, 'read_live_status', None)
+            # Without ship pools, ShipStateHub fails its identity check, and invalidate() wipes
+            # the radar, docking and collision caches. Skip the live status read on such builds.
+            ship_pools = KNOWN_SHIP_COMPONENT_POOLS_BY_BUILD.get(getattr(self._context, 'build_id', None))
+            live_st_fn = getattr(reader, 'read_live_status', None) if ship_pools else None
             if callable(live_st_fn):
                 loop_state.last_native_status_poll = now_ns_poll
                 try:

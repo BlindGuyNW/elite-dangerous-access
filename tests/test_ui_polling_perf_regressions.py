@@ -723,6 +723,31 @@ class RequestAndMonitorPollingTests(unittest.TestCase):
             h4._poll_native_status_and_requests(r4, _ls(2.5), False)
             self.assertEqual(r4.df_calls, 1)
 
+    def test_live_status_is_read_only_on_builds_with_ship_pools(self) -> None:
+        # Without ship pools, ShipStateHub.read_status fails its identity check, and
+        # invalidate() wipes the radar, docking and collision caches.
+        clock = _FakeClock(100.0)
+
+        class _Reader:
+            def __init__(self) -> None:
+                self.status_calls = 0
+
+            def read_live_status(self, _ctx):
+                self.status_calls += 1
+                return None
+
+        for build, calls in ((VERIFIED_DF_BUILD, 1), ('f' * 64, 0), (None, 0)):
+            with self.subTest(build=build), patch.object(request_polling, 'time', clock):
+                h = _make_request_harness(active_ui=False)
+                h._context = SimpleNamespace(build_id=build)
+                r = _Reader()
+                ls = _PollLoopState()
+                ls.last_native_status_poll = clock.now_s - 1.0
+                ls.last_ship_state_poll = clock.now_s
+                ls.last_data_flow_poll = clock.now_s
+                h._poll_native_status_and_requests(r, ls, False)
+                self.assertEqual(r.status_calls, calls)
+
     def test_request_polling_relaxes_docked_landed_ship_state_and_post_stamps(self) -> None:
         clock = _FakeClock(200.0)
         in_ship = 1 << 24
