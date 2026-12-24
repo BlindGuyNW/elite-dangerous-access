@@ -73,7 +73,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 2. `Left Alt + D`: Where you are heading. For a place in this system, its distance and, in Supercruise, the seconds at current speed. For another star system, "Next jump" with its name and distance. An object you have only selected nearby is read by `Left Alt + T`.
 3. `Left Alt + H`: Shields, hull, and heat.
 4. `Left Alt + V`: One-line flight summary.
-5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon. It is on from your first launch in each session. Near the ground of a planet it stays quiet until supercruise if your destination is somewhere else.
+5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon. It is on from your first launch in each session. It is silent only while the docking computer launches or docks the ship. After a take-off from a planet your destination can lie below the ground, so climb first and follow the beacon once you are in supercruise.
 6. `Left Alt + G`: Which way to turn, and how far, to face your destination. `Left Alt + D` says what the destination is.
 7. `Left Alt + R`: Current system, fuel %, next jump on your route (including whether the star is scoopable), and any FSD blockers (landing gear, cargo scoop, hardpoints, mass-lock, cooldown).
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.

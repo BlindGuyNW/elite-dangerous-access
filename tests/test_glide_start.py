@@ -244,8 +244,8 @@ class LeavingPlanetTests(unittest.TestCase):
         last = beacon[-1]
         return (last[0] if isinstance(last, tuple) else last) is not None, steered[-1] is not None
 
-    def test_both_rest_until_supercruise_when_the_destination_is_elsewhere(self):
-        self.assertEqual(self._beacon_and_steering('330Ls'), (False, False))
+    def test_only_the_steering_rests_when_the_destination_is_elsewhere(self):
+        self.assertEqual(self._beacon_and_steering('330Ls'), (True, False))
 
     def test_both_work_on_the_way_to_the_port(self):
         self.assertEqual(self._beacon_and_steering('3.6km'), (True, True))

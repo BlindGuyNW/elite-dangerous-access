@@ -643,11 +643,11 @@ class EnhancedBeaconSyncMixin:
                 and is_fg_now
             )
             by_computer = docking_comp_now and not supercruise_now  # the docking computer flies, so nobody follows the beacon
-            # On the way up from a planet, the beacon starts to lead once the ship is in supercruise.
+            # Nothing else may silence the beacon: the fork's owner wants the pilot to switch it (2026-12-23). Only the
+            # key presses that turn the ship towards the destination rest low over a planet, where it can lie below the ground.
             leaving_planet = ctx.get('leaving_planet', False)
             if preserve_escape_vec or combat_mode_now or getattr(raw_cmp, 'source', 'compass') != 'compass':
                 leaving_planet = False  # it points at something else than the destination
-            beacon_rests = by_computer or leaving_planet is True
             steering_rests = by_computer or leaving_planet is not False
             soundscape_allowed = cockpit_clear and not by_computer
             silent_kinds = ('planet_body',) if beacon_live else ('planet_body', 'hazard_star')
@@ -689,7 +689,7 @@ class EnhancedBeaconSyncMixin:
                 sb.set_duck_scale(1.0 if preserve_escape_vec else solution.beacon_duck_scale)
                 if not (combat_mode_now and compass_snap is None):
                     sb.update_compass(
-                        None if beacon_rests else effective_cmp,
+                        None if by_computer else effective_cmp,
                         # Around a planet the chime says that the ship is on the right way, as always.
                         suppress_lock_chime=(
                             solution.detour_active and solution.detour_kind not in (AROUND, GATE)
@@ -721,7 +721,7 @@ class EnhancedBeaconSyncMixin:
                 enqueue_speech
                 and cockpit_clear
                 and beacon_live
-                and not beacon_rests
+                and not by_computer
                 and not suppress_whispers
                 and (effective_cmp is not None or cd_path_clear)
             ):
