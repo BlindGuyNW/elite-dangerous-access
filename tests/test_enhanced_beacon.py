@@ -560,7 +560,7 @@ class TurnDirectiveAndCountdownTests(unittest.TestCase):
             self.assertIn('Star detour', format_turn_directive(front_ru, detour_active=True, detour_kind='hazard_star'))
             self.assertEqual(
                 format_turn_directive(aligned, detour_active=True, detour_kind='planet_body'),
-                'Hold course, around the planet',
+                'Hold planet detour heading',
             )
             self.assertEqual(format_turn_directive(aligned, jump_ready=True), 'Aligned ahead, ready to jump')
 
@@ -1212,14 +1212,14 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
         with use_language('ko'):
             loc_ko = format_turn_directive(loc_detour, detour_active=True, detour_kind='planet_body', concise=True)
             scoop_ko = format_turn_directive(scoop_detour, detour_active=True, detour_kind='normal_obstacle', concise=True)
-            self.assertNotIn('행성 우회', loc_ko)  # said once when it starts, not on every turn
+            self.assertIn('행성 우회', loc_ko)
             self.assertIn('오른쪽으로 30도', loc_ko)
             self.assertIn('장애물 우회', scoop_ko)
             self.assertIn('왼쪽으로 30도', scoop_ko)
         with use_language('en'):
             loc_en = format_turn_directive(loc_detour, detour_active=True, detour_kind='planet_body', concise=True)
             scoop_en = format_turn_directive(scoop_detour, detour_active=True, detour_kind='normal_obstacle', concise=True)
-            self.assertNotIn('Around the planet', loc_en)
+            self.assertIn('Planet detour', loc_en)
             self.assertIn('right 30 degrees', loc_en)
             self.assertIn('Obstacle detour', scoop_en)
             self.assertIn('left 30 degrees', scoop_en)

@@ -36,9 +36,10 @@ GLIDE_MILESTONES_M = (20000.0, 10000.0, 5000.0)
 GPWS_LANDING_THRESHOLDS_M = (200.0, 100.0, 50.0, 30.0, 20.0, 10.0, 5.0, 2.0)
 GPWS_CRUISE_THRESHOLDS_M = (500.0, 200.0, 100.0, 50.0)
 
-# Where the game's own angle scale turned red on Dromi 3 a (read 2026-12-23).
-STEEP_PITCH_DEG = -60.0
-STEEP_GLIDE_PITCH_DEG = -52.0  # not measured yet
+STEEP_PITCH_DEG = -52.0
+# The game's own angle scale turned red at 60 degrees on Dromi 3 a (read 2026-12-23). The guide itself keeps the
+# angle right, so its warning comes only shortly before that.
+GUIDED_STEEP_PITCH_DEG = -57.0
 # Our own choice: with the planet guide on, a steep nose matters only this close to the ground. Higher up
 # the horizon still turns so much on the way that the ship arrives at a good angle.
 GUIDED_STEEP_BELOW_M = 120_000.0
@@ -168,6 +169,7 @@ class PlanetaryFlightMonitor:
         landed: bool = False,
         landing_gear: bool = False,
         guided_stage: str | None = None,
+        destination_in_view: bool = False,
         hud_snap: Any | None = None,
         compass_snap: Any | None = None,
         verbosity: str = 'normal',
@@ -459,7 +461,7 @@ class PlanetaryFlightMonitor:
                     ))
 
             # Target occluded behind planet curve (> 280km away & below horizon)
-            if (verbosity != 'quiet' and not guided and alt_m is not None and alt_m >= 35_000.0
+            if (verbosity != 'quiet' and not guided and not destination_in_view and alt_m is not None and alt_m >= 35_000.0
                     and target_dist_km is not None and target_dist_km > 280.0
                     and ((compass_el is not None and compass_el < -12.0)
                          or (pitch_deg is not None and pitch_deg < -12.0))
@@ -540,7 +542,7 @@ class PlanetaryFlightMonitor:
 
         # 4. Pitch guards during Orbital Cruise & Glide
         if (supercruise or glide_mode) and pitch_deg is not None:
-            if (pitch_deg <= (STEEP_GLIDE_PITCH_DEG if glide_mode else STEEP_PITCH_DEG) and not (guided and alt_m is not None and alt_m > GUIDED_STEEP_BELOW_M)
+            if (pitch_deg <= (GUIDED_STEEP_PITCH_DEG if guided else STEEP_PITCH_DEG) and not (guided and alt_m is not None and alt_m > GUIDED_STEEP_BELOW_M)
                     and (now - self._last_steep_warn_at) >= 6.0):
                 self._last_steep_warn_at = now
                 if is_inverted:

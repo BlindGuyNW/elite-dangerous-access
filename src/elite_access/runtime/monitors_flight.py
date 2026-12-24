@@ -412,6 +412,7 @@ class FlightMonitorsMixin:
         docking_computer = bool(getattr(self, '_docking_computer_active', False))
         docking_now = docking_computer or bool(getattr(self, '_docking_granted_active', False))
         guided_stage = self._planet_stage if getattr(self, '_planet_guiding', False) else None
+        destination_in_view = getattr(self, '_planet_stage', None) not in (None, 'around')
         latest_by_key: dict[str, tuple[str, int, str]] = {}
         planet_alerts: list[tuple[str, int, str]] = []
         fire_terrain_chime = False
@@ -457,6 +458,7 @@ class FlightMonitorsMixin:
                 hud_snap=hud_snap,
                 compass_snap=compass_snap,
                 guided_stage=guided_stage,
+                destination_in_view=destination_in_view,
                 verbosity=verbosity,
             )
             self._orbital_hold_level = cue_res.hold_level
@@ -481,6 +483,7 @@ class FlightMonitorsMixin:
                 hud_snap=hud_snap,
                 compass_snap=compass_snap,
                 guided_stage=guided_stage,
+                destination_in_view=destination_in_view,
                 verbosity=verbosity,
             )
             self._orbital_hold_level = cue_res.hold_level

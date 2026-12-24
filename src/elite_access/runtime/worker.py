@@ -240,6 +240,7 @@ class ProductWorker(
         self.planet_guide = PlanetGuide()
         self._planet_stage: str | None = None
         self._planet_guiding = False
+        self._beacon_overruled = False
         self._planet_texts: list[tuple[float, str]] = []
         self._last_generic_hud_message: str | None = None
         self._prev_fsd_jump_flag = False

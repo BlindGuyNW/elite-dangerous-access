@@ -41,7 +41,7 @@ def _worker(*, beacon=True):
     rt._read_valid_state = rt.vals.get
     rt.hud = SimpleNamespace(cruise_distance=None, cruise_name='Aitkins Hub', target_distance=None, speed_text=None)
     rt.provider = UIProvider.__new__(UIProvider)
-    rt.provider.latest_hud_snapshot = lambda max_age_s=2.5: rt.hud
+    rt.provider.latest_hud_snapshot = lambda max_age_s=2.5, topic=None: rt.hud
     rt.provider.latest_compass_snapshot = lambda max_age_s=1.5: None
     return rt, beacon_calls
 
@@ -59,6 +59,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         rt.vals['position.altitude'] = flight.height
         km = flight.distance / 1e3
         rt.hud.cruise_distance = f'{km / 1e3:.2f}Mm' if km >= 1000 else f'{km:.0f}km'
+        radar = RadarSnapshot(visible=True, spheres=radar.spheres + tuple(getattr(rt, 'moons', ())))
         rt._latest_raw_compass_snap, rt._latest_radar_snap, rt._latest_radar_snap_mono = compass, radar, time.monotonic()
         rt._radar_samples.put(radar)
         rt._orbital_samples.put(SimpleNamespace(active=True, pitch_deg=-flight.nose_down_deg, roll_deg=0.0, heading_deg=0.0, gravity_g=0.26))
@@ -66,7 +67,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         rt._poll_attitude_monitor()
         rt._drain_enhanced_speech()
 
-    def _fly(self, flight, *, beacon=True, seconds=900.0):
+    def _fly(self, flight, *, beacon=True, seconds=900.0, each=None):
         rt, calls = _worker(beacon=beacon)
         real = time.monotonic
         base = real()
@@ -74,6 +75,8 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
             while flight.height > 26_000.0 and flight.time < seconds:
                 flight.step(0.25)
                 if round(flight.time * 4) % 2 == 0:
+                    if each is not None:
+                        each(rt, flight)
                     self._look(rt, flight, base)
         return rt, calls
 
@@ -99,6 +102,52 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
                 with use_language('en'):
                     self._look(rt, f, 0.0)
                 self.assertEqual(any('Planet blocking path ahead' in s for s in rt.said), warned, rt.said)
+
+    def test_keys_that_read_something_else_do_not_restart_the_guidance(self):
+        def press_keys(rt, flight):
+            whole = rt.hud
+            other = SimpleNamespace(cruise_distance=None, cruise_name=None, speed_text='100km/s')
+            pressed = int(flight.time) % 7 == 0
+            rt.provider.latest_hud_snapshot = lambda max_age_s=2.5, topic=None: (
+                whole if topic == 'summary' and not pressed else None if topic else other)
+        rt, _calls = self._fly(Flight(DROMI, 1_731_000.0, 150, nose_down_deg=50.0), each=press_keys)
+        self.assertEqual(sum('far side' in s for s in rt.said), 1, rt.said)
+        self.assertFalse(any('this side' in s or 'Keep pitching' in s for s in rt.said), rt.said)
+        self.assertEqual(rt.said.count('Descend now'), 1)
+
+    def test_a_moon_close_by_does_not_repeat_its_turn(self):
+        rt, _calls = _worker()
+        f = Flight(DROMI, 1_731_000.0, 34, nose_down_deg=50.0)
+        rt.moons = (_sphere(0.3, 0.1, 3.3, 1.2),)
+        base = time.monotonic()
+        with use_language('en'), unittest.mock.patch('time.monotonic', lambda: base + f.time):
+            for _ in range(80):
+                f.time += 0.5
+                self._look(rt, f, base)
+        self.assertLessEqual(sum(s.startswith(('Planet detour', 'Turn', 'Pitch')) for s in rt.said), 3, rt.said)
+        self.assertFalse(any('behind the planet' in s for s in rt.said), rt.said)
+
+    def test_the_planet_warning_comes_when_the_beacon_points_elsewhere(self):
+        for how in ('interdicted', 'jump'):
+            with self.subTest(how=how):
+                rt, _calls = _worker()
+                rt.vals['warning.interdicted'] = how == 'interdicted'
+                rt._escape_align_active = rt._escape_align_is_jump = how == 'jump'
+                with use_language('en'):
+                    self._look(rt, Flight(DROMI, 1_731_000.0, 34, nose_down_deg=70.0), 0.0)
+                self.assertTrue(any('Planet blocking path ahead' in s for s in rt.said), rt.said)
+
+    def test_beacon_switched_on_late_still_says_the_side(self):
+        def switch(rt, flight):
+            rt.spatial_beacon.enabled = flight.time > 20.0
+            if not rt.spatial_beacon.enabled:
+                self.assertFalse(any('far side' in s for s in rt.said))
+        rt, _calls = self._fly(Flight(DROMI, 1_731_000.0, 150, nose_down_deg=50.0), each=switch)
+        self.assertEqual(sum('far side' in s for s in rt.said), 1, rt.said)
+
+    def test_beacon_off_never_says_behind_the_planet_while_the_port_is_in_view(self):
+        rt, _calls = self._fly(Flight(DROMI, 1_731_000.0, 34, nose_down_deg=50.0), beacon=False)
+        self.assertFalse(any('behind the planet' in s for s in rt.said), rt.said)
 
     def test_no_planet_talk_once_docking_is_granted_except_hitting_the_ground(self):
         for granted, computer, expected in ((False, False, ['pull', 'upside']), (True, False, ['pull']), (True, True, [])):

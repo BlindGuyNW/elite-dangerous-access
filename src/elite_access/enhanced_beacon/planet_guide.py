@@ -35,11 +35,18 @@ DESCENT_DEG = 40.0
 FLAT_ENTER_DEG, FLAT_EXIT_DEG = 34.0, 24.0
 STEEP_ENTER_DEG, STEEP_EXIT_DEG = 60.0, 50.0  # 60 is where the game's own angle scale turned red on Dromi 3 a
 GATE_DISTANCE_M = 200_000.0
-GATE_RADIUS_RATIO = 0.3       # small moons get a closer gate
-GROUND_TOLERANCE = 0.08       # how exactly the port must lie on the surface to count as being on the ground
-GROUND_TOLERANCE_FAR = 0.04   # added for each planet radius of distance, because directions are a little inexact
+GATE_RADIUS_RATIO = 0.3       # small moons get a closer gate,
+GATE_LEAST_M = 110_000.0      # but not so close that there is no room to turn
+GROUND_TOLERANCE = 0.02       # how exactly the port must lie on the surface to count as being on the ground
+GROUND_TOLERANCE_FAR = 0.05   # added for each planet radius of distance, because directions are a little inexact
 GROUND_CHANGE_AFTER = 8       # readings in a row before a port changes between ground and space
 SPEAK_AFTER_S = 1.0
+BRIDGE_GAP_S = 3.0            # a missing reading is bridged this long with the last one
+REMEMBER_S = 60.0             # and what was said is remembered this long, for example while a panel is open
+SPEAK_DISTANCE_BELOW_M = 299_792_458.0
+
+
+AROUND, GATE = 'planet_around', 'planet_gate'  # kinds of detour that this guide makes
 
 
 @dataclass(frozen=True)
@@ -110,26 +117,40 @@ class PlanetGuide:
         self._new_since: float | None = None
         self._said_stage: str | None = None
         self._was_hidden = False
+        self._facts: PlanetFacts | None = None
+        self._facts_at = self._seen_at = -math.inf
+
+    def forget_said(self) -> None:
+        """The last words did not reach the pilot, so say where the destination is once somebody listens."""
+        self._said_stage = None
+        self._new_since = -math.inf
 
     def update(self, facts: PlanetFacts | None, down: Vec | None, target: Vec | None, *, now: float) -> PlanetStep | None:
         """Return where to fly, or None when the planet does not matter or the numbers do not fit together."""
         down = _unit(down) if down is not None else None
         target = _unit(target) if target is not None else None
-        if facts is None or down is None or target is None or min(
-                facts.radius_m, facts.height_m, facts.distance_m) <= 0.0:
-            self.reset()
-            return None
-        if facts.name != self._name:
+        if facts is not None and min(facts.radius_m, facts.height_m, facts.distance_m) <= 0.0:
+            facts = None
+        if facts is not None and facts.name != self._name:
             self.reset()
             self._name = facts.name
+        if facts is not None:
+            self._facts, self._facts_at = facts, now
+        elif now - self._facts_at <= BRIDGE_GAP_S:
+            facts = self._facts
+        if facts is None or down is None or target is None:
+            if now - self._seen_at > REMEMBER_S:
+                self.reset()
+            return None
+        self._seen_at = now
         radius, centre, distance = facts.radius_m, facts.radius_m + facts.height_m, facts.distance_m
         from_centre = _mix(target, distance, down, -centre)
-        off_surface = abs(math.sqrt(_dot(from_centre, from_centre)) / radius - 1.0)
+        above_ground = math.sqrt(_dot(from_centre, from_centre)) / radius - 1.0
         tolerance = GROUND_TOLERANCE + GROUND_TOLERANCE_FAR * distance / radius
-        on_ground = facts.on_ground if facts.on_ground is not None else self._settle_ground(off_surface <= tolerance)
-        if on_ground and off_surface > 3.0 * tolerance:
-            self.reset()  # the scanner's sphere is another body, or a reading is wrong
+        if above_ground < -3.0 * tolerance:  # deep underground: the scanner's sphere is another body
             return None
+        # Something in a low orbit can belong to the same planet as a port, so the game's word is only a hint.
+        on_ground = self._settle_ground(abs(above_ground) <= tolerance * (1.5 if facts.on_ground else 1.0))
 
         horizon = horizon_distance_m(radius, facts.height_m)
         hidden = distance > horizon * (1.0 - HIDDEN_BAND if self._hidden else 1.0 + HIDDEN_BAND)
@@ -171,7 +192,7 @@ class PlanetGuide:
 
     def _approach(self, facts: PlanetFacts, down: Vec, target: Vec, from_centre: Vec) -> tuple[str, Vec]:
         angle = arrival_angle_deg(facts.radius_m, facts.height_m, facts.distance_m)
-        gate_m = min(GATE_DISTANCE_M, GATE_RADIUS_RATIO * facts.radius_m)
+        gate_m = min(GATE_DISTANCE_M, max(GATE_LEAST_M, GATE_RADIUS_RATIO * facts.radius_m))
         self._too_steep = angle > (STEEP_ENTER_DEG if self.stage == 'descend' else STEEP_EXIT_DEG)
         flat = angle < (FLAT_EXIT_DEG if self.stage == 'descend' else FLAT_ENTER_DEG)
         # Closer than the gate there is no room left to climb for a better angle.
@@ -210,7 +231,9 @@ class PlanetGuide:
         parts, came_into_view = [], self._was_hidden
         if self._was_hidden:
             self._was_hidden = False
-            parts.append(t('{name} 보임, {dist}', '{name} in view, {dist}', name=name, dist=_distance(facts.distance_m)))
+            parts.append(t('{name} 보임', '{name} in view', name=name))
+            if facts.distance_m < SPEAK_DISTANCE_BELOW_M:
+                parts.append(_distance(facts.distance_m))
         elif first and on_ground:
             parts.append(t('{name}, 행성 이쪽 편', '{name} is on this side of the planet', name=name))
         if stage == 'descend':
@@ -229,14 +252,12 @@ def _distance(metres: float) -> str:
 
 def apply_planet_step(solution: GuidedBeaconSolution, step: PlanetStep, compass: Any) -> GuidedBeaconSolution:
     """Point the beacon where the guide says. An obstacle or star that the router steers around comes first."""
-    if solution.detour_active:
-        return solution
-    if not step.off_compass:
+    if solution.detour_active or not step.off_compass:
         return replace(solution, planet_stage=step.stage)
     az, el, off, in_front, aligned = _angles_from_unit_vec(step.vector)
     return replace(
         solution, planet_stage=step.stage, guided_vector=step.vector, guided_azimuth_deg=az, guided_elevation_deg=el,
         guided_off_axis_deg=off, guided_in_front=in_front, guided_aligned=aligned,
         guided_snapshot=_clone_compass_snapshot(compass, step.vector), detour_active=True,
-        detour_kind='planet_body' if step.stage == 'around' else 'planet_gate',
+        detour_kind=AROUND if step.stage == 'around' else GATE,
     )
