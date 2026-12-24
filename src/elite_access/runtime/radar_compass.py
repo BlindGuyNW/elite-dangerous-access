@@ -351,7 +351,9 @@ class RadarCompassMixin:
         """
         ship_locked = read_val('target.locked') is True  # the journal reports only ships here
         flags['target_ship_locked'] = ship_locked
-        flags['fsd_charging'] = read_val('flight.fsd_charging') is True
+        charging = read_val('flight.fsd_charging')
+        if type(charging) is bool:  # Status.json is unreadable for a moment now and then, and the last answer holds
+            flags['fsd_charging'] = charging
         flags['target_yields'] = False
         if ship_locked or getattr(self, '_latest_radar_target_pos', None) is None:
             return
@@ -553,6 +555,7 @@ class RadarCompassMixin:
             radar_has_armed=has_armed,
             radar_target_is_ship=target_is_ship,
             in_range=gun_locked or bool(flags.get('combat_in_range', False)),
+            charging_to_leave=bool(flags.get('fsd_charging', False)),
         )
         self._last_beacon_mode_decision = decision
 

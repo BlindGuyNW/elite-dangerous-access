@@ -100,6 +100,22 @@ class BeaconFollowsTargetTests(unittest.TestCase):
         ship = _Ship(**{'flight.fsd_charging': True})
         self.assertEqual(ship.scan('Pirate Cobra', 'hostile_red', ship=True), 'compass')
 
+    def test_charging_gives_the_help_for_travelling_and_a_cancelled_charge_the_fight_back(self):
+        ship = _Ship(**{'flight.fsd_charging': True, 'warning.danger': True})
+        ship.scan('Pirate Cobra', 'hostile_red', ship=True)
+        decision = ship._last_beacon_mode_decision
+        self.assertEqual((decision.is_combat, decision.suppress_nav_whispers), (False, False))
+        self.assertEqual(ship.compass_align.update_compass.call_args[0][0].source, 'compass')
+        self.assertTrue(decision.allow_hostile_soundscape)
+
+        ship.states['flight.fsd_charging'] = None  # unreadable for a moment
+        self.assertEqual(ship.scan('Pirate Cobra', 'hostile_red', ship=True), 'compass')
+
+        ship.states['flight.fsd_charging'] = False
+        self.assertEqual(ship.scan('Pirate Cobra', 'hostile_red', ship=True), 'radar_target')
+        self.assertTrue(ship._last_beacon_mode_decision.is_combat)
+        self.assertIsNone(ship.compass_align.update_compass.call_args[0][0])
+
     def test_supercruise_follows_only_ships_and_an_interdiction_nothing(self):
         ship = _Ship(**{'flight.supercruise': True})
         ship.scan('Something')

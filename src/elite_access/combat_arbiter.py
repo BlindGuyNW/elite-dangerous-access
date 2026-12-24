@@ -445,6 +445,7 @@ def evaluate_beacon_mode(
     radar_has_armed: bool = False,
     radar_target_is_ship: bool = False,
     in_range: bool = False,
+    charging_to_leave: bool = False,
 ) -> BeaconModeDecision:
     """Deterministic Navigation-vs-Combat arbiter enforcing strict safety invariants."""
     # --- Hard Navigation Locks (NEVER enter combat mode) ---
@@ -465,6 +466,18 @@ def evaluate_beacon_mode(
             allow_compass_align=False,
             allow_crosshair=False,
             allow_hostile_soundscape=False,
+            suppress_nav_whispers=False,
+        )
+
+    # A charging drive means the ship is leaving the fight, even with a hostile ship still targeted. The
+    # pilot then needs the spoken directions and the nose help towards the destination.
+    if charging_to_leave and not hardpoints and compass_active and compass_source in ('compass', 'location_pointer'):
+        return BeaconModeDecision(
+            mode='navigation',
+            reason='charging_to_leave',
+            allow_compass_align=True,
+            allow_crosshair=False,
+            allow_hostile_soundscape=bool(radar_has_hostile),
             suppress_nav_whispers=False,
         )
 
