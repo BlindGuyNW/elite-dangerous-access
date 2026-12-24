@@ -2712,9 +2712,9 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         txt_inv = format_orbital_hud(snap_inv, body_name='Dromi 3 a', mass_locked=True)
         self.assertIn('Dromi 3 a', txt_inv)
         self.assertIn('중력 0.41G', txt_inv)
-        self.assertIn('고도 165m', txt_inv)
+        self.assertIn('고도 165미터', txt_inv)
         self.assertIn('기수 수평 아래 11도', txt_inv)
-        self.assertIn('기체 뒤집힘 오른쪽으로 롤 177도', txt_inv)
+        self.assertIn('뒤집힘, 왼쪽으로 177도 기울어짐', txt_inv)
         self.assertIn('방위 40도', txt_inv)
         self.assertIn('질량 잠금', txt_inv)
 
@@ -2727,7 +2727,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         )
         txt_lvl = format_orbital_hud(snap_lvl, body_name='Achenar 3')
         self.assertIn('중력 1.85G 고중력 주의', txt_lvl)
-        self.assertIn('완전 수평', txt_lvl)
+        self.assertIn('기수 수평, 날개 수평', txt_lvl)
         self.assertIn('방위 0도 북쪽', txt_lvl)
         self.assertIn('착륙 가능 지형 수평 정렬 완료', txt_lvl)
 
@@ -2742,7 +2742,7 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
             )
             self.assertIn('Dromi 3 a', fb_oc_ko)
             self.assertIn('궤도 크루즈', fb_oc_ko)
-            self.assertIn('고도 1.46Mm', fb_oc_ko)
+            self.assertIn('고도 1.46메가미터', fb_oc_ko)
             self.assertIn('방위 195도', fb_oc_ko)
             self.assertIn('자세 HUD 일시 미수신', fb_oc_ko)
             self.assertNotIn('피치', fb_oc_ko)
@@ -2751,24 +2751,24 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
                 None, body_name='Dromi 3 a', altitude_m=3_340.0, heading_deg=61.0, glide_mode=True,
             )
             self.assertIn('글라이드 중', fb_gl_ko)
-            self.assertIn('고도 3.3km', fb_gl_ko)
+            self.assertIn('고도 3.3킬로미터', fb_gl_ko)
 
         with use_language('en'):
             fb_oc_en = format_orbital_hud(
                 None, body_name='Dromi 3 a', altitude_m=1_460_000.0, heading_deg=195.0, supercruise=True,
             )
             self.assertIn('Dromi 3 a', fb_oc_en)
-            self.assertIn('Orbital cruise', fb_oc_en)
-            self.assertIn('Altitude 1.46Mm', fb_oc_en)
-            self.assertIn('Heading 195 degrees', fb_oc_en)
-            self.assertIn('Attitude HUD temporarily unavailable', fb_oc_en)
+            self.assertIn('orbital cruise', fb_oc_en)
+            self.assertIn('Altitude 1.46 megameters', fb_oc_en)
+            self.assertIn('heading 195 degrees', fb_oc_en)
+            self.assertIn('attitude HUD temporarily unavailable', fb_oc_en)
             self.assertNotIn('Pitch', fb_oc_en)
 
             fb_inact_en = format_orbital_hud(
                 OrbitalHudSnapshot(active=False), body_name='Dromi 3 a', altitude_m=31_200.0, supercruise=True,
             )
-            self.assertIn('Altitude 31.2km', fb_inact_en)
-            self.assertIn('Orbital HUD inactive', fb_inact_en)
+            self.assertIn('Altitude 31.2 kilometers', fb_inact_en)
+            self.assertIn('orbital HUD inactive', fb_inact_en)
 
     def test_parse_percent_value_and_heat_hull_warning_threshold_suppression(self):
         from native.scaleform.hud.telemetry import _parse_percent_value, read_hud_telemetry

@@ -428,9 +428,9 @@ class FlightMonitorsMixin:
             except Exception:
                 break
             processed_any_sample = True
-            alerts = self.attitude_monitor.update(
-                snap, docked=docked_now, landed=landed_now, verbosity=verbosity,
-            )
+            # The fork's owner wants nose, roll and heading quiet near planets (2026-12-23). Left Alt+P reads
+            # them. 'quiet' leaves only the lines about the ship being upside down and upright again.
+            alerts = self.attitude_monitor.update(snap, docked=docked_now, landed=landed_now, verbosity='quiet')
             if not beacon_combat_tracking:
                 for text, prio, key in alerts:
                     latest_by_key[key] = (text, prio, key)

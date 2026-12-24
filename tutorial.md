@@ -78,7 +78,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 7. `Left Alt + R`: Current system, fuel %, next jump on your route (including whether the star is scoopable), and any FSD blockers (landing gear, cargo scoop, hardpoints, mass-lock, cooldown).
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.
 9. `Left Alt + O`: Active objectives and mission prompts.
-10. `Left Alt + P`: Planetary attitude, altitude, gravity, and landing guide.
+10. `Left Alt + P`: How the ship is near a planet: altitude, nose, tilt of the wings, landing guide, heading, and gravity. Nose, tilt, and heading are not spoken by themselves. Only being upside down is.
 11. `Left Alt + A`: Toggle the horizon sounds near a planet: a tone while the ship is upside down, and a chime when it is level again.
 12. `Left Alt + L`: Manual landing-pad alignment status (inside stations and on exterior pads once docking is granted).
 13. `Left Alt + T`: Target (name, distance, and shields, hull and subsystem for a ship) and weapon/hardpoint/fire-group status.

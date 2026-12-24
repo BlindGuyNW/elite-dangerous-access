@@ -1461,8 +1461,8 @@ class ProductWorkerTests(unittest.TestCase):
         w.record = lambda src, kind, payload: recorded.append((src, kind, payload))
 
         for lang, expected_mode, expected_alt, expected_hdg in (
-            ('ko', '궤도 크루즈', '고도 1.48Mm', '방위 195도'),
-            ('en', 'Orbital cruise', 'Altitude 1.48Mm', 'Heading 195 degrees'),
+            ('ko', '궤도 크루즈', '고도 1.48메가미터', '방위 195도'),
+            ('en', 'orbital cruise', 'Altitude 1.48 megameters', 'heading 195 degrees'),
         ):
             with self.subTest(lang=lang), use_language(lang):
                 delivered.clear()

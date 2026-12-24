@@ -392,7 +392,7 @@ class DashboardTests(unittest.TestCase):
         nav_items = {it.id: it for it in dash._build_category_items('navigation')}
         self.assertIn('nav.orbital', nav_items)
         self.assertIn('Dromi 3 a', nav_items['nav.orbital'].value_text)
-        self.assertIn('기체 뒤집힘 왼쪽으로 롤 177도', nav_items['nav.orbital'].value_text)
+        self.assertIn('뒤집힘, 오른쪽으로 177도 기울어짐', nav_items['nav.orbital'].value_text)
 
     def test_dashboard_preserves_official_legal_state_and_surfaces_wanted_warning(self):
         dash = ShipDashboard(self.engine)

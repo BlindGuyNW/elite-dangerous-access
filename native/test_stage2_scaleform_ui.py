@@ -245,36 +245,40 @@ class Part1BilingualAndControlFlowTests(unittest.TestCase):
         # Game landing_feedback ALWAYS wins over synthetic state descriptions in BOTH KO and EN.
         with use_language('ko'):
             txt_ko = format_orbital_hud(lvl, body_name='Achenar 3', mass_locked=True, glide_mode=True)
-            self.assertIn('완전 수평', txt_ko)
+            self.assertIn('기수 수평, 날개 수평', txt_ko)
             self.assertIn('SUITABLE TERRAIN', txt_ko)
             self.assertNotIn('착륙 가능 지형 수평 정렬 완료', txt_ko)
             self.assertIn('착륙 불가 기울기 과다', format_orbital_hud(lvl_no_fb))
 
         with use_language('en'):
             txt_en = format_orbital_hud(lvl, body_name='Achenar 3', mass_locked=True, glide_mode=True)
-            self.assertIn('Gliding', txt_en)
-            self.assertIn('Gravity 1.85G, high gravity caution', txt_en)
-            self.assertIn('Altitude 24m', txt_en)
-            self.assertIn('Level', txt_en)
-            self.assertIn('Heading 0 degrees north', txt_en)
-            self.assertIn('Mass locked', txt_en)
-            self.assertIn('SUITABLE TERRAIN', txt_en)
+            self.assertEqual(
+                txt_en,
+                'Altitude 24 meters, nose level, wings level, SUITABLE TERRAIN, gliding, mass locked, '
+                'heading 0 degrees north, gravity 1.85 G, high gravity caution, Achenar 3',
+            )
             self.assertFalse(_HANGUL_RE.search(txt_en))
 
             txt_fb_en = format_orbital_hud(lvl_no_fb)
-            self.assertIn('Unsuitable, attitude too steep', txt_fb_en)
-            self.assertIn('Heading 90 degrees east', txt_fb_en)
+            self.assertIn('unsuitable, attitude too steep', txt_fb_en)
+            self.assertIn('heading 90 degrees east', txt_fb_en)
             self.assertFalse(_HANGUL_RE.search(txt_fb_en))
 
             txt_inv_en = format_orbital_hud(inv)
-            self.assertIn('Nose 12 degrees below horizon', txt_inv_en)
-            self.assertIn('Inverted, roll right 175 degrees', txt_inv_en)
-            self.assertIn('Heading 270 degrees west', txt_inv_en)
+            self.assertEqual(
+                txt_inv_en,
+                'Altitude 200 meters, nose 12 degrees down, upside down, tilted left 175 degrees, '
+                'heading 270 degrees west, gravity 0.50 G',
+            )
             self.assertFalse(_HANGUL_RE.search(txt_inv_en))
 
-            self.assertEqual(format_pitch_korean(0.0), 'Nose level')
-            self.assertEqual(format_roll_korean(0.0), 'Roll level')
-            self.assertEqual(format_heading_korean(180.0), 'Heading 180 degrees south')
+            self.assertEqual(format_pitch_korean(0.0), 'nose level')
+            self.assertEqual(format_roll_korean(0.0), 'wings level')
+            # It says how the ship is, not which way to roll
+            self.assertEqual(format_roll_korean(-36.0), 'tilted left 36 degrees')
+            self.assertEqual(format_roll_korean(36.0), 'tilted right 36 degrees')
+            self.assertEqual(format_pitch_korean(27.0), 'nose 27 degrees up')
+            self.assertEqual(format_heading_korean(180.0), 'heading 180 degrees south')
             self.assertIn('not active', format_orbital_hud(OrbitalHudSnapshot(active=False)))
 
     def test_compass_direction_en_and_verbatim_scoop_warning(self):
