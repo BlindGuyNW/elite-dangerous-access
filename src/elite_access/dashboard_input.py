@@ -46,7 +46,7 @@ FLIGHT_HOTKEY_MAP: dict[str, str] = {
     'e': 'hostile_status',
 }
 
-# Left Alt + arrows step through the open Details text. They are claimed only while there is
+# Left Alt + arrows step through the open Details text or the Fire Groups summary. They are claimed only while there is
 # text to read, so everywhere else the game still receives them.
 LINE_READER_VK_MAP: dict[int, str] = {
     VK_UP: 'line_previous',

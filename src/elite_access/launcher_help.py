@@ -79,7 +79,7 @@ _SHORTCUT_HELP_EN = (
     '- Left Alt + B: 3D radar summary (nearby star/body and ship contacts)\n'
     '- Left Alt + F: Nearest star bearing and fuel-scoop status (hazard zone, heat, fuel, scoop rate)\n'
     '- Left Alt + E: Hostile ship count, nearest hostile bearing, distance, closing cue, and lock status\n'
-    '- Left Alt + Down/Up arrow: Next or previous line of the Details pop-up in the Navigation list\n'
+    '- Left Alt + Down/Up arrow: Next or previous line of the Details pop-up in the Navigation list, or of the Fire Groups summary\n'
     '\n'
     '3. Safety Guards and Global Launcher Hotkeys\n'
     '- Tab Boost Safety Guard: Blocks an accidental single Tab boost near stations or with landing gear deployed. '

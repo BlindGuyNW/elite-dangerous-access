@@ -511,6 +511,7 @@ def _read_active_ui_focus_once(
         is_editing=bool(hit.get('is_editing', False)),
         slot_id=hit.get('slot_id'),
         is_wait_state=bool(hit.get('is_wait_state', False)),
+        reader_lines=tuple(hit.get('reader_lines') or ()),
     ), False
 
 

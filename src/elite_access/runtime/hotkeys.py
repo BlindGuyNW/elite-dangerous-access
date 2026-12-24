@@ -686,11 +686,11 @@ class HotkeysMixin:
         })
 
     def _sync_line_reader(self) -> LineReader:
-        """Point the line reader at the open Details text, and claim its keys only while there is one."""
+        """Point the line reader at what this screen offers, and claim its keys only while there is something."""
         reader = getattr(self, '_line_reader', None)
         if reader is None:
             reader = self._line_reader = LineReader()
-        text = self.provider.current_details_text() if isinstance(self.provider, UIProvider) else None
+        text = self.provider.current_reader_lines() if isinstance(self.provider, UIProvider) else None
         active = reader.set_text(text)
         if self.dashboard_gate is not None:
             self.dashboard_gate.configure(line_reader_active=active)

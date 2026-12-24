@@ -30,6 +30,7 @@ class UIFocusSnapshot:
     is_editing: bool = False
     slot_id: int | None = None
     is_wait_state: bool = False
+    reader_lines: tuple[str, ...] = ()  # read with Left Alt and the arrows, not part of the signature
 
     @property
     def signature(self) -> tuple[Any, ...]:
@@ -128,6 +129,8 @@ class UISessionCache:
         self.ancestor_chains: dict[tuple[int, int], dict[str, Any]] = {}
         # Fast-path cached HUD/overlay root metadata keyed by hud_key (validated in hud/_fast_root.py).
         self.hud_roots_fast: dict[str, dict[str, Any]] = {}
+        # Last reading of all Fire Groups rows: key, time, rows and summary lines (screens/fire_groups.py).
+        self.fire_groups: tuple | None = None
         # Scoped trait-ownership tracking: root_display -> holder, traits -> {holders}, pending traits -> root.
         self._root_to_holder: dict[int, int] = {}
         self._trait_holders: dict[int, set[int]] = {}
@@ -279,6 +282,7 @@ class UISessionCache:
         self._pending_invalidated_holders.clear()
         self._pending_unscoped_invalidation = False
         self.hud_roots_fast.clear()
+        self.fire_groups = None
         self.invalidate_traits()
         for col in (self.resource_classes, self.resource_roots, self.resource_holders, self._root_to_holder):
             col.clear()
