@@ -43,6 +43,7 @@ from native.scaleform.screens.navigation import _peek_navigation_row
 from native.scaleform.screens.new_commander import (
     _NEW_COMMANDER_WIZARD_ROOTS, _peek_new_commander_wizard_context,
 )
+from native.scaleform.screens.mission_board import contact_texts, mission_page_lines, mission_row_texts
 from native.scaleform.screens.missions_and_codex import (
     _MISSION_DETAILS_CLASSES, _collect_mission_details_texts,
     _peek_codex_context, _peek_livery_context, _peek_mission_board_context,
@@ -110,6 +111,7 @@ def _extract_focused_node_hit(
     is_wait_state = False
     extra_toggled: bool | None = None
     extra_expanded: bool | None = None
+    reader_lines: tuple[str, ...] = ()
 
     if is_text_input:
         texts, description, input_value, is_editing = _extract_text_input_context(
@@ -287,6 +289,15 @@ def _extract_focused_node_hit(
                 graph, node, short_cls, ancestors, texts, description, cache,
                 check_wait_state=False,
             )
+            if short_cls == 'MissionListButton':
+                texts = mission_row_texts(graph, node, texts, cache)
+            elif short_cls == 'ScrollPane' and _find_ancestor(ancestors, classes=('FactionInformationPanel',)):
+                texts = contact_texts(texts)
+            on_details = _find_ancestor(ancestors, classes=tuple(_MISSION_DETAILS_CLASSES)) is not None
+            on_briefing = on_details and short_cls == 'Box'
+            reader_lines = mission_page_lines(graph, short_cls, ancestors, cache, fresh=on_briefing)
+            if on_briefing and reader_lines:
+                texts, description = tuple(line.rstrip('.') for line in reader_lines), None
     elif root_class == 'TradeCargoMenu2App':
         texts, description = _peek_trade_cargo_context(
             graph, node, short_cls, ancestors, texts, description, cache,
@@ -622,5 +633,6 @@ def _extract_focused_node_hit(
             'is_editing': is_editing,
             'slot_id': outfitting_slot_id,
             'is_wait_state': is_wait_state,
+            'reader_lines': reader_lines,
         }
     return None

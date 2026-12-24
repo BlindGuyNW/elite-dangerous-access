@@ -291,7 +291,7 @@ def dashboard_help_text() -> str:
         'Left Alt+L manual docking alignment, Left Alt+T target and weapons, Left Alt+B 3D radar summary, '
         'Left Alt+F nearest star and fuel-scoop status, Left Alt+E hostile contact bearing and distance. '
         'In the Navigation list Details pop-up, Left Alt+Down and Left Alt+Up read the next and previous line. '
-        'On the Fire Groups tab they read a summary of your groups. '
+        'On the Fire Groups tab they read a summary of your groups, and on the page of a mission they read the mission. '
         'Dashboard quick-read keys: F fuel, S shields, H hull and heat, P power distribution, G ship systems, '
         'T target, N navigation and FSD, L location and docking, C cargo, M missions, W warnings, '
         'R recent comms, A coordinates. Press Escape or slash to close.',
