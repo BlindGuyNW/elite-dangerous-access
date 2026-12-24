@@ -158,4 +158,7 @@ def format_destination_readout(
 def build_destination_readout(worker: Any, hud: Any, *, supercruise: bool, receding: bool) -> str:
     """Collect the worker's destination and format the ``Left Alt + D`` readout."""
     destination, known = current_destination(worker)
-    return format_destination_readout(destination, hud, known=known, supercruise=supercruise, receding=receding)
+    text = format_destination_readout(destination, hud, known=known, supercruise=supercruise, receding=receding)
+    if supercruise and worker._read_valid_state('flight.supercruise_assist') is True:
+        text = f"{text}, {pick('슈퍼크루즈 어시스트 활성', 'Supercruise Assist active')}"
+    return text

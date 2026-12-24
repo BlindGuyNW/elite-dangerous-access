@@ -1277,7 +1277,7 @@ class ShipOperationFeedback:
                 ))
         elif event == 'NavRouteClear':
             messages.append(self.engine.make_message(
-                pick('항로가 해제되었습니다', 'Route cleared'),
+                pick('설정된 항로가 해제되었습니다', 'Plotted route cleared'),
                 INFO, 'ship:nav_route_cleared', scope='journal_event',
             ))
         elif event == 'ApproachBody' and verbosity != 'quiet':

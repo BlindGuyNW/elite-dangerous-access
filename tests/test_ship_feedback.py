@@ -1292,13 +1292,13 @@ class ShipFeedbackTests(unittest.TestCase):
                 'ko',
                 '경로 설정 완료, 목적지 성계 Matet, 2회 점프, 다음 경유지 Tarnkappe',
                 '경로 설정 완료, 목적지 성계 Sharur, 1회 점프',
-                '항로가 해제되었습니다',
+                '설정된 항로가 해제되었습니다',
             ),
             (
                 'en',
                 'Route plotted to star system Matet, 2 jumps, Next hop Tarnkappe',
                 'Route plotted to star system Sharur, 1 jump',
-                'Route cleared',
+                'Plotted route cleared',
             ),
         ):
             with self.subTest(lang=lang), use_language(lang):

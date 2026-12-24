@@ -137,6 +137,16 @@ class WorkerDestinationTests(unittest.TestCase):
         worker = self._worker(_nav(address=12345))
         self.assertEqual(current_destination(worker), (None, False))
 
+    def test_supercruise_assist_is_named_while_it_flies(self):
+        worker = self._worker(_nav())
+        states = {'location.system': 'Orna', 'flight.supercruise_assist': True}
+        worker._read_valid_state = states.get
+        with use_language('en'):
+            for supercruise, assist, named in ((True, True, True), (True, False, False), (False, True, False)):
+                states['flight.supercruise_assist'] = assist
+                text = build_destination_readout(worker, STATION_TARGETED, supercruise=supercruise, receding=False)
+                self.assertEqual(text.endswith(', Supercruise Assist active'), named, text)
+
     def test_unchanged_status_file_is_read_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'Status.json'
