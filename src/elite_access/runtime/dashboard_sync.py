@@ -435,7 +435,9 @@ class DashboardSyncMixin:
         self._cached_engine_target_name = eng_tgt
 
         latest_cmp = (
-            self._resolve_live_compass_snapshot(self.provider.latest_compass_snapshot(max_age_s=1.5))
+            self._resolve_live_compass_snapshot(
+                self.provider.latest_compass_snapshot(max_age_s=1.5), for_destination=True,
+            )
             if isinstance(self.provider, UIProvider)
             else None
         )

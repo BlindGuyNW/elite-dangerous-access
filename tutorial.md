@@ -73,8 +73,8 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 2. `Left Alt + D`: Where you are heading. For a place in this system, its distance and, in Supercruise, the seconds at current speed. For another star system, "Next jump" with its name and distance. An object you have only selected nearby is read by `Left Alt + T`.
 3. `Left Alt + H`: Shields, hull, and heat.
 4. `Left Alt + V`: One-line flight summary.
-5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon. It is on from your first launch in each session. It is silent only while the docking computer launches or docks the ship. After a take-off from a planet your destination can lie below the ground, so climb first and follow the beacon once you are in supercruise.
-6. `Left Alt + G`: Which way to turn, and how far, to face your destination. `Left Alt + D` says what the destination is.
+5. `Left Alt + C`: Toggle 3D compass / cargo-scoop audio beacon. It is on from your first launch in each session. It leads to your target if you have one, such as a ship, a station or a signal, and otherwise to your destination. When the target is cleared or destroyed, it goes back to the destination. It also leads to the destination while your FSD charges. A station you have just left does not count as a target until you select it again. In Supercruise only a targeted ship takes the beacon. It is silent only while the docking computer launches or docks the ship. After a take-off from a planet your destination can lie below the ground, so climb first and follow the beacon once you are in supercruise.
+6. `Left Alt + G`: Which way to turn, and how far, to face what the beacon leads to. `Left Alt + T` reads your target, and `Left Alt + D` says what the destination is.
 7. `Left Alt + R`: Current system, fuel %, next jump on your route (including whether the star is scoopable), and any FSD blockers (landing gear, cargo scoop, hardpoints, mass-lock, cooldown).
 8. `Left Alt + M`: Recent ship computer messages and damaged or offline module alerts.
 9. `Left Alt + O`: Active objectives and mission prompts.
@@ -132,7 +132,7 @@ Practice this loop between `Matet` (`Coelho Station`) and `Sharur` (`Archias Por
    - The **star rumble/crackle soundscape** marks where the star or obstacle itself sits—always steer **away** from it until you hear **"Path clear"**, and keep the star behind/clear before throttling up or charging FSD.
 5. **Select Station & Fly Supercruise:**
    - Open `1` External Panel -> Navigation, pick your destination station (for example, `Archias Port`), and choose **Lock Destination** (or **Lock and Supercruise Assist** if equipped).
-   - The 3D compass beacon is on by default, and `Left Alt + C` switches it off and on. It ticks from the direction of your destination, and the kind of tick tells you what to do:
+   - The 3D compass beacon is on by default, and `Left Alt + C` switches it off and on. It ticks from the direction of your target, or of your destination if nothing is targeted, and the kind of tick tells you what to do:
       - **Two quick rising notes:** the destination is above your nose. Pitch up.
       - **A lower ping:** it is below your nose. Pitch down.
       - **A hollow "beep beep":** the height is right. Turn left or right, towards the sound. This one keeps the same pace.
