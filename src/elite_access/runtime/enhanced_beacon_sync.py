@@ -541,6 +541,8 @@ class EnhancedBeaconSyncMixin:
             play_clear_chime = bool(solution.path_just_cleared and not preserve_escape_vec)
             sb = getattr(self, 'spatial_beacon', None)
             beacon_live = bool(sb is not None and sb.enabled)
+            # Whether the beacon really leads around the obstacle, so that no second warning is needed.
+            self._beacon_leads_around = bool(beacon_live and solution.detour_active and not preserve_escape_vec)
 
             # 1. Update 3D collider soundscape (muted during normal-space docking computer;
             #    omit hazard_star loop while the safe-direction guide beacon is off so players

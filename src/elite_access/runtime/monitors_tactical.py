@@ -266,22 +266,18 @@ class TacticalMonitorsMixin:
             and not collider_snd.status().get('backend_error')
             and enh_sol is not None
             and enh_sol.detour_active
-            and bool(enh_sol.colliders)
+            and any(c.kind != 'planet_body' for c in enh_sol.colliders)  # planets are silent
         )
+        beacon_leads_around = bool(enh_sol is not None and getattr(self, '_beacon_leads_around', False))
         star_adv = getattr(self, 'star_avoidance', None)
         if star_adv is None:
             return
 
         # Pre-check audio availability before evaluating speech cooldowns.
-        # When Enhanced 3D Beacon detour + 3D collider soundscape is actively guiding,
-        # suppress redundant legacy verbal star-evasion chatter.
-        suppress_legacy_star_speech = (not allow_speech) or bool(
-            soundscape_star_active
-            and enh_sol is not None
-            and enh_sol.detour_active
-            and self.spatial_beacon is not None
-            and self.spatial_beacon.enabled
-        )
+        # The spoken warning rests only while the beacon leads around the body, or while a star can be
+        # heard. During an interdiction or a jump alignment the beacon points elsewhere, and a planet
+        # is silent, so then it must speak.
+        suppress_legacy_star_speech = (not allow_speech) or beacon_leads_around or soundscape_star_active
         decision = star_adv.evaluate(
             latest_snap,
             overheating=overheating_now,

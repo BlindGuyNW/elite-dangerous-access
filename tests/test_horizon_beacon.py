@@ -197,6 +197,53 @@ class HorizonBeaconTests(unittest.TestCase):
         flown = self._fly([(30, 0), (0, 0), (170, -35), (60, -35), (9, -35), (0, -35), (20, 0), (0, 0)], guiding=True)
         self.assertEqual([chimes for _, chimes in flown], [0, 0, 0, 0, 1, 1, 1, 1])
 
+    def test_a_missing_roll_does_not_count_as_level_while_upside_down(self):
+        flown = self._fly([(170, 0), (None, 0), (170, 0)], guiding=False)
+        self.assertEqual([chimes for _, chimes in flown], [0, 0, 0])
+
+    def test_first_chime_survives_a_slow_sound_output(self):
+        import time as _t
+        made = []
+
+        def slow(**kw):
+            _t.sleep(0.25)
+            made.append(_FakeHorizonBackend(**kw))
+            return made[-1]
+
+        beacon = HorizonAudioBeacon(backend_factory=slow, lazy_init=True)
+        try:
+            beacon.set_enabled(True)
+            for i in range(8):
+                beacon.update_orbital(SimpleNamespace(active=True, pitch_deg=0.0, roll_deg=40.0 if i == 0 else 0.0))
+                _t.sleep(0.07)
+            self.assertEqual(made[0].chimes, 1)
+        finally:
+            beacon.close()
+
+    def test_worker_passes_on_whether_the_beacon_guides(self):
+        from elite_access.runtime import ProductWorker
+        from elite_access.spatial_beacon import SpatialCompassBeacon
+        compass = SpatialCompassBeacon(backend_factory=lambda **_kw: MagicMock(), lazy_init=False)
+        compass._ensure_thread_locked = lambda: None
+        told = []
+        worker = SimpleNamespace(
+            horizon_beacon=SimpleNamespace(set_beacon_guiding=told.append, update_orbital=lambda _s: None),
+            spatial_beacon=compass, compass_align=None, _orbital_samples=MagicMock(),
+        )
+        target = SimpleNamespace(active=True, in_front=True, vector=(0.0, 1.0, 0.0), elevation_deg=0.0, off_axis_deg=40.0)
+        try:
+            for step in (lambda: compass.set_enabled(True), lambda: compass.update_compass(target),
+                         lambda: compass.update_compass(None), lambda: compass.update_compass(target),
+                         lambda: compass.set_enabled(False)):
+                step()
+                ProductWorker._on_orbital_sample(worker, None)
+            self.assertEqual(told, [False, True, False, True, False])
+            worker.spatial_beacon = None
+            ProductWorker._on_orbital_sample(worker, None)
+            self.assertEqual(told[-1], False)
+        finally:
+            compass.close()
+
     def test_left_alt_a_off_silences_tone_and_chime(self):
         beacon = HorizonAudioBeacon(backend_factory=_FakeHorizonBackend, lazy_init=False)
         beacon._ensure_thread_locked = lambda: None

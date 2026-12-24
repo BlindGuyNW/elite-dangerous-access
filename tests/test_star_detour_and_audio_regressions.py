@@ -299,6 +299,40 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         self.assertEqual(sol_pl.beacon_duck_scale, 1.0)
         self.assertFalse(sc_pl and sc_pl[-1])
 
+    def _planet_ahead(self, *, beacon=True, interdicted=False, jump_align=False, soundscape=False):
+        """Fly at a planet in supercruise and return what the older planet warning says."""
+        rad = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 0.8, 0.3),))
+        rt, _sc, _bc, _al = _make_worker(
+            beacon_enabled=beacon, rad_snap=rad, escape_active=jump_align, escape_is_jump=jump_align)
+        if not soundscape:
+            rt.collider_soundscape = None
+        rt._last_fsd_jump_arrival_mono = -1e9
+        read = rt._read_valid_state
+        rt._read_valid_state = lambda sid: interdicted if sid == 'warning.interdicted' else read(sid)
+        rt._latest_raw_compass_snap = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1, vector=(0.0, 1.0, 0.0), azimuth_deg=0.0,
+            elevation_deg=0.0, off_axis_deg=0.0, aligned=True, validated=True,
+        )
+        rt.proximity_beacon = None
+        rt._radar_samples = queue.Queue()
+        rt._radar_samples.put(rad)
+        said: list[str] = []
+        rt.deliver = lambda msgs: said.extend(m.text for m in msgs)
+        rt.record = lambda *_a, **_kw: None
+        rt._sync_dashboard_context = lambda: None
+        with use_language('en'):
+            rt._poll_radar_monitor()
+        return [s for s in said if 'blocking path' in s]
+
+    def test_planet_warning_rests_only_while_the_beacon_leads_around_the_planet(self):
+        for soundscape in (False, True):  # a sound output opened earlier must not matter
+            with self.subTest(soundscape=soundscape):
+                self.assertEqual(self._planet_ahead(soundscape=soundscape), [])
+                self.assertEqual(len(self._planet_ahead(beacon=False, soundscape=soundscape)), 1)
+                # Here the beacon points elsewhere and the planet is silent, so the warning must come.
+                self.assertEqual(len(self._planet_ahead(interdicted=True, soundscape=soundscape)), 1)
+                self.assertEqual(len(self._planet_ahead(jump_align=True, soundscape=soundscape)), 1)
+
     def test_hot_supercruise_jump_charge_yields_to_star_detour_in_sync_and_hotkey(self):
         star = _sphere(0.0, 0.0, 1.5, 0.48, is_hazard=True)
         rad = RadarSnapshot(visible=True, spheres=(star,))

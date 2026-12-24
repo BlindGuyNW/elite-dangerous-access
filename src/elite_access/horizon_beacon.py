@@ -525,7 +525,7 @@ class HorizonAudioBeacon:
             else:
                 if roll_err > self._level_enter_deg or pitch_err > self._level_enter_deg:
                     self._has_been_tilted = True
-                elif roll_err <= self._level_enter_deg and pitch_err <= self._level_enter_deg:
+                elif not self._inverted and roll_err <= self._level_enter_deg and pitch_err <= self._level_enter_deg:
                     self._is_level = True
                     if self._has_been_tilted and not self._beacon_guiding:
                         chime = True
@@ -571,6 +571,8 @@ class HorizonAudioBeacon:
                 )
             if need_init:
                 self._ensure_backend()
+                if now_ns is None:
+                    ts = time.monotonic_ns()  # opening the output takes time, and newer samples must not count as invalid
             with self._lock:
                 backend = self._backend
                 if backend is None or self._closed or self._backend_error is not None:
