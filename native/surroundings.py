@@ -25,6 +25,12 @@ Read-only, and only on builds whose places are known. Everything was found on 4.
   address of its first rock at +0x0, or its own address when it has none. A rock has the next one of its entry at +0x18, and the
   last one points back to the entry. A rock has its place at +0x60 and its physics body at +0x98, whose box is at +0x40.
 
+- ``SensorSystem`` +0xB40 leads to the game's model of the star system. Its +0x258 is the system's number, +0x380 how many bodies it has,
+  +0x388 leads to their places and +0x3A8 to a list of 16 bytes for each: the number of its first child, how many children, and the address
+  of its description. A place takes 0x180 bytes and has the position in meters, as three doubles, at +0x160. A description has the body's
+  number at +0x18, its type at +0x20 (1 star, 2 planet or moon, 3 ring, 4 belt, 6 station, 7 belt cluster) and its name at +0x28.
+  Checked in Matet, Dromi and Sharur. The model also has bodies that the scanner does not mark, so only the marked ones are listed.
+
 The rocks do not move, so their places are read once and then shifted along when the game moves its origin.
 The core rocks are left unmarked on purpose: a sighted pilot can only tell them apart with a pulse wave analyser.
 """
@@ -37,6 +43,7 @@ from typing import Any, Callable
 
 from elite_access.native_client import NativeReadError
 from native.menu_watch_probe import PacketAnchorChanged
+from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
 from native.sensor_transforms import _discard_packet, _end_packet, _finite_vec3, _is_plausible_user_ptr, _read_batch_chunked
 
 Vec3 = tuple[float, float, float]
@@ -57,6 +64,7 @@ KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
         'stations': (0x6071A60, 0x5D0),
         'owners': (0x6070ED0, 0x188),
         'people': (0x605A300, 0x378),
+        'system': 0xB40,
         'rock_type': 0x55F3788,
         'body_type': 0x5180B48,
     },
@@ -65,6 +73,9 @@ KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
 FLAG_SHIP, FLAG_STATION = 0x81, 0x2
 SHIP, STATION, WAKE, CHUNK, CARGO, LIMPET, MATERIAL, ROCK, UNKNOWN = (
     'ship', 'station', 'wake', 'chunk', 'cargo', 'limpet', 'material', 'rock', 'unknown')
+STAR, PLANET, MOON = 'star', 'planet', 'moon'
+MARK_FITS = math.cos(math.radians(0.5))  # our own choice. In Matet every mark was within 0.01 degrees of its body
+_MOST_BODIES, _PLACE, _PLACE_AT = 1024, 0x180, 0x160
 LIMPETS = ('hatch_breaker', 'fuel_transfer', 'collector', 'prospector', 'repair', 'research', 'decontamination', 'recon')
 _OWN_NAME = 3  # in the definition of a canister: the thing is called by its contents alone
 _LONGEST_KEY = 200
@@ -115,6 +126,8 @@ class SurroundingsCache:
     slots: dict[int, int] = field(default_factory=dict)  # where the address of each rock was read
     sizes: dict[int, float] = field(default_factory=dict)
     field_at: float = -1e9
+    system: tuple[int, int, int] | None = None  # the system's number, how many bodies, and where their list is
+    bodies: tuple[tuple[int, int, str, str], ...] = ()  # row, number, kind and name of each star, planet and moon
 
     def forget_rocks(self) -> None:
         self.rocks, self.slots, self.sizes = {}, {}, {}
@@ -497,6 +510,66 @@ def _learn_sizes(session: Any, recipe: dict[str, Any], cache: SurroundingsCache,
         cache.sizes.update({r: found.get(r, 0.0) for r in rocks})
 
 
+def _learn_bodies(session: Any, slot: int, count: int, rows_at: int) -> tuple[tuple[int, int, str, str], ...]:
+    """The stars, planets and moons of a system. ``slot`` holds the address of the list."""
+    raw = session.read(rows_at, count * 16, slot, rows_at, count * 16)
+    links = [_pointer(raw, k * 16 + 8) for k in range(count)]
+    told = _read_batch_chunked(session, [(d, 0x30, rows_at + k * 16 + 8, d, 0x30) for k, d in enumerate(links) if d])
+    about = dict(zip((k for k, d in enumerate(links) if d), told))
+    types = {k: struct.unpack_from('<I', a, 0x20)[0] for k, a in about.items()}
+    parent: dict[int, int] = {}
+    for k in range(count):
+        first, children = struct.unpack_from('<II', raw, k * 16)
+        parent.update({c: k for c in range(first, min(first + children, count))})
+    out = []
+    for k, a in about.items():
+        if types[k] in (1, 2):
+            kind = STAR if types[k] == 1 else MOON if types.get(parent.get(k, -1)) == 2 else PLANET
+            out.append((k, struct.unpack_from('<Q', a, 0x18)[0], kind, _letters(session, links[k] + 0x28, _pointer(a, 0x28))))
+    return tuple(out)
+
+
+def _find_bodies(session: Any, scanner_type: int, model_at: int, cache: SurroundingsCache, sensors: Any, marks: tuple) -> list[SpaceObject]:
+    """The stars, planets and moons that the scanner marks in supercruise. The mark has the direction, and the model name and distance."""
+    def work() -> list[tuple[tuple[int, int, str, str], Vec3]]:
+        slot = sensors.sensor_addr + model_at
+        model = _pointer(session.object_fields(sensors.sensor_addr, scanner_type, ((model_at, 8),))[(model_at, 8)])
+        if not model:
+            return []
+        head = session.read(model + 0x258, 0x158, slot, model, 0x3B0)
+        number, count, places = struct.unpack_from('<Q', head)[0], struct.unpack_from('<Q', head, 0x128)[0], _pointer(head, 0x130)
+        rows, rows_at = struct.unpack_from('<Q', head, 0x148)[0], _pointer(head, 0x150)
+        if not (0 < count == rows <= _MOST_BODIES and places and rows_at):
+            return []
+        if cache.system != (number, count, rows_at):
+            cache.bodies = _learn_bodies(session, model + 0x3A8, count, rows_at)
+            cache.system = (number, count, rows_at)
+        found = _read_batch_chunked(session, [
+            (places + b[0] * _PLACE + _PLACE_AT, 24, model + 0x388, places, count * _PLACE) for b in cache.bodies])
+        return [(b, struct.unpack('<3d', raw)) for b, raw in zip(cache.bodies, found)]
+
+    found = _packet(session, work)
+    if found is None:
+        cache.system = None  # what was learned in a packet that failed can't be trusted
+        return []
+    seen = [(b, _seen_from_ship(place, sensors.own_pos, sensors.own_axes)) for b, place in found]
+    pairs = []
+    for i, (x, y, z, star) in enumerate(marks):
+        size = math.hypot(x, y, z)
+        for b, view in seen if size > 1e-6 else ():
+            if view is not None and star == (b[2] == STAR):
+                fits = (x * view[1][0] + y * view[1][1] + z * view[1][2]) / size
+                if fits >= MARK_FITS:
+                    pairs.append((fits, i, b, view))
+    out: list[SpaceObject] = []
+    used: set[tuple[str, int]] = set()
+    for _fits, i, b, view in sorted(pairs, key=lambda p: -p[0]):
+        if ('mark', i) not in used and ('body', b[1]) not in used:
+            used |= {('mark', i), ('body', b[1])}
+            out.append(SpaceObject(('body', b[1]), b[2], view[0], view[1], name=b[3] or None))
+    return out
+
+
 def _seen_from_ship(place: Vec3, own: Vec3, axes: tuple[Vec3, Vec3, Vec3]) -> tuple[float, Vec3] | None:
     away = [a - b for a, b in zip(place, own)]
     distance = math.hypot(*away)
@@ -506,7 +579,7 @@ def _seen_from_ship(place: Vec3, own: Vec3, axes: tuple[Vec3, Vec3, Vec3]) -> tu
 
 
 def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache: SurroundingsCache, now: float,
-                      affiliations: dict[int, str] | None = None) -> tuple[SpaceObject, ...] | None:
+                      affiliations: dict[int, str] | None = None, body_marks: tuple = ()) -> tuple[SpaceObject, ...] | None:
     """Everything around the ship, nearest first. None on a build whose places are not known."""
     recipe = KNOWN_SURROUNDINGS_BY_BUILD.get(build_id or '')
     if recipe is None or sensors is None:
@@ -534,6 +607,9 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
             model=details.get(kind, cache.types).get(c.entity), police=c.entity in cache.police, affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked,
             name_key=name_key, own_name=own_name, pilot=cache.pilots.get(c.entity) if kind == SHIP else None))
     axes = getattr(sensors, 'own_axes', None)
+    if axes is not None and body_marks:
+        scanner = KNOWN_SENSOR_RECIPES_BY_BUILD[build_id or '']['sensor_vtable_rva']
+        out += _find_bodies(session, scanner, recipe['system'], cache, sensors, body_marks)
     if axes is not None:
         if now - cache.field_at >= FIELD_EVERY_S:
             cache.field_at = now

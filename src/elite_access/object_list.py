@@ -40,6 +40,9 @@ def is_hostile(o: Any) -> bool:
     return o.kind == 'ship' and o.affiliation == 'hostile_red'
 
 
+BODIES = ('star', 'planet', 'moon')
+
+
 @dataclass(frozen=True)
 class Category:
     name: str
@@ -52,6 +55,7 @@ CATEGORIES: tuple[Category, ...] = (
     Category('hostile', lambda: pick('적대 함선', 'Hostile ships'), is_hostile),
     Category('ships', lambda: pick('기타 함선', 'Other ships'), lambda o: o.kind == 'ship' and not is_hostile(o)),
     Category('stations', lambda: pick('정거장', 'Stations'), lambda o: o.kind == 'station'),
+    Category('bodies', lambda: pick('항성과 행성', 'Stars and planets'), lambda o: o.kind in BODIES),
     Category('cargo', lambda: pick('화물', 'Cargo'), lambda o: o.kind in ('cargo', 'material')),
     Category('chunks', lambda: pick('채굴 조각', 'Mining Fragments'), lambda o: o.kind == 'chunk'),
     Category('rocks', lambda: pick('소행성', 'Rocks'), lambda o: o.kind == 'rock'),
@@ -100,6 +104,9 @@ def label(o: Any) -> str:
         return pick('고에너지 FSD 웨이크', 'High Energy FSD Wake') if o.model == 'high' else pick('저에너지 FSD 웨이크', 'Low Energy FSD Wake')
     if o.kind == 'limpet':
         return limpet_name(o.model)
+    if o.kind in BODIES:
+        kind = {'star': pick('항성', 'star'), 'planet': pick('행성', 'planet')}.get(o.kind) or pick('위성', 'moon')
+        return f'{o.name}, {kind}' if o.name else kind[:1].upper() + kind[1:]
     if o.name:
         return o.name
     return {

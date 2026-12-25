@@ -259,6 +259,35 @@ class Supercruise(English):
         ship.states['flight.supercruise'] = False
         self.assertEqual(ship.poll(), ['Tracking stopped, beacon on Coelho Station'])
 
+    STAR = thing('star', 1, 679 * LS, name='Sharur A')
+    PLANET = thing('planet', 2, 634 * LS, name='Sharur A 4')
+    MOON = thing('moon', 3, 6.1e6, name='Sharur A 3 a')
+
+    def bodies(self, event=None):
+        ship = _Ship((self.STAR, self.PLANET, self.MOON, self.COBRA))
+        ship.states['flight.supercruise'] = True
+        ship._note_scanned_pilot(*(event or ('FSDJump', {'Population': 6000})))
+        return ship
+
+    def test_stars_and_planets_have_a_category_and_the_beacon(self):
+        ship = self.bodies()
+        ship.press('object_category_next')
+        self.assertEqual(ship.press('object_category_next'), 'Stars and planets, 3. Sharur A 3 a, moon, 6.1 megameters, ahead')
+        self.assertEqual(ship.press('object_next'), 'Sharur A 4, planet, 634 light seconds, ahead, 2 of 3')
+        self.assertEqual(ship.press('object_track'), 'Beacon on tracked Sharur A 4')
+        self.assertEqual(ship.beacon().target_name, 'Sharur A 4')
+
+    def test_a_name_nobody_may_know_yet_is_left_out(self):
+        ship = self.bodies(('FSDJump', {'Population': 0}))
+        self.assertEqual(ship.press('object_next'), 'Moon, 6.1 megameters, ahead, 1 of 4')
+        self.assertEqual(ship.press('object_track'), 'Beacon on tracked moon')
+        ship._note_scanned_pilot('Scan', {'BodyName': 'Sharur A 4'})
+        self.assertIn('Sharur A 4, planet', ship.press('object_next', 'object_next'))
+        self.assertIn('Star, 679 light seconds', ship.press('object_next'))
+        ship._note_scanned_pilot('Location', {'StarSystem': 'Sharur'})  # without a population it says nothing new
+        ship._note_scanned_pilot('FSSAllBodiesFound', {})
+        self.assertIn('Sharur A 4, planet', ship.press('object_previous'))
+
     def test_an_interdiction_takes_the_beacon_for_as_long_as_it_lasts(self):
         ship = self.ship()
         ship.press('object_next', 'object_track')

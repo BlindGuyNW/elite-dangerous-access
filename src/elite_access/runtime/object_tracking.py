@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from ..i18n import pick, t
-from ..object_list import ObjectList, direction, distance_text, label, scanned_pilot
+from ..object_list import BODIES, ObjectList, direction, distance_text, label, scanned_pilot
 
 FRESH_S = 2.5
 OWN_SIZE_M = 60.0  # our own choice: a hit this near to a ship, a chunk or a canister is that thing
@@ -40,8 +40,10 @@ def tracked_name(o: Any) -> str:
     """The name inside a sentence, such as "tracked large rock" but "tracked Eagle"."""
     if o.kind == 'chunk':
         return pick('채굴 조각', 'Mining Fragment')
+    if o.kind in BODIES and o.name:
+        return o.name
     name = label(o)
-    own_words = o.kind == 'rock' or (o.kind in ('ship', 'station', 'unknown') and not o.model and not o.name)
+    own_words = o.kind == 'rock' or o.kind in BODIES or (o.kind in ('ship', 'station', 'unknown') and not o.model and not o.name)
     return name[:1].lower() + name[1:] if own_words else name
 
 
@@ -54,9 +56,21 @@ class ObjectTrackingMixin:
             self._scanned_pilots = set()
         elif kind == 'ShipTargeted' and (name := scanned_pilot(event)):
             self._scanned_pilots = {*getattr(self, '_scanned_pilots', ()), name}
+        self._note_known_bodies(kind, event)
+
+    def _note_known_bodies(self, kind: Any, event: dict[str, Any]) -> None:
+        """Remember which stars and planets the pilot can know by name: all of them where people live, and elsewhere the scanned ones."""
+        if kind in ('FSDJump', 'CarrierJump') or (kind == 'Location' and 'Population' in event):
+            self._bodies_all_known, self._bodies_scanned = bool(event.get('Population')), set()
+        elif kind == 'FSSAllBodiesFound':
+            self._bodies_all_known = True
+        elif kind == 'Scan' and event.get('BodyName'):
+            self._bodies_scanned = {*getattr(self, '_bodies_scanned', ()), event['BodyName']}
 
     def _as_the_pilot_knows_them(self, objects: tuple) -> tuple:
-        known = getattr(self, '_scanned_pilots', ())
+        known, scanned = getattr(self, '_scanned_pilots', ()), getattr(self, '_bodies_scanned', ())
+        if not getattr(self, '_bodies_all_known', False):
+            objects = tuple(replace(o, name=None) if o.kind in BODIES and o.name not in scanned else o for o in objects)
         return tuple(replace(o, pilot=None) if o.pilot and o.pilot not in known else o for o in objects)
 
     def _objects_around(self) -> tuple | None:
