@@ -99,10 +99,10 @@ def read_nav_route_file() -> list[dict[str, Any]]:
     return [hop for hop in route if isinstance(hop, dict)] if isinstance(route, list) else []
 
 
-def long_route_hops(route: list[dict[str, Any]], first_system: int, hop_count: int) -> tuple[RouteHop, ...] | None:
-    """The hops from ``first_system`` on. None unless they are exactly as many as the game holds, so an old file never counts."""
+def long_route_hops(route: list[dict[str, Any]], first_system: int, last_system: int, hop_count: int) -> tuple[RouteHop, ...] | None:
+    """The hops from ``first_system`` on. None unless both ends and the number fit what the game holds, so an old file never counts."""
     start = next((i for i, hop in enumerate(route) if hop.get('SystemAddress') == first_system), None)
-    if start is None or len(route) - start != hop_count:
+    if start is None or len(route) - start != hop_count or route[-1].get('SystemAddress') != last_system:
         return None
     out: list[RouteHop] = []
     before: tuple[float, float, float] | None = None
@@ -218,15 +218,15 @@ class NativeRouteReader:
             )
 
     def _read_long_route(self, session, key: tuple[int, int, int, int], sentinel: int, *, build_id: str) -> tuple[RouteHop, ...] | None:
-        _inst, first_node, _last, hop_count = key
+        _inst, first_node, last_node, hop_count = key
         try:
-            node = session.read(first_node, _ROUTE_NODE_SIZE, sentinel, first_node, _ROUTE_NODE_SIZE + 0x20)
-            first_system = struct.unpack_from('<Q', node, 16)[0]
+            ends = [struct.unpack_from('<Q', session.read(node, _ROUTE_NODE_SIZE, slot, node, _ROUTE_NODE_SIZE + 0x20), 16)[0]
+                    for node, slot in ((first_node, sentinel), (last_node, sentinel + 8))]
         except (NativeReadError, PacketAnchorChanged, ValueError, struct.error) as exc:
             _rethrow_if_packet_dead(session, exc)
             return None
         try:
-            hops = long_route_hops(self._route_file(), first_system, hop_count)
+            hops = long_route_hops(self._route_file(), *ends, hop_count)
         except (OSError, ValueError, TypeError, AttributeError):
             hops = None  # the game may be writing it right now
         if hops is None:

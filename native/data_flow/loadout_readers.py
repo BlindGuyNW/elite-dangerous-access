@@ -349,7 +349,9 @@ class NativeLoadoutCargoReader:
         if cb_sp is None:
             return None
         cached_cb = self.pool_registry._slot_cache.get('CargoBayComponent')
-        if player_ship_entity and cached_cb is not None and not cached_cb[2]:
+        if not player_ship_entity:
+            return None  # nobody knows yet which hold is ours
+        if cached_cb is not None and not cached_cb[2]:
             # That is another ship's hold. Forget it, so that the next read looks for ours again.
             self.pool_registry._slot_cache.pop('CargoBayComponent', None)
             return None

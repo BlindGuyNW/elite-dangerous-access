@@ -573,12 +573,13 @@ class StarAvoidanceAdvisor:
         target_name: str | None = None,
         target_distance: str | None = None,
         ko: bool | None = None,
+        unread: bool = False,
     ) -> str:
         """On-demand ``Left Alt + B`` 3D radar summary (star/body + nearby ships/contacts)."""
         use_ko = i18n.is_korean() if ko is None else bool(ko)
-        if radar_snap is None:
+        if radar_snap is None and unread:
             return RADAR_UNREAD[0 if use_ko else 1]
-        if not getattr(radar_snap, 'visible', False):
+        if radar_snap is None or not getattr(radar_snap, 'visible', False):
             return '현재 3D 레이더가 비활성 상태입니다' if use_ko else '3D radar is currently inactive'
 
         parts: list[str] = []

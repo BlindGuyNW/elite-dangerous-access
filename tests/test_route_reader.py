@@ -248,7 +248,7 @@ class NativeRouteReader4502Tests(unittest.TestCase):
         for name, route, found in (
             ('the same route', file, True), ('the game holds only what is left of it', [passed, *file], True),
             ('an older, shorter route', file[:200], False), ('another route', [{**h, 'SystemAddress': h['SystemAddress'] + 9000} for h in file], False),
-            ('no route', [], False),
+            ('the same way at first, to another system', [*file[:-1], {**file[-1], 'SystemAddress': 7}], False), ('no route', [], False),
         ):
             with self.subTest(name):
                 session = _build_route_session(BUILD_4502, offset, entries)

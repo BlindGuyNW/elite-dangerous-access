@@ -10,11 +10,13 @@ from elite_access.accessibility import AccessibilityEngine
 from elite_access.dashboard import ShipDashboard
 from elite_access.docking_monitor import ManualDockingMonitor
 from elite_access.i18n import use_language
-from elite_access.radar_readouts import RADAR_UNREAD
+from elite_access.radar_readouts import RADAR_UNREAD, format_hostile_status_readout, format_star_status_readout
 from elite_access.runtime.hotkeys import HotkeysMixin
 from elite_access.ship_computer_monitor import ShipComputerMonitor
 from elite_access.star_avoidance import StarAvoidanceAdvisor
 from elite_access.ui import UIProvider
+from native.data_flow.datastore_views import parse_inventory_modules_view
+from native.data_flow.models import CargoItemView, DataFlowSnapshot
 from native.radar_bridge import RadarSnapshot
 
 
@@ -22,7 +24,7 @@ class _Ship(HotkeysMixin):
     """A provider without a running thread answers every request with None, like one whose reads fail."""
 
     def __init__(self, **states):
-        self.states, self.said, self.state = states, [], {}
+        self.states, self.said, self.state = {'context.vehicle': 'ship', **states}, [], {}
         self.engine = SimpleNamespace(make_message=lambda text, *_a, **_k: text)
         self.provider = UIProvider(Path('C:/synthetic'), host_check=lambda _ctx, _h: None)
         self.controller = self.bindings = self.alarm_settle = self._docking_pad_number = None
@@ -30,7 +32,7 @@ class _Ship(HotkeysMixin):
         self.docking_monitor = ManualDockingMonitor()
         self._ship_computer_samples = SimpleNamespace(empty=lambda: True)
         self._sc_monitor_active = True
-        self._docking_granted_active = True
+        self._docking_granted_active = self._radar_monitor_active = True
 
     def _read_valid_state(self, state_id):
         return self.states.get(state_id)
@@ -89,15 +91,46 @@ class UnreadAnswers(unittest.TestCase):
         ship = _Ship()
         ship.provider._last_radar_snapshot, ship.provider._last_radar_ns = RadarSnapshot(visible=False), time.monotonic_ns()
         self.assertEqual(ship.press('radar_status'), '3D radar is currently inactive')
-        self.assertEqual(_Ship(**{'vehicle.docked': True}).press('radar_status'), '3D radar is currently inactive')
+        ship = _Ship()
+        ship._radar_monitor_active = False  # a panel is open, or the ship is docked
+        self.assertEqual(ship.press('radar_status'), '3D radar is currently inactive')
 
-    def test_the_dashboard_does_not_call_a_hold_with_cargo_empty(self):
-        for count, expected in ((700, "the list can't be read right now"), (0, 'cargo hold empty')):
-            with self.subTest(count=count):
-                engine = AccessibilityEngine()
-                engine.companion_snapshot = lambda name: {'Count': count, 'Inventory': []} if name == 'Cargo' else None
-                texts = [i.value_text for i in ShipDashboard(engine)._build_category_items('cargo_missions')]
-                self.assertTrue(any(expected in text for text in texts), texts)
+    def test_star_and_hostile_keys_follow_the_same_rule(self):
+        for reading, expected in ((True, RADAR_UNREAD[1]), (False, '3D radar is currently inactive')):
+            for make in (format_star_status_readout, format_hostile_status_readout):
+                self.assertEqual(make(None, unread=reading), expected)
+
+    def test_outside_the_ship_the_cockpit_displays_are_not_called_unreadable(self):
+        for vehicle in ('srv', 'on_foot'):
+            ship = _Ship(**{'context.vehicle': vehicle})
+            for topic in ('compass_angle', 'objectives', 'ship_messages'):
+                self.assertNotIn("can't be read", ship.press(topic))
+
+    def test_no_destination_is_still_said_when_the_compass_was_read(self):
+        ship = _Ship()
+        ship._resolve_live_compass_snapshot = lambda *_a, **_k: SimpleNamespace(active=False, source='compass', target_name='', to_record=dict)
+        self.assertEqual(ship.press('compass_angle'), 'No destination selected')
+
+    def test_the_dashboard_knows_an_empty_list_from_an_unread_one(self):
+        gold = (CargoItemView(name='gold', localised_name='Gold', count=1),)
+
+        def said(reads, used):
+            view = None
+            for items in reads:
+                ship = SimpleNamespace(cargo=SimpleNamespace(used=used, capacity=784, mass_t=float(used)))
+                view = parse_inventory_modules_view(None, None, None, ship_snapshot=ship, native_cargo_items=items, prev=view)
+            engine = AccessibilityEngine()
+            cargo = DataFlowSnapshot(inventory_modules=view).to_cargo_dict()
+            engine.companion_snapshot = lambda name: cargo if name == 'Cargo' else None
+            return next(i.value_text for i in ShipDashboard(engine)._build_category_items('cargo_missions') if i.id == 'cm.cargo')
+
+        unread, empty = "the list can't be read right now", 'cargo hold empty'
+        self.assertIn(unread, said([None], 700))
+        self.assertIn(empty, said([()], 0))
+        self.assertIn(empty, said([gold, ()], 1))  # just sold, and the tonnage is read less often than the list
+        self.assertIn('Gold', said([gold, None], 700))  # one missed reading
+        self.assertIn(unread, said([gold, None, None, None], 700))
+        self.assertIn('Gold', said([None, None, None, gold], 1))
 
 
 if __name__ == '__main__':

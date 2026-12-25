@@ -106,7 +106,7 @@ class HotkeysMixin:
             safe_disengage_ready=bool(sol is not None and getattr(sol, 'safe_disengage_ready', False)),
             lock_key_hint=lock_hint,
         )
-        if display_snap is None and isinstance(self.provider, UIProvider):  # without a destination there is a reading that says so
+        if display_snap is None and isinstance(self.provider, UIProvider) and self._read_valid_state('context.vehicle') == 'ship':  # without a destination there is a reading that says so
             text = pick('나침반을 지금 읽을 수 없습니다', "The compass can't be read right now")
         if callable(getattr(self, '_note_turn_countdown_manual_read', None)):
             self._note_turn_countdown_manual_read()
@@ -346,6 +346,7 @@ class HotkeysMixin:
     def _ship_messages_unread(self, snap, had_queued: bool) -> bool:
         """Whether the answer would rest on nothing read in the last seconds."""
         return bool(snap is None and not had_queued and isinstance(self.provider, UIProvider)
+                    and self._read_valid_state('context.vehicle') == 'ship'
                     and self.provider.latest_ship_computer_snapshot(max_age_s=2.5) is None)
 
     def _handle_ship_messages_hotkey(self):
@@ -617,9 +618,9 @@ class HotkeysMixin:
                 body_is_planet=near_planet_rad,
                 target_name=hud_tname,
                 target_distance=hud_tdist,
+                unread=bool(getattr(self, '_radar_monitor_active', False)),  # it rests in panels, when docked and outside the ship
             )
-            if star_adv is not None and not (snap is None and (
-                self._read_valid_state('vehicle.docked') is True or self._read_valid_state('vehicle.landed') is True))
+            if star_adv is not None
             else pick('현재 3D 레이더가 비활성 상태입니다', '3D radar is currently inactive')
         )
         msg = self.engine.make_message(text, 55, f'hud:radar_status:{time.monotonic_ns()}', scope='hud_query')
