@@ -385,6 +385,27 @@ class CargoAndLtsOffsetTests(unittest.TestCase):
         self.assertIsNone(resolve_cargo_bay_offsets(BUILD_4502, profile=missing_prof))
         self.assertIsNone(resolve_location_targeting_offsets(BUILD_4502, profile=missing_prof))
 
+    def test_a_hold_of_700_tons_is_read(self) -> None:
+        sess = _build_cargo_items_session(BUILD_4502, vec_count_off=0x428)
+        big = bytearray(700 * 0x60)
+        for idx in range(700):
+            struct.pack_into('<Q', big, idx * 0x60 + 0x18, 0x20EC3000100)
+        sess.put_heap(0x20EC2000000, big)
+        struct.pack_into('<Q', sess._heap[0x20EC1000000], INST_OFFSET + 0x428, 700)
+        items = NativeLoadoutCargoReader().read_cargo_items_in_packet(sess, sess.game, build_id=BUILD_4502, player_ship_entity=SHIP_ENTITY)
+        self.assertEqual([(i.name, i.count) for i in items], [('gold', 700)])
+
+    def test_another_ships_hold_is_never_read_as_ours(self) -> None:
+        sess = _build_cargo_items_session(BUILD_4502, vec_count_off=0x428)
+        reader = NativeLoadoutCargoReader()
+
+        def read(entity):
+            return reader.read_cargo_items_in_packet(sess, sess.game, build_id=BUILD_4502, player_ship_entity=entity)
+
+        self.assertIsNone(read(0x20EB0009000))  # our ship is not in the list yet, as right after a jump
+        self.assertIsNone(read(0x20EB0009000))
+        self.assertEqual(sum(i.count for i in read(SHIP_ENTITY)), 3)
+
 
 if __name__ == '__main__':
     unittest.main()

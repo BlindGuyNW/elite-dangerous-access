@@ -14,7 +14,7 @@ from typing import Any
 from . import i18n
 from .dashboard import SCOOPABLE_STAR_CLASSES
 from .i18n import format_degrees
-from .star_avoidance import format_radar_distance
+from .star_avoidance import RADAR_UNREAD, format_radar_distance
 from .ui import UIProvider
 
 
@@ -204,7 +204,9 @@ def format_star_status_readout(
             if use_ko
             else 'Landed on surface. Nearest star info inactive'
         )
-    if radar_snap is None or not getattr(radar_snap, 'visible', False):
+    if radar_snap is None:
+        return RADAR_UNREAD[0 if use_ko else 1]
+    if not getattr(radar_snap, 'visible', False):
         return '현재 3D 레이더가 비활성 상태입니다' if use_ko else '3D radar is currently inactive'
 
     body = getattr(radar_snap, 'primary_body', None)
@@ -345,7 +347,9 @@ def format_hostile_status_readout(
             if use_ko
             else 'Landed on surface. Hostile contact info inactive'
         )
-    if radar_snap is None or not getattr(radar_snap, 'visible', False):
+    if radar_snap is None:
+        return RADAR_UNREAD[0 if use_ko else 1]
+    if not getattr(radar_snap, 'visible', False):
         return '현재 3D 레이더가 비활성 상태입니다' if use_ko else '3D radar is currently inactive'
 
     from native.radar_bridge import blip_sort_distance

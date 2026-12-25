@@ -359,7 +359,7 @@ class RuntimeDashboardHotkeysPerfTests(unittest.TestCase):
                     status=lambda: {'enabled': True, 'backend_error': None},
                 )
                 self.ship_computer_monitor = SimpleNamespace(
-                    format_recent_summary=lambda: 'msg',
+                    format_recent_summary=lambda **_kw: 'msg',
                     runtime_module_faults=lambda: (),
                     format_objectives_summary=lambda **_kw: 'obj',
                     active_objectives=lambda: (),

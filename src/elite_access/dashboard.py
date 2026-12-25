@@ -1413,6 +1413,13 @@ class ShipDashboard:
                         n_en=plural_en(len(inv), 'item'),
                         detail=cargo_detail,
                     )
+                elif isinstance(cargo_snap.get('Count'), int) and cargo_snap['Count'] > 0:
+                    cargo_text = t(  # there is cargo, but the list of it could not be read
+                        '{mass} / 최대 {cap}, 화물 목록을 지금 읽을 수 없음',
+                        "{mass} / {cap} max, the list can't be read right now",
+                        mass=mass,
+                        cap=cap,
+                    )
                 else:
                     cargo_text = t(
                         '{mass} / 최대 {cap}, 적재 화물 없음',
