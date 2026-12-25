@@ -83,6 +83,7 @@ class SensorContact:
     speed_mps: float | None = None
     closing_speed_mps: float | None = None
     aspect_deg: float | None = None  # which way it flies: 0 straight away from us, 180 straight at us
+    entity: int = 0  # what its components name as their owner
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -115,6 +116,7 @@ class SensorSnapshot:
     gimbal_locked: bool = False
     gimbal_miss_m: float | None = None
     gimbal_seen: bool = False
+    own_axes: tuple[tuple[float, float, float], ...] | None = None  # right, up, forward
 
     @property
     def locked_contact(self) -> SensorContact | None:
@@ -478,7 +480,7 @@ def read_sensor_snapshot(
         schema_off=recipe.get('entity_schema_offset', 0x10),
     )
     contacts: list[SensorContact] = []
-    for idx, (handle_obj, flags, dist_f14, is_locked, _base_ptr) in enumerate(raw_contacts):
+    for idx, (handle_obj, flags, dist_f14, is_locked, base_ptr) in enumerate(raw_contacts):
         info = enriched_map.get(idx)
         if info is not None:
             is_dynamic, true_dist_m, local_xyz_m, unit_xyz, speed_mps, closing_mps = info
@@ -500,6 +502,7 @@ def read_sensor_snapshot(
             speed_mps=speed_mps,
             closing_speed_mps=closing_mps,
             aspect_deg=_aspect_deg(unit_xyz, speed_mps, closing_mps, own_vel, our_right, our_up, our_fwd),
+            entity=base_ptr + ent_base_delta if base_ptr else 0,
         ))
 
     # 6) Phase 3: Optionally read CockpitGunsightComponent in its OWN separate fast packet AFTER
@@ -566,4 +569,5 @@ def read_sensor_snapshot(
         gimbal_locked=gimbal_locked,
         gimbal_miss_m=gimbal_miss_m,
         gimbal_seen=gimbal_seen,
+        own_axes=(our_right, our_up, our_fwd),
     )

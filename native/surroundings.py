@@ -1,0 +1,351 @@
+"""What is around the ship in normal space, for the object list: the kind of each scanner contact, and the rocks of a ring.
+
+Read-only, and only on builds whose places are known. Everything was found on 4.5.0.2 in the ring of Matet 1 on 2026-12-24:
+
+- A contact's flags tell ships (0x81) and stations (0x2) from everything else (0x10). What else it is shows in which list of
+  components holds an entry for it.
+- ``ShipPersonalisationComponent`` +0x2F8 leads to the name of the ship's paint job, text at +0x14, such as "PaintJob_Adder_Default".
+- ``LevelRingCellManager`` +0x70 leads to a table. Its +0x288 is the first of a chain of blocks and +0x290 their number. A block
+  starts with the address of the next one and its size, 0x2410. From +0x10 it holds 64 entries of 0x90 bytes. An entry has the
+  address of its first rock at +0x0, or its own address when it has none. A rock has the next one of its entry at +0x18, and the
+  last one points back to the entry. A rock has its place at +0x60 and its physics body at +0x98, whose box is at +0x40.
+
+The rocks do not move, so their places are read once and then shifted along when the game moves its origin.
+The core rocks are left unmarked on purpose: a sighted pilot can only tell them apart with a pulse wave analyser.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import math
+import struct
+from typing import Any
+
+from elite_access.native_client import NativeReadError
+from native.menu_watch_probe import PacketAnchorChanged
+from native.sensor_transforms import _discard_packet, _end_packet, _finite_vec3, _is_plausible_user_ptr, _read_batch_chunked
+
+Vec3 = tuple[float, float, float]
+
+# Where each list of components is, and the size of one component.
+KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
+    'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': {
+        'rings': (0x60A6E20, 0x5A0),
+        'paint': (0x60711D0, 0x23C0),
+        # Cargo, limpets and escape pods are known by the name of their list only. Nobody has met one yet.
+        'kinds': {
+            'chunk': (0x604EFB0, 0x188), 'cargo': (0x6054AA0, 0x4D0), 'limpet': (0x6024A90, 0x4C0), 'escape_pod': (0x603E250, 0x260),
+        },
+        'rock_type': 0x55F3788,
+        'body_type': 0x5180B48,
+    },
+}
+
+FLAG_SHIP, FLAG_STATION = 0x81, 0x2
+SHIP, STATION, WAKE, CHUNK, CARGO, LIMPET, POD, ROCK, UNKNOWN = (
+    'ship', 'station', 'wake', 'chunk', 'cargo', 'limpet', 'escape_pod', 'rock', 'unknown')
+
+ROCK_LIMIT_M = 10_000.0  # our own choice of how far a pilot can make out a rock
+MOST_ROCKS = 60
+ROCK_BOX_SHARE = 0.55  # our own estimate from one rock: its surface was 213 m from the middle, half of its box is 382 m
+FIELD_EVERY_S = 5.0  # how often the whole field is looked through, because the game adds rocks as the ship flies on
+KINDS_EVERY_S = 1.0
+_MOST_BLOCKS, _BLOCK, _ENTRY, _FIRST = 512, 0x2410, 0x90, 0x10
+_MOST_ENTRIES = 256
+_MOST_IN_ENTRY = 8  # rocks that share an entry
+_READ_ERRORS = (NativeReadError, OSError, RuntimeError, ValueError, KeyError, struct.error)
+
+
+@dataclass(frozen=True)
+class SpaceObject:
+    """One thing a pilot can notice. ``key`` stays the same for as long as the game keeps the thing."""
+
+    key: tuple[str, int]
+    kind: str
+    distance_m: float
+    unit_ruf: Vec3 | None  # right, up and forward as seen from the ship
+    model: str | None = None  # the type of a ship, or what a chunk is made of
+    affiliation: str | None = None  # the colour of its mark on the radar, in words
+    is_target: bool = False
+    size_m: float | None = None  # from the middle to the surface, for rocks
+
+
+@dataclass
+class SurroundingsCache:
+    kinds: dict[int, str] = field(default_factory=dict)  # by entity
+    models: dict[int, str] = field(default_factory=dict)
+    kinds_at: float = -1e9
+    rocks: dict[int, Vec3] = field(default_factory=dict)
+    slots: dict[int, int] = field(default_factory=dict)  # where the address of each rock was read
+    sizes: dict[int, float] = field(default_factory=dict)
+    field_at: float = -1e9
+
+    def forget_rocks(self) -> None:
+        self.rocks, self.slots, self.sizes = {}, {}, {}
+
+
+def _packet(session: Any, work: Any, commands: int = 4000, ms: int = 1500) -> Any:
+    """Run some reads that belong together. None if anything moved meanwhile."""
+    if getattr(session, 'closed', False) or getattr(session, 'connection_failed', False) or getattr(session, 'packet_id', None) is not None:
+        return None
+    is_open = False
+    try:
+        session.begin(commands, ms, fast=True)
+        is_open = True
+        found = work()
+        valid = _end_packet(session)
+        is_open = False
+        return found if valid else None
+    except PacketAnchorChanged:
+        is_open = False
+        return None
+    except _READ_ERRORS:
+        return None
+    finally:
+        if is_open:
+            _discard_packet(session)
+
+
+def _pointer(raw: bytes, at: int = 0) -> int:
+    value = struct.unpack_from('<Q', raw, at)[0] if at + 8 <= len(raw) else 0
+    return value if _is_plausible_user_ptr(value) else 0
+
+
+def _entries(session: Any, place: tuple[int, int]) -> list[tuple[int, int, bytes, int, int, int]]:
+    """Each component of a list as entity, address, bytes, and the slot, start and size of its block. Only the first block."""
+    list_at, size = place
+    slot = session.module_base + list_at + 0x30
+    block = _pointer(session.module_read(list_at + 0x30, 8))
+    if not block:
+        return []
+    head = session.read(block, 0x50, slot, block, 0x50)
+    length = struct.unpack_from('<Q', head, 0x48)[0]
+    if _pointer(head) != block or not 0x100 <= length <= 0x400000:
+        return []
+    count = min((length - 0x80) // size, _MOST_ENTRIES)
+    heads = _read_batch_chunked(session, [(block + 0x80 + i * size, 0x40, slot, block, length) for i in range(count)])
+    out = []
+    for i, raw in enumerate(heads):
+        entity, kind = _pointer(raw, 0x38), _pointer(raw)
+        if entity and session.module_base <= kind:
+            out.append((entity, block + 0x80 + i * size, raw, slot, block, length))
+    return out
+
+
+def ship_model(paint: str) -> str | None:
+    """The type of a ship from the name of its paint job, as "Adder" from "PaintJob_Adder_Default"."""
+    parts = [p for p in paint.split('_') if p]
+    if len(parts) < 2 or parts[0].casefold() != 'paintjob':
+        return None
+    parts = [p for p in parts[1:] if p.casefold() not in ('pg', 'default')]
+    joined = '_'.join(parts).casefold()
+    return next((name for start, name in _MODELS if joined.startswith(start)), None)
+
+
+# Longer names stand before the ones they begin with.
+_MODELS: tuple[tuple[str, str], ...] = tuple(sorted((
+    ('sidewinder', 'Sidewinder'), ('eagle', 'Eagle'), ('hauler', 'Hauler'), ('adder', 'Adder'), ('viper', 'Viper Mk III'),
+    ('viper_mkiv', 'Viper Mk IV'), ('cobramkiii', 'Cobra Mk III'), ('cobramkiv', 'Cobra Mk IV'), ('cobramkv', 'Cobra Mk V'),
+    ('type6', 'Type-6 Transporter'), ('type7', 'Type-7 Transporter'), ('type8', 'Type-8 Transporter'), ('type9', 'Type-9 Heavy'),
+    ('type9_military', 'Type-10 Defender'), ('dolphin', 'Dolphin'), ('orca', 'Orca'), ('belugaliner', 'Beluga Liner'),
+    ('diamondback', 'Diamondback Scout'), ('diamondbackxl', 'Diamondback Explorer'), ('asp', 'Asp Explorer'), ('asp_scout', 'Asp Scout'),
+    ('vulture', 'Vulture'), ('ferdelance', 'Fer-de-Lance'), ('mamba', 'Mamba'), ('python', 'Python'), ('python_nx', 'Python Mk II'),
+    ('krait_mkii', 'Krait Mk II'), ('krait_light', 'Krait Phantom'), ('anaconda', 'Anaconda'), ('independant_trader', 'Keelback'),
+    ('typex', 'Alliance Chieftain'), ('typex_2', 'Alliance Crusader'), ('typex_3', 'Alliance Challenger'),
+    ('empire_courier', 'Imperial Courier'), ('empire_eagle', 'Imperial Eagle'), ('empire_trader', 'Imperial Clipper'),
+    ('empire_fighter', 'Imperial Fighter'), ('cutter', 'Imperial Cutter'), ('federation_dropship', 'Federal Dropship'),
+    ('federation_dropship_mkii', 'Federal Assault Ship'), ('federation_gunship', 'Federal Gunship'),
+    ('federation_corvette', 'Federal Corvette'), ('federation_fighter', 'F63 Condor'), ('mandalay', 'Mandalay'),
+    ('corsair', 'Corsair'), ('panthermkii', 'Panther Clipper Mk II'),
+), key=lambda row: -len(row[0])))
+
+
+def chunk_contents(text: str) -> str | None:
+    """What a chunk is made of, as "Lepidolite, Silver" from "$lepidolite_name;, $silver_name;"."""
+    names = [p.strip().removeprefix('$').removesuffix(';').removesuffix('_name').removesuffix('_Name') for p in text.split(',')]
+    names = [n.replace('_', ' ').capitalize() for n in names if n and n.replace('_', '').isalnum()]
+    return ', '.join(names) or None
+
+
+def _text(raw: bytes) -> str:
+    return raw.split(b'\0')[0].decode('ascii', 'ignore')
+
+
+def _learn_kinds(session: Any, recipe: dict[str, Any], entities: set[int], cache: SurroundingsCache) -> bool:
+    """Find out what each entity is, and the types of ships. True once every list was read."""
+    def lists() -> dict[int, str]:
+        found: dict[int, str] = {}
+        for kind, place in recipe['kinds'].items():
+            rows = [r for r in _entries(session, place) if r[0] in entities]
+            found.update({r[0]: kind for r in rows if r[0] not in found})
+            if kind != CHUNK or not rows:
+                continue
+            links = [_pointer(session.read(r[1] + 0x160, 8, r[3], r[4], r[5])) for r in rows]
+            for row, link in zip(rows, links):
+                if link:
+                    made_of = chunk_contents(_text(session.read(link + 0x14, 0x70, row[1] + 0x160, link, 0x84)))
+                    if made_of:
+                        cache.models[row[0]] = made_of
+        return found
+
+    def paints() -> dict[int, str]:
+        found: dict[int, str] = {}
+        for entity, at, _raw, slot, block, length in _entries(session, recipe['paint']):
+            if entity not in entities or entity in cache.models:
+                continue
+            link = _pointer(session.read(at + 0x2F8, 8, slot, block, length))
+            model = ship_model(_text(session.read(link + 0x14, 0x50, at + 0x2F8, link, 0x64))) if link else None
+            if model:
+                found[entity] = model
+        return found
+    kinds = _packet(session, lists)
+    if kinds is None:
+        return False
+    cache.kinds = kinds
+    models = _packet(session, paints)
+    cache.models.update(models or {})
+    cache.models = {e: m for e, m in cache.models.items() if e in entities}
+    return models is not None
+
+
+def _find_rocks(session: Any, recipe: dict[str, Any], cache: SurroundingsCache) -> bool:
+    """Read the places of all rocks. False if the ring is not there or was changing."""
+    def links() -> dict[int, int] | None:
+        managers = _entries(session, recipe['rings'])
+        if not managers:
+            return {}
+        _entity, at, _raw, slot, block, length = managers[0]
+        table = _pointer(session.read(at + 0x70, 8, slot, block, length))
+        if not table:
+            return {}
+        first = session.read(table + 0x288, 16, at + 0x70, table, 0x298)
+        node, count = _pointer(first), struct.unpack_from('<Q', first, 8)[0]
+        out: dict[int, int] = {}
+        owner, seen = table + 0x288, set()
+        while node and node not in seen and len(seen) < min(count, _MOST_BLOCKS):
+            seen.add(node)
+            raw = session.read(node, _BLOCK, owner, node, _BLOCK)
+            if struct.unpack_from('<Q', raw, 8)[0] != _BLOCK:
+                return None  # not laid out as expected, so nothing here can be trusted
+            for i in range(_FIRST, _BLOCK - _ENTRY + 1, _ENTRY):
+                rock = _pointer(raw, i)
+                if rock and rock != node + i:
+                    out.setdefault(rock, node + i)
+            owner, node = node, _pointer(raw)
+        return out
+
+    found = _packet(session, links)
+    if found is None:
+        return False
+    if not found:
+        cache.forget_rocks()
+        return True
+    rocks: dict[int, Vec3] = {}
+    kind = session.module_base + recipe['rock_type']
+    slots, wave = dict(found), [(rock, entry) for rock, entry in found.items()]
+    for _ in range(_MOST_IN_ENTRY):
+        following = []
+        for i in range(0, len(wave), 512):  # a changing entry only spoils its own packet
+            part = wave[i:i + 512]
+            raws = _packet(session, lambda part=part: _read_batch_chunked(session, [(r, 0x70, slots[r], r, 0x70) for r, _entry in part]))
+            for (rock, entry), raw in zip(part, raws or ()):
+                place = struct.unpack_from('<3f', raw, 0x60)
+                if struct.unpack_from('<Q', raw)[0] != kind or not _finite_vec3(place):
+                    continue
+                rocks[rock] = place
+                after = _pointer(raw, 0x18)
+                if after and after != entry and after not in slots:
+                    slots[after] = rock + 0x18
+                    following.append((after, entry))
+        if not following:
+            break
+        wave = following
+    if not rocks:
+        return False
+    cache.rocks, cache.slots = rocks, {r: slots[r] for r in rocks}
+    cache.sizes = {r: s for r, s in cache.sizes.items() if r in rocks}
+    return True
+
+
+def _refresh_rocks(session: Any, recipe: dict[str, Any], cache: SurroundingsCache, own: Vec3) -> list[tuple[int, Vec3]] | None:
+    """The nearest rocks where they are now. One rock is read again to see whether the game has moved its origin."""
+    if not cache.rocks:
+        return []
+    kind = session.module_base + recipe['rock_type']
+    anchor = next(iter(cache.rocks))
+    raw = _packet(session, lambda: session.read(anchor, 0x70, cache.slots[anchor], anchor, 0x70))
+    if raw is None or struct.unpack_from('<Q', raw)[0] != kind:
+        cache.forget_rocks()
+        cache.field_at = -1e9
+        return None
+    now, before = struct.unpack_from('<3f', raw, 0x60), cache.rocks[anchor]
+    shift = tuple(a - b for a, b in zip(now, before))
+    if not _finite_vec3(shift):
+        return None
+    if math.hypot(*shift) > 0.5:
+        cache.rocks = {r: tuple(a + b for a, b in zip(p, shift)) for r, p in cache.rocks.items()}
+    near = sorted((math.dist(own, p), r) for r, p in cache.rocks.items())[:MOST_ROCKS]
+    near = [r for d, r in near if d <= ROCK_LIMIT_M]
+    new = [r for r in near if r not in cache.sizes]
+    if new:
+        _learn_sizes(session, recipe, cache, new)
+    return [(r, cache.rocks[r]) for r in near]
+
+
+def _learn_sizes(session: Any, recipe: dict[str, Any], cache: SurroundingsCache, rocks: list[int]) -> None:
+    def work() -> dict[int, float]:
+        links = _read_batch_chunked(session, [(r + 0x98, 8, cache.slots[r], r, 0xA0) for r in rocks])
+        bodies = [(r, _pointer(raw)) for r, raw in zip(rocks, links)]
+        bodies = [(r, b) for r, b in bodies if b]
+        out = {}
+        for (rock, _body), raw in zip(bodies, _read_batch_chunked(session, [(b, 0x60, r + 0x98, b, 0x60) for r, b in bodies])):
+            low, high = struct.unpack_from('<f', raw, 0x40)[0], struct.unpack_from('<f', raw, 0x50)[0]
+            half = (high - low) / 2
+            if struct.unpack_from('<Q', raw)[0] == session.module_base + recipe['body_type'] and _pointer(raw, 0x30) == rock and 1 < half < 5000:
+                out[rock] = half * ROCK_BOX_SHARE
+        return out
+    found = _packet(session, work)
+    if found is not None:
+        cache.sizes.update({r: found.get(r, 0.0) for r in rocks})
+
+
+def _seen_from_ship(place: Vec3, own: Vec3, axes: tuple[Vec3, Vec3, Vec3]) -> tuple[float, Vec3] | None:
+    away = [a - b for a, b in zip(place, own)]
+    distance = math.hypot(*away)
+    if not math.isfinite(distance) or distance < 1e-3:
+        return None
+    return distance, tuple(sum(x * y for x, y in zip(away, axis)) / distance for axis in axes)
+
+
+def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache: SurroundingsCache, now: float,
+                      affiliations: dict[int, str] | None = None) -> tuple[SpaceObject, ...] | None:
+    """Everything around the ship, nearest first. None on a build whose places are not known."""
+    recipe = KNOWN_SURROUNDINGS_BY_BUILD.get(build_id or '')
+    if recipe is None or sensors is None:
+        return None
+    entities = {c.entity for c in sensors.contacts if c.entity}
+    news = any(e not in cache.kinds and e not in cache.models for e in entities)
+    if entities and now - cache.kinds_at >= (KINDS_EVERY_S if news else 5 * KINDS_EVERY_S):
+        cache.kinds_at = now
+        _learn_kinds(session, recipe, entities, cache)
+    out = []
+    for c in sensors.contacts:
+        if c.flags & FLAG_SHIP == FLAG_SHIP:
+            kind = SHIP
+        elif c.flags & FLAG_STATION:
+            kind = STATION
+        else:  # a wake stays where it is and is in none of the lists
+            kind = cache.kinds.get(c.entity) or (UNKNOWN if c.is_dynamic or not c.entity else WAKE)
+        out.append(SpaceObject(
+            key=(kind if kind != UNKNOWN else 'contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
+            model=cache.models.get(c.entity), affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked))
+    axes = getattr(sensors, 'own_axes', None)
+    if axes is not None:
+        if now - cache.field_at >= FIELD_EVERY_S:
+            cache.field_at = now
+            _find_rocks(session, recipe, cache)
+        for rock, place in _refresh_rocks(session, recipe, cache, sensors.own_pos) or ():
+            seen = _seen_from_ship(place, sensors.own_pos, axes)
+            if seen is not None:
+                size = cache.sizes.get(rock) or None
+                out.append(SpaceObject((ROCK, rock), ROCK, max(0.0, seen[0] - (size or 0.0)), seen[1], size_m=size))
+    return tuple(sorted(out, key=lambda o: o.distance_m))
