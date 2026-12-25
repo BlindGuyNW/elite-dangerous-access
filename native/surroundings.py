@@ -3,7 +3,8 @@
 Read-only, and only on builds whose places are known. Everything was found on 4.5.0.2 in the ring of Matet 1 on 2026-12-24:
 
 - A contact's flags tell ships (0x81) and stations (0x2) from everything else (0x10). What else it is shows in which list of
-  components holds an entry for it.
+  components holds an entry for it. A wake has a ``HyperspaceCloudComponent``, the cloud that a jump leaves behind. The
+  display called one of them "High Energy FSD Wake" on that day.
 - ``ShipPersonalisationComponent`` +0x2F8 leads to the name of the ship's paint job, text at +0x14, such as "PaintJob_Adder_Default".
 - ``LevelRingCellManager`` +0x70 leads to a table. Its +0x288 is the first of a chain of blocks and +0x290 their number. A block
   starts with the address of the next one and its size, 0x2410. From +0x10 it holds 64 entries of 0x90 bytes. An entry has the
@@ -31,8 +32,9 @@ KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
     'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': {
         'rings': (0x60A6E20, 0x5A0),
         'paint': (0x60711D0, 0x23C0),
-        # Cargo, limpets and escape pods are known by the name of their list only. Nobody has met one yet.
+        # Cargo and escape pods are known by the name of their list only. Nobody has met one yet.
         'kinds': {
+            'wake': (0x606E800, 0x280),
             'chunk': (0x604EFB0, 0x188), 'cargo': (0x6054AA0, 0x4D0), 'limpet': (0x6024A90, 0x4C0), 'escape_pod': (0x603E250, 0x260),
         },
         'rock_type': 0x55F3788,
@@ -352,8 +354,8 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
             kind = SHIP
         elif c.flags & FLAG_STATION:
             kind = STATION
-        else:  # a wake stays where it is and is in none of the lists. Without a place nobody knows whether it stays.
-            kind = cache.kinds.get(c.entity) or (UNKNOWN if c.is_dynamic or not c.entity or c.unit_xyz is None else WAKE)
+        else:  # beacons and wrecks stay in place just as wakes do, so what is in none of the lists has no known kind
+            kind = cache.kinds.get(c.entity) or UNKNOWN
         out.append(SpaceObject(
             key=('contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
             model=cache.models.get(c.entity), police=c.entity in cache.police, affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked))
