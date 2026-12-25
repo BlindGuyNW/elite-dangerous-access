@@ -129,6 +129,8 @@ class DashboardTacticalSyncMixin:
                     align_msg = (
                         pick('도약 목표 자동 정렬 중', 'Auto-aligning to jump target')
                         if self._escape_align_is_jump
+                        else pick('비콘: 탈출 벡터', 'Beacon on escape vector')
+                        if self.spatial_beacon is not None and self.spatial_beacon.enabled
                         else pick('탈출 벡터 자동 정렬 중', 'Auto-aligning to escape vector')
                     )
                     self.deliver([self.engine.make_message(

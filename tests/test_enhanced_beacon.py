@@ -1230,16 +1230,16 @@ class ShipStateHubEnhancedBeaconTests(unittest.TestCase):
             aligned=False, validated=True, source='cargo_scoop', scoop_in_range=True, target_name='Canister',
         )
         with use_language('ko'):
-            loc_ko = format_turn_directive(loc_detour, detour_active=True, detour_kind='planet_body', concise=True)
-            scoop_ko = format_turn_directive(scoop_detour, detour_active=True, detour_kind='normal_obstacle', concise=True)
+            loc_ko = format_turn_directive(loc_detour, detour_active=True, detour_kind='planet_body', concise=True, announce=True)
+            scoop_ko = format_turn_directive(scoop_detour, detour_active=True, detour_kind='normal_obstacle')
             self.assertIn('행성 우회', loc_ko)
             self.assertIn('오른쪽으로 30도', loc_ko)
             self.assertIn('장애물 우회', scoop_ko)
             self.assertIn('왼쪽으로 30도', scoop_ko)
         with use_language('en'):
-            loc_en = format_turn_directive(loc_detour, detour_active=True, detour_kind='planet_body', concise=True)
-            scoop_en = format_turn_directive(scoop_detour, detour_active=True, detour_kind='normal_obstacle', concise=True)
-            self.assertIn('Planet detour', loc_en)
+            loc_en = format_turn_directive(loc_detour, detour_active=True, detour_kind='planet_body', concise=True, announce=True)
+            scoop_en = format_turn_directive(scoop_detour, detour_active=True, detour_kind='normal_obstacle')
+            self.assertTrue(loc_en.startswith('Beacon guiding you around the planet, '), loc_en)
             self.assertIn('right 30 degrees', loc_en)
             self.assertIn('Obstacle detour', scoop_en)
             self.assertIn('left 30 degrees', scoop_en)

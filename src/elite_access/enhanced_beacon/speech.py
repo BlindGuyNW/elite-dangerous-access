@@ -70,6 +70,15 @@ def _detour_prefix(detour_kind: str | None) -> str:
     return pick('안전 우회', 'Detour')
 
 
+def _beacon_leads(detour_kind: str | None) -> str:
+    """What the beacon does now, for the line that announces a way around."""
+    if detour_kind == 'hazard_star':
+        return pick('비콘이 항성 우회 안내', 'Beacon guiding you around the star')
+    if detour_kind == 'planet_body':
+        return pick('비콘이 행성 우회 안내', 'Beacon guiding you around the planet')
+    return pick('비콘이 우회 안내', 'Beacon guiding you around it')
+
+
 def format_turn_directive(
     snapshot: Any | None,
     *,
@@ -80,6 +89,7 @@ def format_turn_directive(
     jump_ready: bool = False,
     safe_disengage_ready: bool = False,
     lock_key_hint: str | None = None,
+    announce: bool = False,
 ) -> str:
     """Format an action-oriented KO/EN turn directive aligned with 3D guide beacon polarity."""
     clean_dest = clean_beacon_destination_name(destination_name)
@@ -101,8 +111,10 @@ def format_turn_directive(
         )
 
     prefix_parts: list[str] = []
-    if detour_active and not (concise and detour_kind in ('planet_around', 'planet_gate', 'planet_away')):
-        # The way around a planet is announced once, so the short turn lines need not repeat it.
+    if detour_active and announce:
+        prefix_parts.append(_beacon_leads(detour_kind))
+    elif detour_active and not concise:
+        # The way around is announced once, so the short turn lines need not repeat it.
         prefix_parts.append(_detour_prefix(detour_kind))
     elif not concise and clean_dest:
         prefix_parts.append(str(clean_dest))
@@ -153,6 +165,8 @@ def format_turn_directive(
         elif detour_active and detour_kind in ('planet_around', 'planet_gate', 'planet_away'):
             where = _detour_prefix(detour_kind)
             return pick(f'{where} 방향 유지', f'Hold course, {where.lower()}')
+        elif detour_active and announce:
+            core = pick('방향 유지', 'hold course')
         elif detour_active:
             return pick(
                 f'{_detour_prefix(detour_kind)} 방향 유지',
@@ -320,6 +334,7 @@ class TurnCountdownMonitor:
                 detour_active=True,
                 detour_kind=detour_kind,
                 concise=True,
+                announce=True,
             )
             return (text, 66, 'beacon:detour_enter')
 

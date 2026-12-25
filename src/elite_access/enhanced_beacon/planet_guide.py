@@ -246,28 +246,35 @@ class PlanetGuide:
             return None, False
         first, before = self._said_stage is None, self._said_stage
         self._said_stage = stage
-        name = facts.name or t('목적지', 'The destination')
+        name, to = facts.name or t('목적지', 'The destination'), facts.name or t('목적지', 'the destination')
         if stage in ('around', 'away') and self._far:
             self._was_hidden = True
             planet = facts.planet or t('행성', 'The planet')
             if stage == 'away':
-                return t('{planet} 길을 막음, 먼저 행성에서 멀어지세요', '{planet} is in the way, fly away from it first', planet=planet), False
-            return t('{planet} 길을 막음, 돌아가세요', '{planet} is in the way, fly around it', planet=planet), False
+                return t('{planet} 길을 막음, 비콘이 먼저 행성에서 멀어지도록 안내', '{planet} is in the way, beacon guiding you away first', planet=planet), False
+            return t('{planet} 길을 막음, 비콘이 우회 안내', '{planet} is in the way, beacon guiding you around it', planet=planet), False
         if stage == 'around':
             self._was_hidden = True
-            return t('{name}, 행성 반대편', '{name} is on the far side of the planet', name=name), False
+            return t('{name}, 행성 반대편, 비콘이 우회 안내', '{name} is on the far side of the planet, beacon guiding you around', name=name), False
         parts, came_into_view = [], self._was_hidden
         if self._was_hidden:
             self._was_hidden = False
-            parts.append(t('{name} 보임', '{name} in view', name=name))
+            # Before a descent the beacon leads to a point above the port first, so it is not on the port yet.
+            parts.append(t('{name} 보임', '{name} in view', name=name) if stage == 'gate'
+                         else t('경로 개방, 비콘: {name}', 'Path clear, beacon on {name}', name=to))
             if facts.distance_m < SPEAK_DISTANCE_BELOW_M:
                 parts.append(_distance(facts.distance_m))
         elif first and on_ground:
             parts.append(t('{name}, 행성 이쪽 편', '{name} is on this side of the planet', name=name))
         if stage == 'descend':
-            parts.append(t('지금 하강', 'descend now') if parts else t('지금 하강', 'Descend now'))
+            if came_into_view:
+                parts.append(t('지금 하강', 'descend now'))
+            elif parts:
+                parts.append(t('비콘이 그곳을 가리킴, 지금 하강', 'beacon on it, descend now'))
+            else:
+                parts.append(t('지금 하강, 비콘: {name}', 'Descend now, beacon on {name}', name=to))
         elif stage == 'gate' and self._too_steep and before == 'descend':
-            parts.append(t('하강하기에 너무 가까움, 지나쳐 가세요', 'Too close to descend, fly past'))
+            parts.append(t('하강하기에 너무 가까움, 비콘이 지나쳐 가도록 안내', 'Too close to descend, beacon guiding you past the port'))
         return (', '.join(parts) or None), came_into_view
 
 

@@ -203,9 +203,9 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 
 The compass points straight at your destination, even through a planet. If you fly into the planet's surroundings, the game throws you out of supercruise with "Emergency stop - too close!". The beacon and two spoken lines help you past it. They need the beacon switched on (`Left Alt + C`).
 
-1. **"Sharur A 3 is in the way, fly away from it first"** means that the planet is too close for a turn. The beacon points straight away from it. Keep the beacon ahead and fly at full throttle, because flying slowly keeps you beside the planet.
-2. **"Sharur A 3 is in the way, fly around it"** means that there is room. The beacon leads you past the edge of the planet.
-3. **"Battuta Station in view"** with a chime means that the way is free. The beacon points at your destination again, which can be far behind you after flying away from a planet.
+1. **"Sharur A 3 is in the way, beacon guiding you away first"** means that the planet is too close for a turn. The beacon points straight away from it. Keep the beacon ahead and fly at full throttle, because flying slowly keeps you beside the planet.
+2. **"Sharur A 3 is in the way, beacon guiding you around it"** means that there is room. The beacon leads you past the edge of the planet.
+3. **"Path clear, beacon on Battuta Station"** with a chime means that the way is free. The station can be far behind you after flying away from a planet.
 
 When you enter supercruise beside a planet, the beacon can be silent for up to 4 seconds until the mod knows where the planet is. On game versions other than 4.5.0.2 the mod estimates the planet's size from the scanner, and its warnings can come late.
 
@@ -214,7 +214,7 @@ When you enter supercruise beside a planet, the beacon can be silent for up to 4
 Two lines around a planet matter, and each planet has its own heights. On Dromi 3 a, orbital cruise begins at about 700 kilometers and the drop line is at about 25. Orbital cruise is a slower kind of supercruise. Below the drop line the ship glides if the nose is at a good angle, and otherwise drops to normal flight. The mod says "Entering orbital cruise", "Leaving orbital cruise" and "Passed the drop line" with the height of the line, and "Close to the drop line" when you sink towards it with the nose too flat or too steep for a glide.
 
 1. Lock the surface settlement from Navigation and approach in Supercruise.
-2. Follow the beacon (`Left Alt + C` if you switched it off). The mod says whether the port is on this side or on the far side of the planet. The beacon leads you around the planet if it must, and then to a point from which the descent has a good angle. At **"Descend now"** it points down to the port. If you hear **"Ship inverted"**, roll the way it says until the tone stops, because upside down the beacon's "up" leads towards the ground. During Glide keep the nose between 7 and 57 degrees below the horizon. `Left Alt + P` reads your altitude and angles.
+2. Follow the beacon (`Left Alt + C` if you switched it off). The mod says whether the port is on this side or on the far side of the planet. The beacon leads you around the planet if it must, and then to a point from which the descent has a good angle. At **"Descend now, beacon on Aitkins Hub"** it points down to the port. If you hear **"Ship inverted"**, roll the way it says until the tone stops, because upside down the beacon's "up" leads towards the ground. During Glide keep the nose between 7 and 57 degrees below the horizon. `Left Alt + P` reads your altitude and angles.
 3. At **"Glide complete"** the mod says how far the port is and where your nose points. Bring the nose up to about level, approach within 7.5 km if you are farther away, request docking in `1` Contacts, and let the Docking Computer land you on the surface pad.
 
 ---

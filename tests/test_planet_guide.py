@@ -141,8 +141,8 @@ class PlanetGuideTests(unittest.TestCase):
         self.assertEqual(f.stages, ['around', 'direct'])
         self.assertGreater(f.lowest, 400_000.0)
         self.assertEqual(len(f.said), 2)
-        self.assertEqual(f.said[0], 'Aitkins Hub is on the far side of the planet')
-        self.assertRegex(f.said[1], r'^Aitkins Hub in view, \d+(\.\d+)? megameters$')
+        self.assertEqual(f.said[0], 'Aitkins Hub is on the far side of the planet, beacon guiding you around')
+        self.assertRegex(f.said[1], r'^Path clear, beacon on Aitkins Hub, \d+(\.\d+)? megameters$')
         # In front of the planet or beside it: nothing to say and nothing to bend
         for around in (0, 40):
             f = Flight(DROMI, 3.0 * DROMI, around, port_height=DROMI).fly(lambda f: f.distance < 100_000.0)
@@ -152,10 +152,10 @@ class PlanetGuideTests(unittest.TestCase):
         with use_language('en'):
             near = Flight(DROMI, 1_731_000.0, 34).fly(lambda f: f.height < 25_000.0)
             far = Flight(DROMI, 1_475_000.0, 150).fly(lambda f: f.height < 25_000.0)
-        self.assertEqual(near.said, ['Aitkins Hub is on this side of the planet', 'Descend now'])
-        self.assertEqual(far.said[0], 'Aitkins Hub is on the far side of the planet')
+        self.assertEqual(near.said, ['Aitkins Hub is on this side of the planet', 'Descend now, beacon on Aitkins Hub'])
+        self.assertEqual(far.said[0], 'Aitkins Hub is on the far side of the planet, beacon guiding you around')
         self.assertRegex(far.said[1], r'^Aitkins Hub in view, 3\.\d megameters$')
-        self.assertEqual(far.said[2:], ['Descend now'])
+        self.assertEqual(far.said[2:], ['Descend now, beacon on Aitkins Hub'])
 
     def test_target_in_a_low_orbit_is_not_a_port(self):
         # Something in orbit can carry the planet's own number, so the game's word alone does not make it a port.
@@ -192,7 +192,7 @@ class PlanetGuideTests(unittest.TestCase):
                     guide.forget_said()  # the beacon is still off
                 elif step.text:
                     said.append(step.text)
-        self.assertEqual(said, ['Port is on the far side of the planet'])
+        self.assertEqual(said, ['Port is on the far side of the planet, beacon guiding you around'])
 
     def test_no_silly_distance_to_something_far_away(self):
         guide = PlanetGuide()
@@ -203,7 +203,7 @@ class PlanetGuideTests(unittest.TestCase):
                 aim = (0.2, 1.0, 0.0) if second < 6 else (1.0, 0.0, 0.0)
                 step = guide.update(facts, (0.0, 1.0, 0.0), aim, now=float(second))
                 said += [step.text] if step.text else []
-        self.assertEqual(said, ['The planet is in the way, fly around it', 'Sol in view'])
+        self.assertEqual(said, ['The planet is in the way, beacon guiding you around it', 'Path clear, beacon on Sol'])
 
     def _past_the_planet(self, apart_deg, height_ratio, nose_deg, *, turn=6.0):
         """Fly past Sharur A 3 to a station 633 light seconds away. Angles count from the planet's centre."""
@@ -237,14 +237,14 @@ class PlanetGuideTests(unittest.TestCase):
             closest, stages, said = self._past_the_planet(48, 0.101, 176)
         self.assertGreater(closest, 1.1)
         self.assertEqual(stages, ['away', 'direct'])
-        self.assertEqual(said, ['Sharur A 3 is in the way, fly away from it first', 'Battuta Station in view'])
+        self.assertEqual(said, ['Sharur A 3 is in the way, beacon guiding you away first', 'Path clear, beacon on Battuta Station'])
 
     def test_coming_in_towards_a_planet_that_hides_a_far_station(self):
         with use_language('en'):
             closest, stages, said = self._past_the_planet(18, 1.59, 17)
         self.assertGreater(closest, 1.2)
         self.assertEqual(stages, ['around', 'direct'])
-        self.assertEqual(said[0], 'Sharur A 3 is in the way, fly around it')
+        self.assertEqual(said[0], 'Sharur A 3 is in the way, beacon guiding you around it')
         for apart in (2, 10, 30, 60):
             for height in (1.6, 4.0, 15.0):
                 with self.subTest(apart=apart, height=height):

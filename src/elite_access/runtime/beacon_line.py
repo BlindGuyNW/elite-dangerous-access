@@ -171,7 +171,7 @@ class BeaconLineMixin:
             or (getattr(self, '_docking_computer_active', False) and not flags.get('supercruise'))
             or reading is None or now - reading[1] > FRESH_S
             or self._beacon_on_detour()
-            or (  # the mod says "Auto-aligning to escape vector"
+            or (  # the mod says "Beacon on escape vector"
                 getattr(self, '_escape_align_active', False) and not getattr(self, '_escape_align_is_jump', False))
         ):
             monitor.hold()

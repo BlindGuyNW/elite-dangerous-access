@@ -82,13 +82,13 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         return rt, calls
 
     def test_beacon_and_speech_agree_all_the_way_down(self):
-        for around, first in ((34, 'Aitkins Hub is on this side of the planet'), (150, 'Aitkins Hub is on the far side of the planet')):
+        for around, first in ((34, 'Aitkins Hub is on this side of the planet'), (150, 'Aitkins Hub is on the far side of the planet, beacon guiding you around')):
             with self.subTest(around=around):
                 rt, calls = self._fly(Flight(DROMI, 1_731_000.0, around, nose_down_deg=50.0))
                 turns = ('Turn', 'Pitch', 'Left', 'Right', 'Up', 'Down', 'Behind', 'Planetary flight')
                 rest = [s for s in rt.said if not s.startswith(turns) and not s.endswith(' kilometers')]
                 self.assertEqual(rest[0], first)
-                self.assertEqual(rest[-1], 'Descend now')
+                self.assertEqual(rest[-1], 'Descend now, beacon on Aitkins Hub')
                 self.assertEqual(len(rest), 2 if around == 34 else 3, rest)
                 for text in rt.said:
                     for gone in ('blocking', 'detour', 'Path clear', 'behind the planet', 'too steep', 'hold level', 'receding'):
@@ -138,7 +138,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         rt, _calls = self._fly(Flight(DROMI, 1_731_000.0, 150, nose_down_deg=50.0), each=press_keys)
         self.assertEqual(sum('far side' in s for s in rt.said), 1, rt.said)
         self.assertFalse(any('this side' in s or 'Keep pitching' in s for s in rt.said), rt.said)
-        self.assertEqual(rt.said.count('Descend now'), 1)
+        self.assertEqual(rt.said.count('Descend now, beacon on Aitkins Hub'), 1)
 
     def test_a_moon_close_by_does_not_repeat_its_turn(self):
         rt, _calls = _worker()
@@ -149,7 +149,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
             for _ in range(80):
                 f.time += 0.5
                 self._look(rt, f, base)
-        self.assertLessEqual(sum(s.startswith(('Planet detour', 'Turn', 'Pitch')) for s in rt.said), 3, rt.said)
+        self.assertLessEqual(sum(s.startswith(('Beacon guiding', 'Turn', 'Pitch')) for s in rt.said), 3, rt.said)
         self.assertFalse(any('behind the planet' in s for s in rt.said), rt.said)
 
     def test_the_planet_warning_comes_when_the_beacon_points_elsewhere(self):
@@ -211,7 +211,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         solution = rt._latest_enhanced_solution
         self.assertEqual(solution.detour_kind, 'planet_away')
         self.assertLess(solution.guided_off_axis_deg, 1.0)
-        self.assertEqual(rt.said, ['Sharur A 3 is in the way, fly away from it first'])
+        self.assertEqual(rt.said, ['Sharur A 3 is in the way, beacon guiding you away first'])
 
     def test_neither_heat_nor_a_moon_turns_the_ship_back_to_the_planet(self):
         for hot, moon in ((True, False), (False, True)):
@@ -225,7 +225,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
                 self._moments(rt, 8, [time.monotonic()])
                 self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'planet_away')
                 self.assertLess(rt._latest_enhanced_solution.guided_off_axis_deg, 1.0)
-                self.assertFalse(any('detour' in s for s in rt.said), rt.said)
+                self.assertFalse(any('detour' in s or 'around' in s for s in rt.said), rt.said)
 
     def test_a_destination_in_another_system_counts_as_far(self):
         rt, _calls = self._beside_sharur(body=self._planet)
@@ -241,7 +241,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         rt._latest_ship_state_snapshot = lambda: None
         self._moments(rt, 14, clock)  # the guide bridges the first seconds with its last reading, then the beacon is quiet
         self.assertTrue(rt._beacon_blind)
-        self.assertFalse(any('detour' in s for s in rt.said), rt.said)
+        self.assertFalse(any('detour' in s or 'around' in s for s in rt.said), rt.said)
         self._moments(rt, 20, clock)
         self.assertFalse(rt._beacon_blind)
 
