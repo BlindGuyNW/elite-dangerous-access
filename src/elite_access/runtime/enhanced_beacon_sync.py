@@ -468,7 +468,9 @@ class EnhancedBeaconSyncMixin:
         """Say once why the beacon went quiet."""
         if not blind:
             self._beacon_blind_since, self._beacon_blind_said = None, False
-        elif audible and not getattr(self, '_beacon_blind_said', False):
+        elif not audible:
+            self._beacon_blind_since = None  # after a panel the scanner gets its time to be read
+        elif not getattr(self, '_beacon_blind_said', False):
             if getattr(self, '_beacon_blind_since', None) is None:
                 self._beacon_blind_since = now
             speech = getattr(self, '_enhanced_speech_queue', None)
@@ -595,8 +597,11 @@ class EnhancedBeaconSyncMixin:
                 if callable(without_tracked):
                     col_snap = without_tracked(col_snap)
             # Without a picture nobody knows whether the star or planet is still in the way. Only a new one may say "Path clear".
-            blind = rad_snap is None and not interdicted_now and not getattr(self, '_escape_align_active', False) and (
-                router.leading_around or (supercruise_now and getattr(self, '_planet_stage', None) is not None))
+            blind = supercruise_now and rad_snap is None and not interdicted_now and not getattr(self, '_escape_align_active', False) and (
+                router.leading_around or getattr(self, '_planet_stage', None) in ('around', 'gate'))
+            self._beacon_blind = blind
+            if rad_snap is None and not supercruise_now and router.leading_around:
+                router.forget_way()  # in normal space the beacon needs no scanner to point at the destination
             planet = None
             if blind:
                 pass

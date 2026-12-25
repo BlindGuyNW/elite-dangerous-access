@@ -333,8 +333,10 @@ class HotkeysMixin:
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
         alerts = self.ship_computer_monitor.update(
             snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
+            suppress_flight_alarms=self._flight_alarms_off(),
         )
-        urgent = sorted((a for a in alerts or () if a[1] >= WARNING_FROM), key=lambda a: -a[1])
+        by_computer = bool(getattr(self, '_docking_computer_active', False))
+        urgent = sorted((a for a in alerts or () if a[1] >= WARNING_FROM and not (by_computer and a[2] == 'sc:proximity')), key=lambda a: -a[1])
         if urgent:
             text = '. '.join(dict.fromkeys(a[0] for a in urgent))
             self.deliver([self.engine.make_message(text, urgent[0][1], f'{urgent[0][2]}:{time.monotonic_ns()}', scope='status')])

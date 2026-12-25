@@ -121,6 +121,8 @@ class BeaconLineMixin:
             self._next_jump_said = (name, now)
 
     def _beacon_on_detour(self) -> bool:
+        if getattr(self, '_beacon_blind', False):
+            return True  # it is quiet until the scanner is back, so it is on nothing
         solution = getattr(self, '_latest_enhanced_solution', None)
         decision = getattr(self, '_last_beacon_mode_decision', None)
         return bool(

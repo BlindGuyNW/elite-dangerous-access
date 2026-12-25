@@ -1059,6 +1059,40 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
                     self.assertEqual(sum(cleared), 1)  # now it is true
                     self.assertEqual(len(chimes), 1)
 
+    def test_after_the_drop_the_beacon_needs_no_scanner(self):
+        star = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 0.9, 0.35, is_hazard=True),))
+        dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1, raw_x=0, raw_y=0, vector=(0.0, 1.0, 0.0), azimuth_deg=0.0,
+            elevation_deg=0.0, off_axis_deg=0.0, aligned=True, validated=True)
+        rt, _sounds, _beacon, _align = _make_worker(beacon_enabled=True, rad_snap=star)
+        clock, cleared = [1000.0], []
+        with patch('time.monotonic', lambda: clock[0]):
+            rt._latest_radar_snap_mono = clock[0]
+
+            def look():
+                solution = rt._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=True, from_callback=True)
+                cleared.append(solution.path_just_cleared)
+                return solution
+
+            self.assertTrue(look().detour_active)
+            clock[0] += 5.0
+            self.assertFalse(look().guided_snapshot.active)
+            self.assertTrue(rt._beacon_on_detour())  # so "Beacon on ..." is not said while it is quiet
+            rt._cached_enhanced_ctx['supercruise'] = False
+            for _ in range(20):
+                clock[0] += 0.1
+                self.assertTrue(look().guided_snapshot.active)
+            self.assertFalse(rt._beacon_on_detour())
+        self.assertFalse(any(cleared))
+
+    def test_a_panel_in_between_starts_the_wait_again(self):
+        rt, _sounds, _beacon, _align = _make_worker(beacon_enabled=True, rad_snap=None)
+        for now, audible in ((0.0, True), (1.0, False), (31.0, True), (34.9, True)):
+            rt._note_blind_beacon(True, audible, now)
+            self.assertTrue(rt._enhanced_speech_queue.empty(), now)
+        rt._note_blind_beacon(True, True, 35.0)
+        self.assertFalse(rt._enhanced_speech_queue.empty())
+
     def test_an_old_scanner_picture_does_not_steer_the_beacon(self):
         """The ship snapshot is new every second, but the scanner picture copied into it can be much older."""
         star = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 0.9, 0.35, is_hazard=True),))

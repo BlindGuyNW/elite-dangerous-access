@@ -47,11 +47,15 @@ class EnhancedBeaconRouter:
         """Whether a way around a star or planet is under way, also while the end of it is not certain yet."""
         return self._detour_active
 
+    def forget_way(self) -> None:
+        """End a way around without a "path clear", because nobody knows whether it is."""
+        self._detour_active = False
+        self._detour_kind = self._clear_since_mono = self._side_bias = self._smoothed_vec = None
+
     def release_planet(self) -> None:
         """Forget a way around a planet without a "path clear", because the planet guide takes over."""
         if self._detour_kind == 'planet_body':
-            self._detour_active = False
-            self._detour_kind = self._clear_since_mono = self._side_bias = self._smoothed_vec = None
+            self.forget_way()
 
     def _extract_supercruise_colliders(
         self,
