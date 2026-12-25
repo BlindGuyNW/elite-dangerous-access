@@ -5,7 +5,7 @@ Zero writes, zero injection, zero OCR; fail-closed on non-finite or implausible 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import struct
 from typing import Any
@@ -393,6 +393,7 @@ class RadarBridgeCache:
     creation: str | None = None
     build_id: str | None = None
     surroundings: Any = None  # native.surroundings.SurroundingsCache
+    red_since: dict[int, tuple[float, float]] = field(default_factory=dict)  # by contact, the first and last time its mark looked red
 
     def carried_over(self) -> RadarBridgeCache:
         """What stays true when only the collector restarts, which is where the radar is and how far the search got.
@@ -407,6 +408,7 @@ class RadarBridgeCache:
 
     def invalidate(self) -> None:
         self.surroundings = None
+        self.red_since = {}
         self.failing_since = None
         self.search_from = 0
         self.radar_sys_addr = None
