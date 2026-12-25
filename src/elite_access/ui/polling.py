@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+from dataclasses import replace as _dc_replace
 import os
 import time
 
@@ -215,6 +216,38 @@ class PollingMixin:
                         and self._input_gate is not None
                         and bool(self._input_gate.status().get('keys_held'))
                     )
+                    if outcome is not None:
+                        snapshot, completed_ns = outcome
+                        ds_ctx = getattr(snapshot, 'ds_context', None)
+                        if ds_ctx and not (getattr(snapshot, 'texts', ()) or ()):
+                            resolve_fn = getattr(reader, 'resolve_ds_context_label', None)
+                            resolved_ds = ()
+                            if callable(resolve_fn):
+                                try:
+                                    resolved_ds = tuple(resolve_fn(
+                                        self._context, ds_ctx,
+                                        root_class=getattr(snapshot, 'root_class', None),
+                                    ) or ())
+                                except Exception:
+                                    resolved_ds = ()
+                            if resolved_ds:
+                                outcome = (_dc_replace(snapshot, texts=resolved_ds), completed_ns)
+                            elif (
+                                not getattr(snapshot, 'companion_texts', ())
+                                and not getattr(snapshot, 'is_text_input', False)
+                                and not getattr(snapshot, 'is_wait_state', False)
+                            ):
+                                from native.scaleform.labels import _control_fallback_label
+                                has_fb = _control_fallback_label(
+                                    getattr(snapshot, 'control_name', None),
+                                    root_class=getattr(snapshot, 'root_class', None),
+                                    section_name=getattr(snapshot, 'section_name', None),
+                                ) is not None
+                                desc = getattr(snapshot, 'description', None)
+                                if not has_fb and desc:
+                                    outcome = (_dc_replace(snapshot, texts=(desc,), description=None), completed_ns)
+                                elif not has_fb:
+                                    outcome = None
                     if outcome is not None:
                         snapshot, completed_ns = outcome
                         screen_kind = getattr(snapshot, 'screen_kind', None)

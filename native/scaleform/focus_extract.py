@@ -7,6 +7,7 @@ from elite_access.native_client import NativeReadError
 from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _pick, _t
+from native.scaleform.as3_data import read_control_data_context
 from native.scaleform.dom import (
     _TABULAR_CONTAINER_CLASSES, _collect_named_texts,
     _collect_structured_texts, _find_ancestor, _find_icon_labels,
@@ -22,7 +23,7 @@ from native.scaleform.focus_format import (
 from native.scaleform.focus_list import _resolve_scrolling_list_index
 from native.scaleform.labels import (
     POPUP_LABELS, _ROW_CLASS_HINTS, _STEPPER_CLASSES,
-    _control_fallback_label, _short_class_name,
+    _control_fallback_label, _is_interactive_control_class, _short_class_name,
 )
 from native.scaleform.memory import _read_field_fast, _read_fields_fast
 from native.scaleform.models import UIReadAborted, UISessionCache
@@ -110,6 +111,7 @@ def _extract_focused_node_hit(
     input_value: str | None = None
     is_editing = False
     is_wait_state = False
+    ds_context: str | None = None
     extra_toggled: bool | None = None
     extra_expanded: bool | None = None
 
@@ -424,11 +426,30 @@ def _extract_focused_node_hit(
         node_name, root_class=root_class, section_name=section_name,
     ) is not None
 
-    # Fix 1a1: AS3 string_node metadata (_icon / _groupName), e.g. Outfitting3App ItemSlotGroupButton.
+    # Fix 1a1: AS3 string_node metadata (_icon / _iconFrame / _groupName), e.g. Outfitting3App ItemSlotGroupButton.
     if not texts and not has_ctrl_fallback:
         slot_label = _label_from_slot_metadata(graph, obj, cache)
         if slot_label:
             texts = (slot_label,)
+
+    # Data-First control _data / data hook before sibling/container fallbacks.
+    if not texts and not has_ctrl_fallback and _is_interactive_control_class(short_cls):
+        dc = read_control_data_context(graph, obj, cache)
+        if dc:
+            for dk in ('label', 'title', 'tooltip'):
+                dv = _clean_text_token(dc.get(dk))
+                if dv:
+                    texts = (dv,)
+                    break
+            if not description:
+                for dk in ('tooltipDescription', 'description'):
+                    dv = _clean_text_token(dc.get(dk))
+                    if dv and dv not in texts:
+                        description = dv
+                        break
+            ctx_raw = dc.get('context')
+            if isinstance(ctx_raw, str) and ctx_raw.startswith('/'):
+                ds_context = ctx_raw
 
     # Fix 1a: Single-pass BFS for exact and generic *Icon Flash asset classes.
     generic_icon_label: str | None = None
@@ -516,13 +537,14 @@ def _extract_focused_node_hit(
 
     # Fix 1c: Summary / non-interactive container focus (e.g. SummaryPanel focused VBox) ->
     # collect visible summary texts from the enclosing section panel using row-preserving DFS.
-    # Never replace an icon-only MapUIApp LHSMenuButton/RHSMenuButton with '항목 없음' while its tooltip fades in.
+    # Never replace an interactive control or DS-backed focus item with '항목 없음'.
     if (
         not texts
         and not has_ctrl_fallback
         and not is_wait_state
+        and not ds_context
         and section_label is not None
-        and short_cls not in ('LHSMenuButton', 'RHSMenuButton')
+        and not _is_interactive_control_class(short_cls)
     ):
         for anc_node, anc_cls in reversed(ancestors):
             if root_class == 'MapUIApp' and (
@@ -562,7 +584,10 @@ def _extract_focused_node_hit(
     if focused_index is None and ancestors:
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
-    if is_text_input or is_wait_state or texts or has_ctrl_fallback or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas'):
+    if (
+        is_text_input or is_wait_state or texts or has_ctrl_fallback
+        or ds_context or description or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas')
+    ):
         if short_cls == 'LocationRow':
             texts, extra_toggled = _peek_navigation_row(
                 graph, obj, texts, cache, ancestors=ancestors, index=focused_index,
@@ -641,5 +666,9 @@ def _extract_focused_node_hit(
             'slot_id': outfitting_slot_id,
             'is_wait_state': is_wait_state,
             'map_focus_meta': map_focus_meta,
+            'companion_texts': (),
+            'focus_locked': False,
+            'ds_context': ds_context,
+            'root_settled': None,
         }
     return None
