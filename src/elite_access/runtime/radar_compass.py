@@ -288,13 +288,14 @@ class RadarCompassMixin:
         radar_allowed = bool(allow_radar_fallback or self._is_beacon_tracking_active())
         if not radar_allowed:
             return snapshot
-        tracked = None if for_destination else getattr(self, '_tracked_compass_snapshot', lambda: None)()
-        if tracked is not None:
-            return tracked
-
         flags = getattr(self, '_cached_flight_flags', None)
         if not isinstance(flags, dict):
             flags = {}
+        # During an interdiction the beacon has to lead to the escape vector.
+        tracked = None if for_destination or flags.get('interdicted') else getattr(self, '_tracked_compass_snapshot', lambda: None)()
+        if tracked is not None:
+            return tracked
+
         in_nav_locked_phase = bool(
             flags.get('supercruise', False)
             or flags.get('fsd_jump', False)
@@ -647,14 +648,16 @@ class RadarCompassMixin:
 
         if self._is_beacon_tracking_active():
             in_sc = self._is_supercruise_active(from_callback=True)
-            if not in_sc:
+            tracking_far = in_sc and getattr(self, '_tracked_object', None) is not None
+            if not in_sc or tracking_far:  # without a destination there are no compass readings to move the beacon
                 last_cmp = getattr(self, '_last_compass_snap', None)
                 last_dec = getattr(self, '_last_beacon_mode_decision', None)
                 has_h, _has_a, tgt_ship, _tgt_h = self._radar_combat_flags()
                 was_combat = bool(last_dec is not None and getattr(last_dec, 'is_combat', False))
                 was_target = getattr(getattr(self, '_latest_raw_compass_snap', None), 'source', None) == 'radar_target'
                 if (
-                    tgt_ship
+                    tracking_far
+                    or tgt_ship
                     or tpos is not None
                     or was_target
                     or has_h

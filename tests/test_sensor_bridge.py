@@ -19,6 +19,7 @@ from native.sensor_bridge import (
 )
 from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
 
+UNIDENTIFIED = 3.4028234663852886e38
 BUILD_ID = 'ed5a8f8cd10f9a80d3bda5badd7ba1d4fcfc15996c8c7e018852cb170e264b63'
 RECIPE = KNOWN_SENSOR_RECIPES_BY_BUILD[BUILD_ID]
 MB = 0x7FF600000000
@@ -295,6 +296,22 @@ class CurrentBuildLayoutTests(unittest.TestCase):
         self.assertAlmostEqual(snap.contacts[0].aspect_deg or 0.0, 90.0, delta=0.5)  # it crosses ahead
         self.assertGreater((snap.lead_unit_xyz or (0.0, 0.0, 0.0))[0], 0.05)
         self.assertFalse(snap.gimbal_tracking)
+
+
+class SupercruiseTests(unittest.TestCase):
+    def test_far_ships_are_kept_apart_with_their_direction(self) -> None:
+        build = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
+        mb = _MemoryBuilder(KNOWN_SENSOR_RECIPES_BY_BUILD[build])
+        robj, buckets, _targ, _n = mb.build_sensor_system()
+        far, _ent, _xf = mb.add_dynamic_ship(buckets, 3, dist_m=5.0e9, pos=(3.0e9, 0.0, -4.0e9), vel=(1.8e9, 0.0, 0.0), standing=UNIDENTIFIED)
+        near, _ent, _xf = mb.add_dynamic_ship(buckets, 5, dist_m=2400.0, pos=(0.0, 0.0, 2400.0), vel=(0.0, 0.0, 0.0))
+        snap = read_sensor_snapshot(_StrictSensorSession(mb.mem, mb.mod_mem), radar_obj_addr=robj, build_id=build)
+        assert snap is not None
+        self.assertEqual([c.handle_obj for c in snap.contacts], [near])  # all that the rest of the mod sees
+        self.assertEqual([c.handle_obj for c in snap.far_contacts], [far])
+        self.assertAlmostEqual(snap.far_contacts[0].distance_m / 5.0e9, 1.0, places=3)
+        self.assertEqual([round(v, 3) for v in snap.far_contacts[0].unit_xyz or ()], [0.6, 0.0, -0.8])
+        self.assertEqual(contact_affiliations(RadarSnapshot(visible=True), snap), {near: 'neutral_orange', far: 'unresolved'})
 
 
 class FriendOrFoe(unittest.TestCase):

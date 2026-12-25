@@ -70,6 +70,12 @@ class Memory:
         raw, offset = self._part(BASE + rva, size)
         return bytes(raw[offset:offset + size])
 
+    def object_fields(self, at, type_at, fields):
+        assert self.packet_id
+        raw, offset = self._part(at, 8)
+        assert struct.unpack_from('<Q', raw, offset)[0] == BASE + type_at
+        return {(o, size): bytes(raw[offset + o:offset + o + size]) for o, size in fields}
+
     def components(self, place, at, owners):
         """One list of components, one for each owner."""
         list_at, size = place
@@ -384,6 +390,87 @@ class GameNames(unittest.TestCase):
 
     def test_a_ship_keeps_its_own_name(self):
         self.assertIsNone(self.look(self.BEACON, flags=0x81)[0].name_key)
+
+
+class Bodies(unittest.TestCase):
+    """A star with two planets, a ring, a moon and a station, laid out as in the game's model of the star system."""
+
+    SCANNER, MODEL, PLACES, ROWS = 0xD00000, 0xD10000, 0xD20000, 0xD30000
+    SYSTEM = 0x29C47FF25B9
+    # kind, first child and how many, name, place in light seconds
+    TREE = ((1, 1, 2, 'Matet', (0.0, 0.0, 340.0)), (2, 3, 1, 'Matet 1', (0.0, 50.0, 340.0)), (2, 4, 2, 'Matet 2', (2.0, 0.0, 0.0)),
+            (3, 6, 0, 'Matet 1 A Ring', (0.0, 50.0, 340.0)), (2, 6, 0, 'Matet 2 a', (2.0, 0.0, 0.2)), (6, 6, 0, 'Coelho Station', (2.0, 0.0, 0.01)))
+    MARKS = ((0.0, 0.0, 5.1, True), (0.0, 0.7449, 5.066, False), (3.0, 0.0, 0.0, False), (3.0, 0.0, 0.3, False))
+
+    def setUp(self):
+        from native.sensor_recipes import KNOWN_SENSOR_RECIPES_BY_BUILD
+        m, self.cache = Memory(), SurroundingsCache()
+        self.memory = m
+        m.add(self.SCANNER, 0xB80)
+        m.put(self.SCANNER, '<Q', BASE + KNOWN_SENSOR_RECIPES_BY_BUILD[BUILD]['sensor_vtable_rva'])
+        m.put(self.SCANNER + RECIPE['system'], '<Q', self.MODEL)
+        n = len(self.TREE)
+        m.add(self.MODEL, 0x3B0)
+        m.add(self.PLACES, n * 0x180)
+        m.add(self.ROWS, n * 16)
+        m.put(self.MODEL + 0x258, '<Q', self.SYSTEM)
+        m.put(self.MODEL + 0x380, '<QQ', n, self.PLACES)
+        m.put(self.MODEL + 0x3A0, '<QQ', n, self.ROWS)
+        for k, (kind, first, children, name, place) in enumerate(self.TREE):
+            about, text = 0xD40000 + k * 0x1000, 0xD40800 + k * 0x1000
+            m.put(self.PLACES + k * 0x180 + 0x160, '<3d', *(v * 299_792_458.0 for v in place))
+            m.put(self.ROWS + k * 16, '<IIQ', first, children, about)
+            m.add(about, 0x30)
+            m.put(about + 0x18, '<Q', self.SYSTEM + (k << 55))
+            m.put(about + 0x20, '<I', kind)
+            m.put(about + 0x28, '<Q', text)
+            m.add(text, 0x14 + len(name))
+            m.put(text, '<Q', len(name))
+            m.put(text + 0x14, f'{len(name)}s', name.encode())
+
+    def look(self, marks=MARKS):
+        sensors = SensorSnapshot(self.SCANNER, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, own_axes=AXES)
+        return read_surroundings(self.memory, sensors, build_id=BUILD, cache=self.cache, now=10.0, body_marks=marks)
+
+    def test_marked_bodies_have_their_kind_name_distance_and_direction(self):
+        found = self.look()
+        self.assertEqual([(o.kind, o.name, round(o.distance_m / 299_792_458.0)) for o in found],
+                         [('planet', 'Matet 2', 2), ('moon', 'Matet 2 a', 2), ('star', 'Matet', 340), ('planet', 'Matet 1', 344)])
+        self.assertEqual(found[0].unit_ruf, (1.0, 0.0, 0.0))
+
+    def test_what_the_scanner_does_not_mark_is_not_given_away(self):
+        self.assertEqual([o.name for o in self.look(self.MARKS[:1])], ['Matet'])
+        self.assertEqual(self.look(()), ())
+        self.assertEqual(self.look(((0.0, 0.0, 5.1, False),)), ())  # a planet's icon in the direction of the star
+
+    def test_the_names_are_read_once_for_each_system(self):
+        self.look()
+        first, self.memory.calls = self.memory.calls, 0
+        self.look()
+        self.assertLess(self.memory.calls, first / 2)
+        self.memory.put(self.MODEL + 0x258, '<Q', self.SYSTEM + 1)
+        self.memory.put(0xD40800 + 0x14, '5s', b'Dromi')
+        self.assertIn('Dromi', [o.name for o in self.look()])
+
+    def test_the_marks_come_from_the_scanner_on_the_known_game_version_only(self):
+        from native.radar_bridge import _parse_radar_inst
+        raw, icons = bytearray(0x300), bytearray(120)
+        raw[0x2F0] = raw[0x2D0] = 1
+        struct.pack_into('<3Q', raw, 0x198, 4, 2, 0xE00000)
+        struct.pack_into('<8f', icons, 0, 0.1, 0.1, 0.2, 1.0, 0.5, -0.5, 7.0, 1.25)
+        struct.pack_into('<8f', icons, 60, 0.3, 0.1, 0.0, 1.0, -2.0, 0.0, 3.0, 0.75)
+        self.memory.add(0xDF0000, 0x300)
+        self.memory.parts[0xDF0000][:] = raw
+        self.memory.add(0xE00000, 120)
+        self.memory.parts[0xE00000][:] = icons
+        self.memory.packet_id = 1
+        for visible_at, marks in ((0x2F0, ((0.5, -0.5, 7.0, True), (-2.0, 0.0, 3.0, False))), (0x2D0, ())):
+            self.assertEqual(_parse_radar_inst(self.memory, 0xDF0000, bytes(raw), radar_sys_addr=0, visible_offset=visible_at).body_marks, marks)
+
+    def test_a_model_that_does_not_fit_gives_nothing(self):
+        self.memory.put(self.MODEL + 0x3A0, '<Q', 5)
+        self.assertEqual(self.look(), ())
+        self.assertIsNone(self.memory.packet_id)
 
 
 class Names(unittest.TestCase):

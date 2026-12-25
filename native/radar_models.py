@@ -20,6 +20,12 @@ RADAR_VISIBLE_OFFSET_BY_BUILD: dict[str, int] = {
 }
 
 
+# In supercruise the scanner has an icon for each star, planet and moon: colour, place, size and eight more numbers. A star's icon is
+# larger than 1. Found on 4.5.0.2, where the visibility byte is at 0x2F0, and not looked for on other versions.
+RADAR_BODY_MARKS = {0x2F0: (0x198, 60)}
+_MAX_BODY_MARKS = 256
+
+
 def radar_visible_offset(build_id: str | None) -> int | None:
     """Return the verified ``RadarRenderInstance`` visibility byte offset for ``build_id``."""
     if not isinstance(build_id, str) or not build_id:
@@ -295,6 +301,7 @@ class RadarSnapshot:
     raw_blip_count: int = 0
     raw_sphere_count: int = 0
     raw_bracket_count: int = 0
+    body_marks: tuple[tuple[float, float, float, bool], ...] = ()  # right, up, forward, and whether it is a star
     surroundings: tuple[Any, ...] | None = None  # native.surroundings.SpaceObject, nearest first. None when not read
 
     @property

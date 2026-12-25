@@ -113,6 +113,7 @@ class SensorSnapshot:
     own_local_vel: tuple[float, float, float] | None = None  # right, forward, up
     locked_handle: int = 0
     contacts: tuple[SensorContact, ...] = ()
+    far_contacts: tuple[SensorContact, ...] = ()  # beyond normal space, as in supercruise. Only the object list uses them
     lead_unit_xyz: tuple[float, float, float] | None = None
     lead_distance_m: float | None = None
     lead_offset_deg: float | None = None
@@ -201,7 +202,7 @@ def _read_sensor_contacts_phase1(
                     continue
                 if not _is_plausible_user_ptr(handle_obj):
                     continue
-                if not (math.isfinite(dist_f14) and 0.0 <= dist_f14 <= _MAX_DISTANCE_M):
+                if not (math.isfinite(dist_f14) and dist_f14 >= 0.0):
                     continue
                 if len(pending_contacts) < _MAX_SENSOR_CONTACTS:
                     if standing_off is not None and standings is not None:
@@ -263,7 +264,7 @@ def _read_sensor_contacts_phase1(
                 continue
             if not _is_plausible_user_ptr(handle_obj):
                 continue
-            if not (math.isfinite(dist_f14) and 0.0 <= dist_f14 <= _MAX_DISTANCE_M):
+            if not (math.isfinite(dist_f14) and dist_f14 >= 0.0):
                 continue
 
             is_locked = (locked_handle != 0 and handle_obj == locked_handle)
@@ -493,6 +494,7 @@ def read_sensor_snapshot(
         schema_off=recipe.get('entity_schema_offset', 0x10),
     )
     contacts: list[SensorContact] = []
+    far_contacts: list[SensorContact] = []
     for idx, (handle_obj, flags, dist_f14, is_locked, base_ptr) in enumerate(raw_contacts):
         info = enriched_map.get(idx)
         if info is not None:
@@ -504,7 +506,7 @@ def read_sensor_snapshot(
             unit_xyz = None
             speed_mps = None
             closing_mps = None
-        contacts.append(SensorContact(
+        (contacts if dist_f14 <= _MAX_DISTANCE_M else far_contacts).append(SensorContact(
             handle_obj=handle_obj,
             flags=flags,
             distance_m=true_dist_m,
@@ -576,6 +578,7 @@ def read_sensor_snapshot(
             sum(v * a for v, a in zip(own_vel, axis)) for axis in (our_right, our_fwd, our_up)),
         locked_handle=locked_handle,
         contacts=tuple(contacts),
+        far_contacts=tuple(far_contacts),
         lead_unit_xyz=lead_unit_xyz,
         lead_distance_m=lead_distance_m,
         lead_offset_deg=lead_offset_deg,
