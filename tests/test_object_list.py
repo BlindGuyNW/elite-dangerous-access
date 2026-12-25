@@ -54,6 +54,8 @@ class Wording(English):
     def test_things_have_the_words_of_the_game(self):
         for o, said in (
                 (thing('wake', 1, 1.0, model='high'), 'High Energy FSD Wake'), (thing('wake', 1, 1.0, model='low'), 'Low Energy FSD Wake'),
+                (thing('wake', 1, 1.0, model='high', name="Joe O'Byrne"), "High Wake: Joe O'Byrne"),
+                (thing('wake', 1, 1.0, model='low', name='Kaz'), 'Low Wake: Kaz'),
                 (thing('wake', 1, 1.0), 'Wake'), (thing('limpet', 1, 1.0, model='collector'), 'Collector Limpet'), (thing('limpet', 1, 1.0), 'Limpet'),
                 (thing('cargo', 1, 1.0, name='Gold'), 'Canister (Gold)'), (thing('cargo', 1, 1.0), 'Canister'),
                 (thing('cargo', 1, 1.0, name='Occupied Escape Pod', own_name=True), 'Occupied Escape Pod'), (thing('material', 1, 1.0), 'Material'),

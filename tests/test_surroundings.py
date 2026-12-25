@@ -286,6 +286,13 @@ class GameNames(unittest.TestCase):
         self.assertEqual([(o.kind, o.model) for o in self.look(self.LOW, self.HIGH, self.FLASH, self.LIMPET)],
                          [('wake', 'low'), ('wake', 'high'), ('wake', None), ('limpet', 'collector')])
 
+    def test_the_pilot_of_a_wake_is_named_only_after_a_scan(self):
+        for i, scanned in ((0, 0), (1, 1)):
+            at = 0x600080 + i * RECIPE['kinds']['wake'][1]
+            self.key(at + 0x270, 0x700000 + i * 0x100, b"$npc_name_decorate:#name=Joe O'Byrne;")
+            self.memory.put(at + 0x278, '<B', scanned)
+        self.assertEqual([o.name_key for o in self.look(self.LOW, self.HIGH)], [None, "$npc_name_decorate:#name=Joe O'Byrne;"])
+
     def test_names_come_from_the_table_of_texts_and_are_asked_for_once(self):
         texts = {'Gold_Name': 'Gold', 'OccupiedCryoPod_Name': 'Occupied Escape Pod', 'NavBeacon_Target': ' Nav Beacon', 'focuscrystals_name': 'Focus Crystals'}
         asked, known = [], {}

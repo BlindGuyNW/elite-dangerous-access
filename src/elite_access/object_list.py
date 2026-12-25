@@ -79,6 +79,8 @@ def label(o: Any) -> str:
     if o.kind == 'material':
         name = pick('재료', 'Material')
         return f'{name} ({o.name})' if o.name else name
+    if o.kind == 'wake' and o.model in ('high', 'low') and o.name:
+        return t('하이 웨이크: {name}', 'High Wake: {name}', name=o.name) if o.model == 'high' else t('로우 웨이크: {name}', 'Low Wake: {name}', name=o.name)
     if o.kind == 'wake' and o.model in ('high', 'low'):
         return pick('고에너지 FSD 웨이크', 'High Energy FSD Wake') if o.model == 'high' else pick('저에너지 FSD 웨이크', 'Low Energy FSD Wake')
     if o.kind == 'limpet':
