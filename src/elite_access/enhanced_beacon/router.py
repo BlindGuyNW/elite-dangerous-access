@@ -269,6 +269,7 @@ class EnhancedBeaconRouter:
         overheating: bool,
         scooping: bool,
         now_mono: float,
+        body_is_planet: bool = False,
     ) -> list[ColliderPoint]:
         out: list[ColliderPoint] = []
         if collision_snap is not None:
@@ -343,7 +344,8 @@ class EnhancedBeaconRouter:
                     escape_hint_unit=esc_hint,
                 ))
 
-        if (overheating or scooping) and radar_snap is not None and getattr(radar_snap, 'visible', False):
+        # Next to a planet the ship is hot from the fall out of supercruise, and the scanner's ball is the planet.
+        if (overheating or scooping) and not body_is_planet and radar_snap is not None and getattr(radar_snap, 'visible', False):
             sc_hot = self._extract_supercruise_colliders(
                 radar_snap,
                 lookahead_scale=1.0,
@@ -459,6 +461,7 @@ class EnhancedBeaconRouter:
                 overheating=overheating,
                 scooping=scooping,
                 now_mono=now,
+                body_is_planet=body_is_planet,
             )
         self._prev_eval_mono = now
 

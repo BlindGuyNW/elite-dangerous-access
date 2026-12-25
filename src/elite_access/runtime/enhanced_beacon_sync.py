@@ -15,7 +15,7 @@ from ..enhanced_beacon import (
     apply_planet_step,
     ship_angular_speed_deg_s,
 )
-from ..enhanced_beacon.planet_guide import AROUND, GATE
+from ..enhanced_beacon.planet_guide import AROUND, AWAY, GATE
 from ..flight_monitor import parse_distance_km
 from ..i18n import pick
 from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading
@@ -24,6 +24,11 @@ from .radar_compass import in_hyperspace
 
 SCANNER_PICTURE_S = 2.5  # how long the last picture of the scanner counts
 SAY_BLIND_S = 4.0  # our own choice, as for a tracked object
+# Our own choices for the planet that the game itself says is nearest in supercruise
+NEAR_BODY_S = 3.0  # how long a reading of it counts
+NEAR_BODY_RADII = 20.0  # farther away it is a small dot
+NO_GROUND_RADIUS_M = 20_000_000.0  # no planet of this size has a ground to land on
+ENTRY_QUIET_S = 3.5  # after the jump into supercruise next to a planet, until the first reading of it
 FAR_FROM_PLANET_KM = 100.0  # our own choice: no port to land at is this far away in normal space
 
 
@@ -393,6 +398,7 @@ class EnhancedBeaconSyncMixin:
             'verbosity': getattr(ctrl, 'verbosity', 'normal') if ctrl is not None else 'normal',
             'post_jump_active': bool(pja is not None and pja.active),
             'planet': self._read_planet_facts(body_name_now) if supercruise_now else None,
+            'close_planet': supercruise_now and self._close_planet() is not None,
             # Low over a planet in normal space: is the destination somewhere else? None when nobody knows.
             'leaving_planet': self._destination_far_away() if (
                 _val('position.altitude') is not None and not supercruise_now and not glide_now) else False,
@@ -422,17 +428,51 @@ class EnhancedBeaconSyncMixin:
         # Left Alt+S and other keys store readings without the destination, so ask for the kinds that have it.
         hud = (latest(max_age_s=2.5, topic='summary') or latest(max_age_s=2.5, topic='distance')) if callable(latest) else None
         distance_km = parse_distance_km(getattr(hud, 'cruise_distance', None))
-        if radius is None or distance_km is None or not isinstance(height, (int, float)):
+        body = self._close_planet()
+        if distance_km is None:
             return None
+        # Close to a planet to land on, the game gives the height above its ground. For all others it says nothing or zero.
+        passing = radius is None or not isinstance(height, (int, float))
+        if passing:
+            if body is None or not body.same_place or body.radius_m is None or body.distance_m <= body.radius_m:
+                return None
+            radius, height = body.radius_m, body.distance_m - body.radius_m
         recent_name = getattr(self, '_recent_destination_name', None)
         name = getattr(hud, 'cruise_name', None) or (recent_name() if callable(recent_name) else None)
         if isinstance(name, str) and isinstance(body_name, str) and name.strip().casefold() == body_name.strip().casefold():
             return None  # the planet itself is the destination
+        name = name.strip() if isinstance(name, str) and name.strip() else None
+        planet = body.name if body is not None and body.name else None
+        if passing and name and planet and name.casefold() == planet.casefold():
+            return None
+        solid = radius < NO_GROUND_RADIUS_M
         approach, dest = getattr(self, '_current_approach_body_id', None), getattr(self, '_status_dest_body_id', None)
         return PlanetFacts(
-            radius, float(height), distance_km * 1000.0, name.strip() if isinstance(name, str) and name.strip() else None,
-            True if approach is not None and approach == dest else None,
+            radius, float(height), distance_km * 1000.0, name,
+            False if not solid else True if approach is not None and approach == dest else None,
+            planet=planet, only_passing=passing and solid,
         )
+
+    def _near_body(self) -> Any:
+        """The star or planet that slows the ship down, or None when the game version does not tell or the reading is old."""
+        latest = getattr(self, '_latest_ship_state_snapshot', None)
+        body = getattr(latest() if callable(latest) else None, 'near_body', None)
+        return body if body is not None and time.monotonic() - body.captured_mono <= NEAR_BODY_S else None
+
+    def _close_planet(self) -> Any:
+        body = self._near_body()
+        if body is None or not body.is_planet or body.distance_m is None or body.radius_m is None:
+            return None
+        return body if body.distance_m <= NEAR_BODY_RADII * body.radius_m else None
+
+    def _just_left_a_planet(self, supercruise: bool, near_planet: bool, now: float) -> bool:
+        """In the first moments of supercruise next to a planet nobody knows yet whether it is in the way."""
+        if not supercruise:
+            self._sc_entered = None
+        elif getattr(self, '_sc_entered', None) is None:
+            self._sc_entered = (now, near_planet and self._near_body() is not None)
+        entered = getattr(self, '_sc_entered', None)
+        return entered is not None and entered[1] and now - entered[0] < ENTRY_QUIET_S
 
     def _update_planet_guide(self, facts: PlanetFacts | None, compass: Any, radar: Any, now: float) -> Any:
         """One decision about the planet for this moment, or None. The caller holds ``_enhanced_lock``."""
@@ -599,10 +639,14 @@ class EnhancedBeaconSyncMixin:
                     col_snap = without_tracked(col_snap)
             # Without a picture nobody knows whether the star or planet is still in the way. Only a new one may say "Path clear".
             blind = supercruise_now and rad_snap is None and not interdicted_now and not getattr(self, '_escape_align_active', False) and (
-                router.leading_around or getattr(self, '_planet_stage', None) in ('around', 'gate'))
+                router.leading_around or getattr(self, '_planet_stage', None) in ('around', 'gate', 'away'))
             self._beacon_blind = blind
             if rad_snap is None and not supercruise_now and router.leading_around:
                 router.forget_way()  # in normal space the beacon needs no scanner to point at the destination
+            just_left = self._just_left_a_planet(supercruise_now, near_planet_now, now_m)
+            if not supercruise_now and getattr(self, '_beacon_was_sc', False):
+                router.forget_way()  # after an emergency stop the planet is still there, so the path is not clear
+            self._beacon_was_sc = supercruise_now
             planet = None
             if blind:
                 pass
@@ -610,6 +654,8 @@ class EnhancedBeaconSyncMixin:
                 planet = self._update_planet_guide(ctx.get('planet'), raw_cmp, rad_snap, now_m)
             elif getattr(self, 'planet_guide', None) is not None:
                 self.planet_guide.reset()
+            if planet is None and just_left and not interdicted_now and getattr(raw_cmp, 'source', 'compass') == 'compass':
+                blind = self._beacon_blind = True
             solution = self._quiet_solution(raw_cmp) if blind else router.evaluate(
                 raw_cmp,
                 radar_snap=rad_snap,
@@ -620,7 +666,7 @@ class EnhancedBeaconSyncMixin:
                 ship_physics=ship_physics,
                 nav_target=nav_target,
                 landing_approach=landing_approach_now,
-                body_is_planet=near_planet_now,
+                body_is_planet=near_planet_now or bool(ctx.get('close_planet', False)),
                 recent_jump_arrival=recent_jump_now,
                 impact=impact_now,
                 overheating=overheating_now,
@@ -738,7 +784,7 @@ class EnhancedBeaconSyncMixin:
                         None if by_computer else effective_cmp,
                         # Around a planet the chime says that the ship is on the right way, as always.
                         suppress_lock_chime=(
-                            solution.detour_active and solution.detour_kind not in (AROUND, GATE)
+                            solution.detour_active and solution.detour_kind not in (AROUND, GATE, AWAY)
                             and not preserve_escape_vec
                         ),
                     )

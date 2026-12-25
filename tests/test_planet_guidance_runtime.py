@@ -15,6 +15,7 @@ from elite_access.planetary_monitor import PlanetaryFlightMonitor
 from elite_access.ui import UIProvider
 from native.radar_bridge import RadarSnapshot
 from native.scaleform.models import CompassSnapshot
+from native.ship_state import NearBodyView
 from test_planet_guide import DROMI, Flight, _sub, _unit
 from test_star_detour_and_audio_regressions import _make_worker, _sphere
 
@@ -172,6 +173,78 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
     def test_beacon_off_never_says_behind_the_planet_while_the_port_is_in_view(self):
         rt, _calls = self._fly(Flight(DROMI, 1_731_000.0, 34, nose_down_deg=50.0), beacon=False)
         self.assertFalse(any('behind the planet' in s for s in rt.said), rt.said)
+
+    def _beside_sharur(self, *, body=None, scanner=True):
+        """The ship has just left the emergency stop beside Sharur A 3. The planet is behind it and the station too."""
+        rt, calls = _worker()
+        rt._status_planet_radius_m, rt._orbital_monitor_active = None, False
+        rt.vals['position.altitude'] = 0  # all that the game says beside such a planet
+        rt._recent_destination_name = lambda: 'Battuta Station'
+        rt.hud.cruise_name, rt.hud.cruise_distance = 'Battuta Station', '633Ls'
+        a = math.radians(132.0)
+        rt._latest_raw_compass_snap = CompassSnapshot(
+            active=True, in_front=False, prev_dir=1, vector=(math.sin(a), math.cos(a), 0.0), azimuth_deg=132.0, elevation_deg=0.0,
+            off_axis_deg=132.0, aligned=False, validated=True)
+        rt.scanner = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, -4.19, 3.4),)) if scanner else None
+        rt._latest_ship_state_snapshot = lambda: SimpleNamespace(near_body=body(time.monotonic()) if body else None)
+        return rt, calls
+
+    @staticmethod
+    def _planet(now, **changes):
+        return NearBodyView(**{'captured_mono': now, 'name': 'Sharur A 3', 'distance_m': 77_739_000.0, 'radius_m': 70_656_322.0,
+                               'is_planet': True, 'same_place': True, **changes})
+
+    def _moments(self, rt, count, clock):
+        with use_language('en'), unittest.mock.patch('time.monotonic', lambda: clock[0]):
+            for _ in range(count):
+                clock[0] += 0.5
+                if rt.scanner is not None:
+                    rt._latest_radar_snap, rt._latest_radar_snap_mono = rt.scanner, clock[0]
+                    rt._radar_samples.put(rt.scanner)
+                rt._poll_radar_monitor()
+                rt._evaluate_enhanced_beacon()
+                rt._drain_enhanced_speech()
+
+    def test_the_beacon_leads_away_from_a_planet_in_the_way(self):
+        rt, _calls = self._beside_sharur(body=self._planet)
+        self._moments(rt, 8, [time.monotonic()])
+        solution = rt._latest_enhanced_solution
+        self.assertEqual(solution.detour_kind, 'planet_away')
+        self.assertLess(solution.guided_off_axis_deg, 1.0)
+        self.assertEqual(rt.said, ['Sharur A 3 is in the way, fly away from it first'])
+
+    def test_an_emergency_stop_does_not_clear_the_path(self):
+        for hot in (False, True):
+            with self.subTest(hot=hot):
+                rt, _calls = self._beside_sharur()  # without the game's numbers, so the old way around leads
+                rt.scanner = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 4.19, 3.4),))
+                clock = [time.monotonic()]
+                self._moments(rt, 4, clock)
+                self.assertTrue(rt.enhanced_router.leading_around)
+                rt.said.clear()
+                rt.vals.update({'flight.supercruise': False, 'warning.overheating': hot})
+                self._moments(rt, 8, clock)
+                for text in rt.said:
+                    self.assertNotIn('Path clear', text)
+                    self.assertNotIn('Star', text)
+
+    def test_the_beacon_waits_for_the_first_reading_after_leaving_a_planet(self):
+        rt, _calls = self._beside_sharur(body=lambda now: NearBodyView(captured_mono=now))
+        rt.scanner = None
+        rt._latest_radar_snap = None
+        clock = [time.monotonic()]
+        self._moments(rt, 5, clock)
+        self.assertTrue(rt._beacon_blind)
+        self.assertEqual(rt.said, [])
+        self._moments(rt, 4, clock)
+        self.assertFalse(rt._beacon_blind)
+
+    def test_a_planet_far_away_or_not_the_one_on_the_scanner_is_not_used(self):
+        now = time.monotonic()
+        for change in ({'distance_m': 3e9}, {'same_place': False}, {'is_planet': False, 'radius_m': None}, {'captured_mono': now - 9.0}):
+            with self.subTest(change=change):
+                rt, _calls = self._beside_sharur(body=lambda t, change=change: self._planet(t, **change))
+                self.assertIsNone(rt._read_planet_facts('Sharur A 3'))
 
     def test_no_planet_talk_once_docking_is_granted_except_hitting_the_ground(self):
         for granted, computer, expected in ((False, False, ['pull', 'upside']), (True, False, ['pull']), (True, True, [])):

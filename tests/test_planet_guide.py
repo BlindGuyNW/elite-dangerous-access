@@ -203,7 +203,61 @@ class PlanetGuideTests(unittest.TestCase):
                 aim = (0.2, 1.0, 0.0) if second < 6 else (1.0, 0.0, 0.0)
                 step = guide.update(facts, (0.0, 1.0, 0.0), aim, now=float(second))
                 said += [step.text] if step.text else []
-        self.assertEqual(said, ['Sol is on the far side of the planet', 'Sol in view'])
+        self.assertEqual(said, ['The planet is in the way, fly around it', 'Sol in view'])
+
+    def _past_the_planet(self, apart_deg, height_ratio, nose_deg, *, turn=6.0):
+        """Fly past Sharur A 3 to a station 633 light seconds away. Angles count from the planet's centre."""
+        size, now, late, guide, said, stages = 70_656_322.0, 0.0, 3.0, PlanetGuide(), [], []
+        a, n = math.radians(apart_deg), math.radians(nose_deg)
+        station, fwd, pos = (633 * 2.998e8 * math.sin(a), -633 * 2.998e8 * math.cos(a)), (math.sin(n), -math.cos(n)), (0.0, size * (1 + height_ratio))
+        closest = math.inf
+        while now < 300.0:
+            centre = math.hypot(*pos)
+            closest = min(closest, centre / size)
+            to = (station[0] - pos[0], station[1] - pos[1])
+            seen = [(v[0] * fwd[1] - v[1] * fwd[0], v[0] * fwd[0] + v[1] * fwd[1]) for v in ((-pos[0], -pos[1]), to)]
+            down, ahead = (_unit((x, y, 0.0)) for x, y in seen)
+            step = guide.update(PlanetFacts(size, centre - size, math.hypot(*to), 'Battuta Station', False, planet='Sharur A 3'), down, ahead, now=now)
+            said += [step.text] if step.text else []
+            stages += [step.stage] if not stages or stages[-1] != step.stage else []
+            if step.stage == 'direct' and ahead[1] > 0.99:
+                break
+            want = math.atan2(step.vector[0], step.vector[1])  # to the right
+            if now >= late:  # nobody turns at once
+                turned = max(-math.radians(turn) * 0.25, min(math.radians(turn) * 0.25, want))
+                fwd = (fwd[0] * math.cos(turned) + fwd[1] * math.sin(turned), fwd[1] * math.cos(turned) - fwd[0] * math.sin(turned))
+            speed = min(12e6, max(30_000.0, (centre - size) / 4.5))  # as fast as the recorded flight near the planet
+            pos = (pos[0] + fwd[0] * speed * 0.25, pos[1] + fwd[1] * speed * 0.25)
+            now += 0.25
+        return closest, stages, said
+
+    def test_leaving_a_planet_that_hides_a_far_station(self):
+        """The game stopped the owner's ship at 1.10 radii three times on 2026-12-24, because the beacon led back to the planet."""
+        with use_language('en'):
+            closest, stages, said = self._past_the_planet(48, 0.101, 176)
+        self.assertGreater(closest, 1.1)
+        self.assertEqual(stages, ['away', 'direct'])
+        self.assertEqual(said, ['Sharur A 3 is in the way, fly away from it first', 'Battuta Station in view'])
+
+    def test_coming_in_towards_a_planet_that_hides_a_far_station(self):
+        with use_language('en'):
+            closest, stages, said = self._past_the_planet(18, 1.59, 17)
+        self.assertGreater(closest, 1.2)
+        self.assertEqual(stages, ['around', 'direct'])
+        self.assertEqual(said[0], 'Sharur A 3 is in the way, fly around it')
+        for apart in (2, 10, 30, 60):
+            for height in (1.6, 4.0, 15.0):
+                with self.subTest(apart=apart, height=height):
+                    self.assertGreater(self._past_the_planet(apart, height, min(apart, 17))[0], 1.1)
+
+    def test_a_planet_that_is_not_in_the_way_changes_nothing(self):
+        for apart, height in ((120, 0.101), (60, 3.0), (30, 15.0)):
+            with self.subTest(apart=apart, height=height):
+                self.assertEqual(self._past_the_planet(apart, height, apart)[1:], (['direct'], []))
+
+    def test_a_planet_only_passed_says_nothing_about_a_port_on_it(self):
+        facts = PlanetFacts(DROMI, 10.0 * DROMI, 10.0 * DROMI, 'Port', only_passing=True)
+        self.assertIsNone(PlanetGuide().update(facts, (0.0, 1.0, 0.0), (0.0, 1.0, 0.0), now=0.0))
 
     def test_gives_up_when_the_numbers_do_not_fit(self):
         guide, ahead = PlanetGuide(), (0.0, 1.0, 0.0)

@@ -174,6 +174,7 @@ class ShipStateHub(ShipTelemetryReaderMixin, CockpitTelemetryMixin):
             defence=updates['defence'] if 'defence' in updates else prev.defence,
             identity=updates['identity'] if 'identity' in updates else prev.identity,
             nav_target=updates['nav_target'] if 'nav_target' in updates else prev.nav_target,
+            near_body=updates['near_body'] if 'near_body' in updates else prev.near_body,
             ship_computer=updates['ship_computer'] if 'ship_computer' in updates else prev.ship_computer,
             active_components=updates.get('active_components', prev.active_components),
         )

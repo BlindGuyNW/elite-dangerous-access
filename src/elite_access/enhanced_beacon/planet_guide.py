@@ -6,10 +6,13 @@ the planet is in between and where to fly instead:
 - ``around``: the planet hides the destination. Fly around it at a safe height.
 - ``gate``: a port on the ground is in view, but a straight line would come in too flat or too steep. Fly to a
   point above and before the port, from where the descent has a good angle.
+- ``away``: the planet hides a destination far beyond it, and the ship is so close that a turn could end in the planet.
+  Fly straight away from it first.
 - ``descend``: straight to the port.
 - ``direct``: the destination is not on the ground and in view, so the compass is right.
 
-The planet's size, the ship's height and the distance to the destination come from the game. The direction to
+The planet's size, the ship's height and the distance to the destination come from the game. A planet that the ship
+only passes is known from the part of the game that slows the ship down. The direction to
 the planet comes from its sphere on the scanner. The size of that sphere is not to scale (measured
 2026-12-23: 13 degrees for a planet that covered 46), so it is not used. Whether something is hidden is our
 own calculation, because no mark of the game for it has been found. Vectors are right, forward, up.
@@ -27,8 +30,14 @@ Vec = tuple[float, float, float]
 
 # The game's own "Supercruise Assist and Orbit" circled at exactly half the planet's radius (measured 2026-12-23).
 AROUND_HEIGHT_RATIO = 0.5
+WIDE_HEIGHT_RATIO = 1.0       # our own choice: on the way to somewhere far beyond it, the ship comes in fast and needs room
 HIDDEN_BAND = 0.03            # keeps the decision from flickering at the horizon
-STATION_MARGIN_DEG = 12.0     # our own choice: room to leave when passing the planet on the way to a station
+STATION_MARGIN_DEG = 12.0     # our own choice: room to leave when passing the planet on the way to a station,
+STATION_MARGIN_SHARE = 0.6    # and at most this share of how large the planet looks, so that a far one stays small
+# The game stopped the ship at 1.10 times the radius of Sharur A 3, three times on 2026-12-24. The rest are our own choices.
+CLOSEST_PASS_RATIO = 1.2      # no straight way to a far destination comes closer to the planet's centre than this
+FAR_BEYOND_RATIO = 3.0        # a destination this many radii above the planet belongs somewhere else
+AWAY_ENTER_RATIO, AWAY_EXIT_RATIO = 1.25, 2.0  # fly away from closer than the first until farther than the second
 # Our own choices, after players' advice to descend at about 40 to 45 degrees from 100 to 200 km. To be
 # checked against a real glide. The angle is the one at which the ship would arrive at the port.
 DESCENT_DEG = 40.0
@@ -46,7 +55,8 @@ REMEMBER_S = 60.0             # and what was said is remembered this long, for e
 SPEAK_DISTANCE_BELOW_M = 299_792_458.0
 
 
-AROUND, GATE = 'planet_around', 'planet_gate'  # kinds of detour that this guide makes
+AROUND, GATE, AWAY = 'planet_around', 'planet_gate', 'planet_away'  # kinds of detour that this guide makes
+KINDS = {'around': AROUND, 'gate': GATE, 'away': AWAY}
 
 
 @dataclass(frozen=True)
@@ -55,7 +65,9 @@ class PlanetFacts:
     height_m: float
     distance_m: float
     name: str | None = None
-    on_ground: bool | None = None  # None when the game does not say
+    on_ground: bool | None = None  # None when the game does not say, and False for a planet without a ground to land on
+    planet: str | None = None
+    only_passing: bool = False  # from supercruise itself, for planets that the ship passes on the way to somewhere else
 
 
 @dataclass(frozen=True)
@@ -68,7 +80,7 @@ class PlanetStep:
     @property
     def off_compass(self) -> bool:
         """Whether the beacon must point elsewhere than the game's compass."""
-        return self.stage in ('around', 'gate')
+        return self.stage in KINDS
 
 
 def _dot(a: Vec, b: Vec) -> float:
@@ -110,7 +122,7 @@ class PlanetGuide:
     def reset(self) -> None:
         self.stage: str | None = None
         self._name: str | None = None
-        self._hidden = False
+        self._hidden = self._leaving = self._far = False
         self._too_steep = False
         self._ground: bool | None = None
         self._ground_doubts = 0
@@ -149,19 +161,29 @@ class PlanetGuide:
         tolerance = GROUND_TOLERANCE + GROUND_TOLERANCE_FAR * distance / radius
         if above_ground < -3.0 * tolerance:  # deep underground: the scanner's sphere is another body
             return None
+        far = above_ground > FAR_BEYOND_RATIO
+        if facts.only_passing and not far:
+            return None  # close to a planet to land on, the game gives exact numbers for it
         # Something in a low orbit can belong to the same planet as a port, so the game's word is only a hint.
-        on_ground = self._settle_ground(abs(above_ground) <= tolerance * (1.5 if facts.on_ground else 1.0))
+        on_ground = not far and facts.on_ground is not False and self._settle_ground(
+            abs(above_ground) <= tolerance * (1.5 if facts.on_ground else 1.0))
 
         horizon = horizon_distance_m(radius, facts.height_m)
         hidden = distance > horizon * (1.0 - HIDDEN_BAND if self._hidden else 1.0 + HIDDEN_BAND)
         if hidden and not on_ground:
             planet_deg = math.degrees(math.asin(radius / centre))
             apart_deg = math.degrees(math.acos(max(-1.0, min(1.0, _dot(down, target)))))
-            hidden = apart_deg < planet_deg + STATION_MARGIN_DEG + (3.0 if self._hidden else 0.0)
-        self._hidden = hidden
+            blocked_deg = planet_deg + min(STATION_MARGIN_DEG, STATION_MARGIN_SHARE * planet_deg)
+            if far:
+                blocked_deg = max(blocked_deg, math.degrees(math.asin(min(1.0, CLOSEST_PASS_RATIO * radius / centre))) + 2.0)
+            hidden = apart_deg < blocked_deg + (3.0 if self._hidden else 0.0)
+        self._hidden, self._far = hidden, far
+        self._leaving = far and hidden and centre < radius * (AWAY_EXIT_RATIO if self._leaving else AWAY_ENTER_RATIO)
 
-        if hidden:
-            stage, vector = 'around', self._around(radius, centre, down, target)
+        if self._leaving:
+            stage, vector = 'away', (-down[0], -down[1], -down[2])
+        elif hidden:
+            stage, vector = 'around', self._around(radius, centre, down, target, WIDE_HEIGHT_RATIO if far else AROUND_HEIGHT_RATIO)
         elif on_ground:
             stage, vector = self._approach(facts, down, target, from_centre)
         else:
@@ -180,10 +202,10 @@ class PlanetGuide:
         return self._ground
 
     @staticmethod
-    def _around(radius: float, centre: float, down: Vec, target: Vec) -> Vec:
+    def _around(radius: float, centre: float, down: Vec, target: Vec, height_ratio: float) -> Vec:
         """Along the planet towards the side where the destination comes into view first."""
         side = _across(target, down) or _across((0.0, 1.0, 0.0), down) or _across((0.0, 0.0, 1.0), down) or (1.0, 0.0, 0.0)
-        safe = radius * (1.0 + AROUND_HEIGHT_RATIO)
+        safe = radius * (1.0 + height_ratio)
         if centre >= safe:
             from_down = math.asin(safe / centre)
         else:
@@ -225,6 +247,12 @@ class PlanetGuide:
         first, before = self._said_stage is None, self._said_stage
         self._said_stage = stage
         name = facts.name or t('목적지', 'The destination')
+        if stage in ('around', 'away') and self._far:
+            self._was_hidden = True
+            planet = facts.planet or t('행성', 'The planet')
+            if stage == 'away':
+                return t('{planet} 길을 막음, 먼저 행성에서 멀어지세요', '{planet} is in the way, fly away from it first', planet=planet), False
+            return t('{planet} 길을 막음, 돌아가세요', '{planet} is in the way, fly around it', planet=planet), False
         if stage == 'around':
             self._was_hidden = True
             return t('{name}, 행성 반대편', '{name} is on the far side of the planet', name=name), False
@@ -259,5 +287,5 @@ def apply_planet_step(solution: GuidedBeaconSolution, step: PlanetStep, compass:
         solution, planet_stage=step.stage, guided_vector=step.vector, guided_azimuth_deg=az, guided_elevation_deg=el,
         guided_off_axis_deg=off, guided_in_front=in_front, guided_aligned=aligned,
         guided_snapshot=_clone_compass_snapshot(compass, step.vector), detour_active=True,
-        detour_kind=AROUND if step.stage == 'around' else GATE,
+        detour_kind=KINDS[step.stage],
     )

@@ -332,8 +332,8 @@ class FlightMonitorsMixin:
             recent_impact=impact_now,
             ship_targeted=(_val('target.locked') is True),
         )
-        if getattr(self, '_planet_guiding', False) and self._planet_stage in ('around', 'gate'):
-            # On the way around a planet the distance may grow, and that is right.
+        if getattr(self, '_planet_guiding', False) and self._planet_stage in ('around', 'gate', 'away'):
+            # On the way around or away from a planet the distance may grow, and that is right.
             alerts = [a for a in alerts if a[2] != 'flight:sc_receding']
         verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
         speed_ms = None
@@ -438,7 +438,7 @@ class FlightMonitorsMixin:
         docking_computer = bool(getattr(self, '_docking_computer_active', False))
         docking_now = docking_computer or bool(getattr(self, '_docking_granted_active', False))
         guided_stage = self._planet_stage if getattr(self, '_planet_guiding', False) else None
-        destination_in_view = getattr(self, '_planet_stage', None) not in (None, 'around')
+        destination_in_view = getattr(self, '_planet_stage', None) not in (None, 'around', 'away')
         planet_id = getattr(self, '_planet_here_id', None)
         destination_here = planet_id is not None and planet_id == getattr(self, '_status_dest_body_id', None)
         latest_by_key: dict[str, tuple[str, int, str]] = {}

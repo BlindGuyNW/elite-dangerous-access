@@ -296,12 +296,12 @@ class TacticalMonitorsMixin:
             scooping=scooping_now,
             impact=impact_now,
             supercruise=supercruise_now,
-            body_is_planet=near_planet_now,
+            body_is_planet=near_planet_now or (supercruise_now and self._close_planet() is not None),
             # A destination in view means that the planet is not in the way, unless the ship flies elsewhere.
             suppress_planet_looming=(
                 landing_approach_now
                 if getattr(self, '_planet_stage', None) is None or getattr(self, '_beacon_overruled', False)
-                else self._planet_stage != 'around'
+                else self._planet_stage not in ('around', 'away')
             ),
             audio_evasion_active=(allow_audio and beacon_guiding_star),
             suppress_speech=suppress_legacy_star_speech,

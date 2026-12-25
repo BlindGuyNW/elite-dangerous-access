@@ -156,6 +156,18 @@ class ShipAssistView:
 
 
 @dataclass(frozen=True)
+class NearBodyView:
+    """The star or planet that slows the ship down in supercruise. Without a distance there is none."""
+
+    captured_mono: float = 0.0
+    name: str = ''
+    distance_m: float | None = None  # to its centre
+    radius_m: float | None = None  # known for planets and moons only
+    is_planet: bool = False
+    same_place: bool = False  # the ship's place is measured from this body too, so the scanner shows the same one
+
+
+@dataclass(frozen=True)
 class ShipNavTargetView:
     """Live 1-hop LocationTargetingSystem + CockpitHUD navigation destination & Supercruise approach."""
 
@@ -399,6 +411,7 @@ class ShipStateSnapshot:
     defence: ShipDefenceView | None = None
     identity: ShipIdentityView | None = None
     nav_target: ShipNavTargetView | None = None
+    near_body: NearBodyView | None = None
     ship_computer: ShipComputerView | None = None
     active_components: tuple[str, ...] = ()
 

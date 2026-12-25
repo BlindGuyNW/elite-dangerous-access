@@ -6,7 +6,7 @@ import time
 from typing import Any
 
 from ..destination import current_destination
-from ..enhanced_beacon.planet_guide import AROUND, GATE
+from ..enhanced_beacon.planet_guide import AROUND, AWAY, GATE
 from ..enhanced_beacon.speech import clean_beacon_destination_name
 from ..i18n import pick, t
 from ..ui import UIProvider
@@ -127,7 +127,7 @@ class BeaconLineMixin:
         decision = getattr(self, '_last_beacon_mode_decision', None)
         return bool(
             solution is not None and solution.detour_active
-            and solution.detour_kind not in (AROUND, GATE)  # the lines about the planet name the port themselves
+            and solution.detour_kind not in (AROUND, GATE, AWAY)  # the lines about the planet name the port themselves
             and not getattr(self, '_beacon_overruled', False)
             and not (decision is not None and decision.is_combat)  # in a fight the solution is an old one
         )

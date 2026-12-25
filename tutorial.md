@@ -199,6 +199,16 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 7. When you hear **`Encrypted Data Storage` collected, mission cargo** and **`Mission Redirected`** (back to `Matet / Coelho Station`), retract the Cargo Scoop (`Shift+;`).
 8. You can double-check your hold in `4` Internal Panel -> **Inventory** -> **Cargo** (each row reads item name, tons, average price, and `Mission` tag—matching mission items are numbered `1st`, `2nd`, `3rd`). Return to the station and turn in your completed missions.
 
+### A planet between you and a far destination
+
+The compass points straight at your destination, even through a planet. If you fly into the planet's surroundings, the game throws you out of supercruise with "Emergency stop - too close!". The beacon and two spoken lines help you past it. They need the beacon switched on (`Left Alt + C`).
+
+1. **"Sharur A 3 is in the way, fly away from it first"** means that the planet is too close for a turn. The beacon points straight away from it. Keep the beacon ahead and fly at full throttle, because flying slowly keeps you beside the planet.
+2. **"Sharur A 3 is in the way, fly around it"** means that there is room. The beacon leads you past the edge of the planet.
+3. **"Battuta Station in view"** with a chime means that the way is free. The beacon points at your destination again, which can be far behind you after flying away from a planet.
+
+When you enter supercruise beside a planet, the beacon can be silent for up to 4 seconds until the mod knows where the planet is. On game versions other than 4.5.0.2 the mod estimates the planet's size from the scanner, and its warnings can come late.
+
 ### Stage 4: Planetary Surface Ports (e.g., `Dromi 3 a / Aitkins Hub`)
 
 Two lines around a planet matter, and each planet has its own heights. On Dromi 3 a, orbital cruise begins at about 700 kilometers and the drop line is at about 25. Orbital cruise is a slower kind of supercruise. Below the drop line the ship glides if the nose is at a good angle, and otherwise drops to normal flight. The mod says "Entering orbital cruise", "Leaving orbital cruise" and "Passed the drop line" with the height of the line, and "Close to the drop line" when you sink towards it with the nose too flat or too steep for a glide.

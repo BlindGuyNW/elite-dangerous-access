@@ -603,6 +603,36 @@ class TestShipStateHub(unittest.TestCase):
             struct.pack_into('<f', sess._heap[slab], 0x80 + 0x698, 0.0)
             self.assertIsNone(ShipStateHub().read_snapshot(sess, sess.game).engine.full_speed_m_s)
 
+    def test_the_nearest_planet_comes_from_supercruise_itself(self) -> None:
+        from native.ship_state.body_reader import read_near_body
+
+        build, body, name = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae', 0x20EC0000000, 0x20EC1000000
+        number = (6 << 55) | 1733187048154
+
+        def read(kind=0x55F77B8, place=number, distance=77_739_000.0, build_id=build, parts=True):
+            sess = _SyntheticShipSession(build_id=build_id)
+            record, cruise, here = bytearray(0x800), bytearray(0x500), bytearray(0x148)
+            struct.pack_into('<Q', record, 0, MOD_BASE + kind)
+            struct.pack_into('<Q', record, 0x18, number)
+            struct.pack_into('<d', record, 0x710, 70_656_322.24)
+            struct.pack_into('<QQd', cruise, 0x4E0, body, name, distance)
+            struct.pack_into('<Q', here, 0x140, place)
+            sess.put_heap(body, record)
+            sess.put_heap(name, _encode_cobra_ref_string('Sharur A 3'))
+            found = {'CruiseModeComponent': (0x1000, bytes(cruise)), 'SpaceLocationComponent': (0x2000, bytes(here))}
+            return read_near_body(sess, build_id=build_id, mb=MOD_BASE, now_mono=5.0, read_verified=lambda n, size: found[n] if parts else None)
+
+        planet = read()
+        self.assertEqual((planet.name, planet.distance_m, planet.captured_mono), ('Sharur A 3', 77_739_000.0, 5.0))
+        self.assertAlmostEqual(planet.radius_m, 70_656_322.24)
+        self.assertTrue(planet.is_planet and planet.same_place)
+        self.assertFalse(read(place=number + (1 << 55)).same_place)
+        star = read(kind=0x55F7738)
+        self.assertEqual((star.name, star.is_planet, star.radius_m), ('Sharur A 3', False, None))
+        self.assertIsNone(read(distance=float('nan')).distance_m)
+        self.assertIsNone(read(parts=False).distance_m)  # not in supercruise, and it replaces the last reading
+        self.assertIsNone(read(build_id=VERIFIED_BUILD))
+
     def test_turning_speed_comes_from_the_engine(self) -> None:
         from unittest.mock import patch
         from native.ship_state import constants

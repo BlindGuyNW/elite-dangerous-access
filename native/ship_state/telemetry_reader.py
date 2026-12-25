@@ -95,6 +95,7 @@ from .constants import (
     _spec_map_for_build,
     decode_cobra_xor_float,
 )
+from .body_reader import read_near_body
 from .views import (
     ShipAssistView,
     ShipCargoView,
@@ -277,6 +278,8 @@ class ShipTelemetryReaderMixin:
             'TargettingSystem',
             'LocationTargetingSystem',
             'VesselAltitudeComponent',
+            'CruiseModeComponent',
+            'SpaceLocationComponent',
             'ShipNightVision',
             'CockpitDataComponent',
         )
@@ -764,6 +767,7 @@ class ShipTelemetryReaderMixin:
             'defence': defence_view,
             'identity': identity_view,
             'nav_target': nav_target_view,
+            'near_body': read_near_body(session, build_id=str(build_id), mb=mb, read_verified=_read_verified, now_mono=now_mono),
             'ship_computer': ship_computer_view,
             'active_components': active_components,
         }

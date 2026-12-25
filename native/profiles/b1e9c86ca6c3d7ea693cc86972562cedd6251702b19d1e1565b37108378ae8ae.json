@@ -67,7 +67,7 @@
     }
   },
   "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
-  "content_sha256": "0e11276d41320512235808ab0b45166023ddfd052b0bcf6fc522a88d4c68b004",
+  "content_sha256": "60f3636b1885b5af1d2f11c4ed61c6651111084cbd8e08776549b04e49e1c026",
   "game_version": "4.5.0.2",
   "pools": {
     "data_flow": [
@@ -323,6 +323,20 @@
         "pool_rva": "0x6070740",
         "slab_offset": "0x30",
         "vtable_rva": "0x53c8cc8"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "CruiseModeComponent",
+        "pool_rva": "0x606d630",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x53f0d40"
+      },
+      {
+        "instance_offset": "0x80",
+        "name": "SpaceLocationComponent",
+        "pool_rva": "0x60a7000",
+        "slab_offset": "0x30",
+        "vtable_rva": "0x55f5900"
       },
       {
         "instance_offset": "0x80",
