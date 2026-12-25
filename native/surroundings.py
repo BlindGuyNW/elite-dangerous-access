@@ -67,12 +67,14 @@ class SpaceObject:
     affiliation: str | None = None  # the colour of its mark on the radar, in words
     is_target: bool = False
     size_m: float | None = None  # from the middle to the surface, for rocks
+    police: bool = False
 
 
 @dataclass
 class SurroundingsCache:
     kinds: dict[int, str] = field(default_factory=dict)  # by entity
     models: dict[int, str] = field(default_factory=dict)
+    police: set[int] = field(default_factory=set)
     kinds_at: float = -1e9
     rocks: dict[int, Vec3] = field(default_factory=dict)
     slots: dict[int, int] = field(default_factory=dict)  # where the address of each rock was read
@@ -138,7 +140,17 @@ def ship_model(paint: str) -> str | None:
         return None
     parts = [p for p in parts[1:] if p.casefold() not in ('pg', 'default')]
     joined = '_'.join(parts).casefold()
-    return next((name for start, name in _MODELS if joined.startswith(start)), None)
+    known = next((name for start, name in _MODELS if joined.startswith(start)), None)
+    # The game's own word is better than none for a ship that is not in the table.
+    return known or ' '.join(p for p in parts if p.casefold() not in _OWNERS) or None
+
+
+def is_police(paint: str) -> bool:
+    """System Authority Vessels and the tactical response have paint jobs of their own."""
+    return any(p.casefold() == 'police' or p.casefold().startswith('atr') for p in paint.split('_')[1:])
+
+
+_OWNERS = frozenset(('police', 'independent', 'alliance', 'empire', 'federation'))
 
 
 # Longer names stand before the ones they begin with.
@@ -152,9 +164,9 @@ _MODELS: tuple[tuple[str, str], ...] = tuple(sorted((
     ('krait_mkii', 'Krait Mk II'), ('krait_light', 'Krait Phantom'), ('anaconda', 'Anaconda'), ('independant_trader', 'Keelback'),
     ('typex', 'Alliance Chieftain'), ('typex_2', 'Alliance Crusader'), ('typex_3', 'Alliance Challenger'),
     ('empire_courier', 'Imperial Courier'), ('empire_eagle', 'Imperial Eagle'), ('empire_trader', 'Imperial Clipper'),
-    ('empire_fighter', 'Imperial Fighter'), ('cutter', 'Imperial Cutter'), ('federation_dropship', 'Federal Dropship'),
+    ('empire_fighter', 'GU-97 fighter'), ('cutter', 'Imperial Cutter'), ('federation_dropship', 'Federal Dropship'),
     ('federation_dropship_mkii', 'Federal Assault Ship'), ('federation_gunship', 'Federal Gunship'),
-    ('federation_corvette', 'Federal Corvette'), ('federation_fighter', 'F63 Condor'), ('mandalay', 'Mandalay'),
+    ('federation_corvette', 'Federal Corvette'), ('federation_fighter', 'F63 Condor fighter'), ('indfighter', 'Taipan fighter'), ('mandalay', 'Mandalay'),
     ('corsair', 'Corsair'), ('panthermkii', 'Panther Clipper Mk II'),
 ), key=lambda row: -len(row[0])))
 
@@ -193,9 +205,11 @@ def _learn_kinds(session: Any, recipe: dict[str, Any], entities: set[int], cache
             if entity not in entities or entity in cache.models:
                 continue
             link = _pointer(session.read(at + 0x2F8, 8, slot, block, length))
-            model = ship_model(_text(session.read(link + 0x14, 0x50, at + 0x2F8, link, 0x64))) if link else None
+            paint = _text(session.read(link + 0x14, 0x50, at + 0x2F8, link, 0x64)) if link else ''
+            model = ship_model(paint)
             if model:
                 found[entity] = model
+                (cache.police.add if is_police(paint) else cache.police.discard)(entity)
         return found
     kinds = _packet(session, lists)
     if kinds is None:
@@ -244,10 +258,15 @@ def _find_rocks(session: Any, recipe: dict[str, Any], cache: SurroundingsCache) 
     slots, wave = dict(found), [(rock, entry) for rock, entry in found.items()]
     for _ in range(_MOST_IN_ENTRY):
         following = []
-        for i in range(0, len(wave), 512):  # a changing entry only spoils its own packet
-            part = wave[i:i + 512]
-            raws = _packet(session, lambda part=part: _read_batch_chunked(session, [(r, 0x70, slots[r], r, 0x70) for r, _entry in part]))
-            for (rock, entry), raw in zip(part, raws or ()):
+        for i in range(0, len(wave), 256):  # the game may change an entry meanwhile, which spoils the whole packet
+            part = wave[i:i + 256]
+            for _try in range(3):
+                raws = _packet(session, lambda part=part: _read_batch_chunked(session, [(r, 0x70, slots[r], r, 0x70) for r, _entry in part]))
+                if raws is not None:
+                    break
+            else:
+                return False  # the rocks from the last time are better than a part of them
+            for (rock, entry), raw in zip(part, raws):
                 place = struct.unpack_from('<3f', raw, 0x60)
                 if struct.unpack_from('<Q', raw)[0] != kind or not _finite_vec3(place):
                     continue
@@ -337,7 +356,7 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
             kind = cache.kinds.get(c.entity) or (UNKNOWN if c.is_dynamic or not c.entity else WAKE)
         out.append(SpaceObject(
             key=('contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
-            model=cache.models.get(c.entity), affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked))
+            model=cache.models.get(c.entity), police=c.entity in cache.police, affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked))
     axes = getattr(sensors, 'own_axes', None)
     if axes is not None:
         if now - cache.field_at >= FIELD_EVERY_S:

@@ -52,6 +52,8 @@ def label(o: Any) -> str:
         if o.affiliation == 'unresolved':  # the scanner has noticed it but does not know the type yet, and neither does a sighted pilot
             return pick('미식별 함선', 'Unidentified ship')
         name = o.model or pick('함선', 'Ship')
+        if o.police:
+            name = t('경찰 {name}', 'Police {name}', name=name if o.model else pick('함선', 'ship'))
         return t('적대 {name}', 'Hostile {name}', name=name if o.model else pick('함선', 'ship')) if is_hostile(o) else name
     if o.kind == 'rock':
         if o.size_m is None:

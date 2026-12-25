@@ -48,6 +48,9 @@ class Wording(English):
     def test_a_ship_the_scanner_has_not_identified_keeps_its_type_to_itself(self):
         self.assertEqual(describe(thing('ship', 9, 6000.0, model='Eagle', affiliation='unresolved')), 'Unidentified ship, 6.0 km, ahead')
 
+    def test_police_is_said(self):
+        self.assertEqual(describe(thing('ship', 9, 2000.0, model='Eagle', police=True)), 'Police Eagle, 2.0 km, ahead')
+
     def test_something_nobody_taught_the_mod_is_still_listed(self):
         self.assertEqual(describe(thing('unknown', 9, 300.0, None)), 'Unknown object, 300 m')
 

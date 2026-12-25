@@ -7,7 +7,7 @@ import unittest
 from native.menu_watch_probe import PacketAnchorChanged
 from native.sensor_bridge import SensorContact, SensorSnapshot
 from native.surroundings import (
-    FIELD_EVERY_S, KNOWN_SURROUNDINGS_BY_BUILD, ROCK_BOX_SHARE, ROCK_LIMIT_M, SurroundingsCache, chunk_contents, read_surroundings, ship_model,
+    FIELD_EVERY_S, KNOWN_SURROUNDINGS_BY_BUILD, ROCK_BOX_SHARE, ROCK_LIMIT_M, SurroundingsCache, chunk_contents, is_police, read_surroundings, ship_model,
 )
 
 BUILD, RECIPE = next(iter(KNOWN_SURROUNDINGS_BY_BUILD.items()))
@@ -182,6 +182,16 @@ class Rocks(unittest.TestCase):
         self.memory.put(TABLE + 0x288, '<Q', BLOCK)
         self.assertEqual(len(self.look(10.0 + FIELD_EVERY_S)), 4)
 
+    def test_a_part_that_cannot_be_read_keeps_the_rocks_from_before(self):
+        self.look(10.0)
+        def fail(at):
+            if at == rock_at(2) and self.memory.calls > 5:
+                self.memory.packet_id = None
+                raise PacketAnchorChanged('moved')
+        self.memory.calls, self.memory.before_read = 0, fail
+        self.look(10.0 + FIELD_EVERY_S)
+        self.assertEqual(len(self.cache.rocks), 5)
+
     def test_an_unknown_version_is_never_read(self):
         self.assertIsNone(read_surroundings(self.memory, scanner(), build_id='0' * 64, cache=self.cache, now=1.0))
         self.assertEqual(self.memory.calls, 0)
@@ -220,9 +230,14 @@ class Names(unittest.TestCase):
         for paint, name in (('PaintJob_Adder_Default', 'Adder'), ('PaintJob_DiamondBackXL_Default', 'Diamondback Explorer'),
                             ('PaintJob_DiamondBack_Default', 'Diamondback Scout'), ('PaintJob_eagle_Police_Independent', 'Eagle'),
                             ('PaintJob_viper_mkiv_Police_Independent', 'Viper Mk IV'), ('PaintJob_Type9_Military_Default', 'Type-10 Defender'),
-                            ('PaintJob_PG_Empire_Fighter_Default', 'Imperial Fighter'), ('PaintJob_NewShip_Default', None), ('', None)):
+                            ('PaintJob_PG_Empire_Fighter_Default', 'GU-97 fighter'), ('PaintJob_IndFighter_Default', 'Taipan fighter'),
+                            ('PaintJob_NewShip_Police_Independent', 'NewShip'), ('', None)):
             with self.subTest(paint=paint):
                 self.assertEqual(ship_model(paint), name)
+
+    def test_police_ships_are_known_by_their_paint(self):
+        self.assertTrue(is_police('PaintJob_eagle_Police_Independent'))
+        self.assertFalse(is_police('PaintJob_Eagle_Default'))
 
     def test_what_a_chunk_is_made_of(self):
         self.assertEqual(chunk_contents('$indite_name;, $silver_name;'), 'Indite, Silver')
