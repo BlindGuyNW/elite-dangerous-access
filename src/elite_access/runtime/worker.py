@@ -40,6 +40,7 @@ from .dashboard_sync import DashboardSyncMixin
 from .dashboard_tactical_sync import DashboardTacticalSyncMixin
 from .assist_line import AssistLineMixin
 from .beacon_line import BeaconLineMixin
+from .fss_sync import FssSyncMixin
 from .glide_start import GlideStartMixin
 from .enhanced_beacon_sync import EnhancedBeaconSyncMixin
 from .game_attach import GameAttachMixin
@@ -72,6 +73,7 @@ class ProductWorker(
     GlideStartMixin,
     BeaconLineMixin,
     AssistLineMixin,
+    FssSyncMixin,
     ObjectTrackingMixin,
 ):
     JOURNAL_POLL_INTERVAL_S = 0.15
@@ -207,6 +209,7 @@ class ProductWorker(
         self._flight_hud_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._ship_computer_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._orbital_samples: queue.SimpleQueue = queue.SimpleQueue()
+        self._fss_speech: queue.SimpleQueue = queue.SimpleQueue()
         self._docking_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._combat_survival_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._collision_samples: queue.SimpleQueue = queue.SimpleQueue()
