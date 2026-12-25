@@ -566,6 +566,8 @@ def _read_focus_via_focus_manager(
             short_cls=short_cls, root_class=root_class,
             ancestors=ancestors, focused_index=focused_index,
             hud_popup_seen=hud_popup_seen,
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
         )
         if hp_hit is not None:
             return _attach_gate(hp_hit)
@@ -590,6 +592,8 @@ def _read_focus_via_focus_manager(
             popup_label=popup_label, focused_index=focused_index,
             ancestors=ancestors,
             start_node=(ancestors[0][0] if (root_class == 'MapUIApp' and ancestors) else None),
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
         )
         if hit is not None:
             return _attach_gate(hit)
@@ -605,5 +609,7 @@ def _read_focus_via_focus_manager(
             popup_label=popup_label, focused_index=focused_index,
             ancestors=ancestors, section_seen=section_seen,
             hud_popup_seen=hud_popup_seen,
+            focus_locked=gate_state['focus_locked'],
+            focus_locked_above=gate_state['focus_locked_above'],
         ))
     return None
