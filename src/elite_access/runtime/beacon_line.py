@@ -84,6 +84,9 @@ class BeaconLineMixin:
         flags = getattr(self, '_cached_flight_flags', None) or {}
         if source in ('radar_target', 'cargo_scoop'):
             return BeaconSubject(('target',), pick('표적', 'target'), source == 'cargo_scoop' or flags.get('target_known', True))
+        tracked = getattr(self, '_tracked_object', None)
+        if source == 'tracked' and tracked is not None:
+            return BeaconSubject(('tracked', tracked.key), t('추적 중인 {name}', 'tracked {name}', name=tracked.name))
         if source == 'radar_contact':  # a ship the mod chose by itself, because nothing else is selected
             contact = getattr(self, '_last_radar_contact_sig', None)
             tier = contact[1] if contact else 2

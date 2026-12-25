@@ -437,7 +437,7 @@ class FlightMonitorsMixin:
                 or (
                     raw_cmp is not None
                     and getattr(raw_cmp, 'active', False)
-                    and getattr(raw_cmp, 'source', None) in ('radar_target', 'radar_contact')
+                    and getattr(raw_cmp, 'source', None) in ('radar_target', 'radar_contact', 'tracked')
                 )
             )
         )

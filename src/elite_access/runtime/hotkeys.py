@@ -13,6 +13,7 @@ from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick, t
 from ..line_reader import LineReader
 from ..ui import UIProvider
+from .object_tracking import OBJECT_TOPICS
 
 
 class HotkeysMixin:
@@ -55,7 +56,7 @@ class HotkeysMixin:
             and effective is not snap
             and not interdicted_angle
             and not combat_mode_angle
-            and eff_source not in ('radar_target', 'radar_contact')
+            and eff_source not in ('radar_target', 'radar_contact', 'tracked')
             and callable(getattr(self, '_evaluate_enhanced_beacon', None))
         ):
             sol_angle = self._evaluate_enhanced_beacon(compass_snap=effective, enqueue_speech=False)
@@ -79,7 +80,7 @@ class HotkeysMixin:
         if effective is None:
             sol = None
             display_snap = None
-        elif preserve_escape_vec or combat_mode_angle or eff_source in ('radar_target', 'radar_contact'):
+        elif preserve_escape_vec or combat_mode_angle or eff_source in ('radar_target', 'radar_contact', 'tracked'):
             sol = None
             display_snap = effective
         else:
@@ -89,7 +90,7 @@ class HotkeysMixin:
                 if (sol is not None and sol.guided_snapshot is not None)
                 else effective
             )
-        if eff_source in ('radar_target', 'radar_contact'):
+        if eff_source in ('radar_target', 'radar_contact', 'tracked'):
             dest_name = effective.target_name or None
         elif eff_source in ('cargo_scoop', 'location_pointer') and effective.target_name:
             dest_name = effective.target_name
@@ -235,7 +236,7 @@ class HotkeysMixin:
             if effective is None:
                 sol = None
                 display_snap = None
-            elif preserve_escape_vec or combat_mode_now or eff_source in ('radar_target', 'radar_contact'):
+            elif preserve_escape_vec or combat_mode_now or eff_source in ('radar_target', 'radar_contact', 'tracked'):
                 sol = None
                 display_snap = effective
             else:
@@ -245,7 +246,7 @@ class HotkeysMixin:
                     if (sol is not None and sol.guided_snapshot is not None)
                     else effective
                 )
-            if eff_source in ('radar_target', 'radar_contact'):
+            if eff_source in ('radar_target', 'radar_contact', 'tracked'):
                 dest_name = effective.target_name or None
             elif eff_source in ('cargo_scoop', 'location_pointer') and effective.target_name:
                 dest_name = effective.target_name
@@ -707,6 +708,9 @@ class HotkeysMixin:
             return
         if topic in ('line_next', 'line_previous'):
             self._handle_line_reader_hotkey(1 if topic == 'line_next' else -1)
+            return
+        if topic in OBJECT_TOPICS:
+            self._handle_object_hotkey(topic)
             return
         if topic == 'compass_beacon':
             self._handle_compass_beacon_toggle()

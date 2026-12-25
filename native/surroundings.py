@@ -45,7 +45,7 @@ SHIP, STATION, WAKE, CHUNK, CARGO, LIMPET, POD, ROCK, UNKNOWN = (
     'ship', 'station', 'wake', 'chunk', 'cargo', 'limpet', 'escape_pod', 'rock', 'unknown')
 
 ROCK_LIMIT_M = 10_000.0  # our own choice of how far a pilot can make out a rock
-MOST_ROCKS = 60
+MOST_ROCKS = 400
 ROCK_BOX_SHARE = 0.55  # our own estimate from one rock: its surface was 213 m from the middle, half of its box is 382 m
 FIELD_EVERY_S = 5.0  # how often the whole field is looked through, because the game adds rocks as the ship flies on
 KINDS_EVERY_S = 1.0
@@ -336,7 +336,7 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
         else:  # a wake stays where it is and is in none of the lists
             kind = cache.kinds.get(c.entity) or (UNKNOWN if c.is_dynamic or not c.entity else WAKE)
         out.append(SpaceObject(
-            key=(kind if kind != UNKNOWN else 'contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
+            key=('contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
             model=cache.models.get(c.entity), affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked))
     axes = getattr(sensors, 'own_axes', None)
     if axes is not None:

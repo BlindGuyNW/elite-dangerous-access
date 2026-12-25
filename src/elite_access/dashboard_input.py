@@ -54,6 +54,16 @@ LINE_READER_VK_MAP: dict[int, str] = {
 }
 
 
+VK_PRIOR, VK_NEXT, VK_HOME = 0x21, 0x22, 0x24
+# The object list, by key and whether Ctrl or Shift is held. Claimed only in the cockpit, so panels and maps still get them.
+OBJECT_KEY_MAP: dict[tuple[int, str], str] = {
+    (VK_NEXT, ''): 'object_next', (VK_PRIOR, ''): 'object_previous',
+    (VK_NEXT, 'ctrl'): 'object_category_next', (VK_PRIOR, 'ctrl'): 'object_category_previous',
+    (VK_PRIOR, 'shift'): 'object_range_up', (VK_NEXT, 'shift'): 'object_range_down',
+    (VK_HOME, ''): 'object_track',
+}
+
+
 class DashboardKeyGate:
     """Thread-safe modal key filter for the '/' dashboard, flight hotkeys, and boost safety guard."""
 
@@ -66,6 +76,7 @@ class DashboardKeyGate:
         self._in_game_blocked = False
         self._text_input_blocked = False
         self._line_reader_active = False
+        self._object_keys_active = False
         self._toggle_vk = toggle_vk
         self._require_alt = require_alt
         self._held_modifiers: set[int] = set()
@@ -95,6 +106,7 @@ class DashboardKeyGate:
                 'in_game_blocked': self._in_game_blocked,
                 'text_input_blocked': self._text_input_blocked,
                 'line_reader_active': self._line_reader_active,
+                'object_keys_active': self._object_keys_active,
                 'toggle_attempts': self._toggle_attempts,
                 'last_reject_reason': self._last_reject_reason,
                 'boost_guard_enabled': self._boost_guard_enabled,
@@ -115,8 +127,11 @@ class DashboardKeyGate:
     def configure(self, *, toggle_vk: int | None = None, require_alt: bool | None = None,
                   text_input_blocked: bool | None = None,
                   in_game_blocked: bool | None = None,
-                  line_reader_active: bool | None = None) -> None:
+                  line_reader_active: bool | None = None,
+                  object_keys_active: bool | None = None) -> None:
         with self._lock:
+            if object_keys_active is not None:
+                self._object_keys_active = bool(object_keys_active)
             if line_reader_active is not None:
                 self._line_reader_active = bool(line_reader_active)
             if toggle_vk is not None:
@@ -199,6 +214,7 @@ class DashboardKeyGate:
             self._held_flight_repeat_vks.clear()
             self._flight_repeat_active = False
             self._line_reader_active = False
+            self._object_keys_active = False
             self._boost_override_until = 0.0
         if was_open:
             self.commands.put('force_close')
@@ -261,6 +277,15 @@ class DashboardKeyGate:
                 return True
             if is_toggle:
                 self._toggle_attempts += 1
+
+            if (self._object_keys_active and not self._open and not alt_down and not (ctrl_down and shift_down)
+                    and not self._in_game_blocked and not self._text_input_blocked):
+                topic = OBJECT_KEY_MAP.get((vk, 'ctrl' if ctrl_down else 'shift' if shift_down else ''))
+                if topic is not None:
+                    if vk not in self._suppressed_vks:  # a held key counts once
+                        self._suppressed_vks.add(vk)
+                        self._enqueue(f'hud:{topic}')
+                    return True
 
             # Never interfere with Ctrl+Alt+* global hotkeys or arbitrary Ctrl chords.
             if ctrl_down:

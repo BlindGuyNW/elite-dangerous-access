@@ -1,0 +1,233 @@
+"""Reading rocks and the kinds of contacts, on made-up memory laid out as on 4.5.0.2."""
+from __future__ import annotations
+
+import struct
+import unittest
+
+from native.menu_watch_probe import PacketAnchorChanged
+from native.sensor_bridge import SensorContact, SensorSnapshot
+from native.surroundings import (
+    FIELD_EVERY_S, KNOWN_SURROUNDINGS_BY_BUILD, ROCK_BOX_SHARE, ROCK_LIMIT_M, SurroundingsCache, chunk_contents, read_surroundings, ship_model,
+)
+
+BUILD, RECIPE = next(iter(KNOWN_SURROUNDINGS_BY_BUILD.items()))
+BASE = 0x140000000
+AXES = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+BLOCK, TABLE, MANAGERS = 0x500000, 0x400000, 0x300000
+HAULER, WAKE, CHUNK, ODD = 0x910000, 0x920000, 0x930000, 0x940000
+
+
+class Memory:
+    """Checks every read like the collector does: the owner must be where the reader says, and nothing outside may be read."""
+
+    supports_read_batch, closed, connection_failed = True, False, False
+    module_base = BASE
+
+    def __init__(self):
+        self.parts: dict[int, bytearray] = {BASE + 0x6000000: bytearray(0x100000)}
+        self.packet_id, self.calls, self.before_read = None, 0, None
+
+    def add(self, at, size):
+        self.parts[at] = bytearray(size)
+
+    def _part(self, at, size):
+        for start, raw in self.parts.items():
+            if start <= at and at + size <= start + len(raw):
+                return raw, at - start
+        raise AssertionError(f'{at:#x} must not be read')
+
+    def put(self, at, form, *values):
+        raw, offset = self._part(at, struct.calcsize(form))
+        struct.pack_into(form, raw, offset, *values)
+
+    def begin(self, _commands, _ms, *, fast):
+        assert self.packet_id is None and fast
+        self.packet_id = 1
+
+    def end_retry(self):
+        self.packet_id = None
+        return {'validated': True}
+
+    def discard(self):
+        self.packet_id = None
+
+    def read(self, at, size, slot, owner, span):
+        assert self.packet_id and owner <= at and at + size <= owner + span
+        self.calls += 1
+        if self.before_read:
+            self.before_read(at)
+        raw, offset = self._part(slot, 8)
+        if struct.unpack_from('<Q', raw, offset)[0] != owner:
+            self.packet_id = None
+            raise PacketAnchorChanged('moved')
+        raw, offset = self._part(at, size)
+        return bytes(raw[offset:offset + size])
+
+    def read_batch(self, requests):
+        return [self.read(*r) for r in requests]
+
+    def module_read(self, rva, size):
+        raw, offset = self._part(BASE + rva, size)
+        return bytes(raw[offset:offset + size])
+
+    def components(self, place, at, owners):
+        """One list of components, one for each owner."""
+        list_at, size = place
+        self.add(at, 0x80 + size * (len(owners) + 2))
+        self.put(BASE + list_at + 0x30, '<Q', at)
+        self.put(at, '<Q', at)
+        self.put(at + 0x48, '<Q', len(self.parts[at]))
+        for i, owner in enumerate(owners):
+            self.put(at + 0x80 + i * size, '<Q', BASE + 0x1000)
+            self.put(at + 0x80 + i * size + 0x38, '<Q', owner)
+
+    def ring(self, entries):
+        """Blocks with their entries, and the rocks of each entry as numbers with places."""
+        self.components(RECIPE['rings'], MANAGERS, [0x900000])
+        self.add(TABLE, 0x400)
+        self.put(MANAGERS + 0x80 + 0x70, '<Q', TABLE)
+        self.put(TABLE + 0x288, '<QQ', BLOCK, len(entries))
+        for b, block in enumerate(entries):
+            at = BLOCK + b * 0x10000
+            self.add(at, 0x2410)
+            self.put(at, '<QQ', at + 0x10000 if b + 1 < len(entries) else 0, 0x2410)
+            for i in range(64):
+                entry = at + 0x10 + i * 0x90
+                self.put(entry, '<Q', entry)  # empty
+                rocks = block[i] if i < len(block) else []
+                for k, (number, place) in enumerate(rocks):
+                    self.rock(number, place)
+                    self.put(entry if k == 0 else rock_at(rocks[k - 1][0]) + 0x18, '<Q', rock_at(number))
+                    self.put(rock_at(number) + 0x18, '<Q', entry)
+
+    def rock(self, number, place, half=400.0):
+        at, body = rock_at(number), rock_at(number) + 0x1000
+        self.add(at, 0x2B0)
+        self.add(body, 0x100)
+        self.put(at, '<Q', BASE + RECIPE['rock_type'])
+        self.put(at + 0x60, '<3f', *place)
+        self.put(at + 0x98, '<Q', body)
+        self.put(body, '<Q', BASE + RECIPE['body_type'])
+        self.put(body + 0x30, '<Q', at)
+        self.put(body + 0x40, '<f', place[0] - half)
+        self.put(body + 0x50, '<f', place[0] + half)
+
+
+def rock_at(number):
+    return 0x2000000 + number * 0x10000
+
+
+def contact(handle, flags, distance, entity=0, dynamic=True):
+    return SensorContact(handle, flags, distance, False, dynamic, unit_xyz=(0.0, 0.0, 1.0), entity=entity)
+
+
+def scanner(*contacts, own=(0.0, 0.0, 0.0)):
+    return SensorSnapshot(1, own, (0.0, 0.0, 0.0), 0.0, contacts=contacts, own_axes=AXES)
+
+
+class Rocks(unittest.TestCase):
+    def setUp(self):
+        self.memory, self.cache = Memory(), SurroundingsCache()
+        self.memory.ring([[[(1, (0.0, 0.0, 2000.0))], [], [(2, (3000.0, 0.0, 0.0)), (3, (0.0, 5000.0, 0.0)), (4, (0.0, 0.0, -6000.0))]],
+                          [[(5, (0.0, 0.0, ROCK_LIMIT_M + 500.0))]]])
+
+    def look(self, now, own=(0.0, 0.0, 0.0)):
+        return read_surroundings(self.memory, scanner(own=own), build_id=BUILD, cache=self.cache, now=now)
+
+    def test_every_rock_is_found_and_the_near_ones_are_listed(self):
+        found = self.look(10.0)
+        self.assertEqual([o.key[1] for o in found], [rock_at(n) for n in (1, 2, 3, 4)])
+        self.assertEqual(len(self.cache.rocks), 5)
+        self.assertEqual(found[1].unit_ruf, (1.0, 0.0, 0.0))
+
+    def test_the_distance_is_to_the_surface(self):
+        first = self.look(10.0)[0]
+        self.assertAlmostEqual(first.size_m, 400.0 * ROCK_BOX_SHARE)
+        self.assertAlmostEqual(first.distance_m, 2000.0 - 400.0 * ROCK_BOX_SHARE)
+
+    def test_afterwards_one_read_is_enough(self):
+        self.look(10.0)
+        self.memory.calls = 0
+        self.assertEqual(len(self.look(10.4)), 4)
+        self.assertEqual(self.memory.calls, 1)
+
+    def test_when_the_game_moves_its_origin_the_rocks_move_along(self):
+        before = self.look(10.0)
+        for number, place in ((1, (0.0, 0.0, 2000.0)), (2, (3000.0, 0.0, 0.0)), (3, (0.0, 5000.0, 0.0)), (4, (0.0, 0.0, -6000.0)), (5, (0.0, 0.0, 10500.0))):
+            self.memory.put(rock_at(number) + 0x60, '<3f', place[0] - 700.0, place[1], place[2] - 100.0)
+        after = self.look(10.4, own=(-700.0, 0.0, -100.0))
+        self.assertEqual([(o.key, round(o.distance_m)) for o in after], [(o.key, round(o.distance_m)) for o in before])
+
+    def test_leaving_the_ring_forgets_the_rocks(self):
+        self.look(10.0)
+        self.memory.put(MANAGERS + 0x80 + 0x38, '<Q', 0)
+        self.assertEqual(self.look(10.0 + FIELD_EVERY_S), ())
+
+    def test_a_rock_that_is_gone_is_not_read_as_one(self):
+        self.look(10.0)
+        self.memory.put(rock_at(next(n for n in range(1, 6) if rock_at(n) == next(iter(self.cache.rocks)))), '<Q', 0)
+        self.assertEqual(self.look(10.4), ())
+        self.assertEqual(self.cache.rocks, {})
+
+    def test_a_layout_that_does_not_fit_gives_nothing(self):
+        self.memory.put(BLOCK + 8, '<Q', 0x2000)
+        self.assertEqual(self.look(10.0), ())
+
+    def test_memory_that_moves_meanwhile_gives_nothing_and_is_tried_again(self):
+        def move(_at):
+            self.memory.put(TABLE + 0x288, '<Q', 0)
+        self.memory.before_read = move
+        self.assertEqual(self.look(10.0), ())
+        self.memory.before_read = None
+        self.memory.put(TABLE + 0x288, '<Q', BLOCK)
+        self.assertEqual(len(self.look(10.0 + FIELD_EVERY_S)), 4)
+
+    def test_an_unknown_version_is_never_read(self):
+        self.assertIsNone(read_surroundings(self.memory, scanner(), build_id='0' * 64, cache=self.cache, now=1.0))
+        self.assertEqual(self.memory.calls, 0)
+
+
+class Kinds(unittest.TestCase):
+    def setUp(self):
+        self.memory, self.cache = Memory(), SurroundingsCache()
+        self.memory.components(RECIPE['paint'], 0x600000, [HAULER])
+        self.memory.components(RECIPE['kinds']['chunk'], 0x700000, [0x990000, CHUNK])
+        self.text(0x600080 + 0x2F8, 0x710000, b'PaintJob_Hauler_Default')
+        self.text(0x700080 + 0x188 + 0x160, 0x720000, b'$samarium_name;, $lepidolite_name;')
+
+    def text(self, link, at, text):
+        self.memory.add(at, 0x100)
+        self.memory.put(link, '<Q', at)
+        self.memory.put(at + 0x14, f'{len(text)}s', text)
+
+    def test_ship_wake_chunk_station_and_something_unknown(self):
+        found = read_surroundings(self.memory, scanner(
+            contact(1, 0x81, 100.0, HAULER), contact(2, 0x10, 200.0, WAKE, dynamic=False), contact(3, 0x10, 300.0, CHUNK),
+            contact(4, 0x2, 400.0, 0x950000, dynamic=False), contact(5, 0x10, 500.0, ODD)), build_id=BUILD, cache=self.cache, now=10.0)
+        self.assertEqual([(o.kind, o.model) for o in found], [
+            ('ship', 'Hauler'), ('wake', None), ('chunk', 'Samarium, Lepidolite'), ('station', None), ('unknown', None)])
+
+    def test_the_key_stays_when_the_kind_is_learned_later(self):
+        contacts = scanner(contact(3, 0x10, 300.0, CHUNK))
+        first = read_surroundings(self.memory, contacts, build_id=BUILD, cache=SurroundingsCache(kinds_at=9.9), now=10.0)
+        later = read_surroundings(self.memory, contacts, build_id=BUILD, cache=self.cache, now=10.0)
+        self.assertEqual((first[0].kind, later[0].kind), ('unknown', 'chunk'))
+        self.assertEqual(first[0].key, later[0].key)
+
+
+class Names(unittest.TestCase):
+    def test_ship_types_from_paint_jobs(self):
+        for paint, name in (('PaintJob_Adder_Default', 'Adder'), ('PaintJob_DiamondBackXL_Default', 'Diamondback Explorer'),
+                            ('PaintJob_DiamondBack_Default', 'Diamondback Scout'), ('PaintJob_eagle_Police_Independent', 'Eagle'),
+                            ('PaintJob_viper_mkiv_Police_Independent', 'Viper Mk IV'), ('PaintJob_Type9_Military_Default', 'Type-10 Defender'),
+                            ('PaintJob_PG_Empire_Fighter_Default', 'Imperial Fighter'), ('PaintJob_NewShip_Default', None), ('', None)):
+            with self.subTest(paint=paint):
+                self.assertEqual(ship_model(paint), name)
+
+    def test_what_a_chunk_is_made_of(self):
+        self.assertEqual(chunk_contents('$indite_name;, $silver_name;'), 'Indite, Silver')
+        self.assertIsNone(chunk_contents('\x01\x02'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,266 @@
+"""The list of what is around the ship: order, categories, range, wording, keys, and tracking with the beacon."""
+from __future__ import annotations
+
+from dataclasses import replace
+from types import SimpleNamespace
+import time
+import unittest
+
+from elite_access.dashboard_input import DashboardKeyGate
+from elite_access.i18n import use_language
+from elite_access.object_list import SORT_AGAIN_S, ObjectList, describe
+from elite_access.runtime.beacon_line import BeaconLineMixin
+from elite_access.runtime.object_tracking import LOST_S, ObjectTrackingMixin
+from elite_access.runtime.radar_compass import RadarCompassMixin
+from native.collision_bridge import CollisionSpatialSnapshot
+from native.scaleform.models import CompassSnapshot
+from native.surroundings import SpaceObject
+
+AHEAD = (0.0, 0.0, 1.0)
+DESTINATION = CompassSnapshot(
+    active=True, in_front=True, prev_dir=1, raw_x=0, raw_y=0, vector=(-1.0, 0.0, 0.0), azimuth_deg=-90.0,
+    elevation_deg=0.0, off_axis_deg=90.0, aligned=False, validated=True, source='compass')
+
+
+def thing(kind, number, distance, way=AHEAD, **more):
+    return SpaceObject((kind, number), kind, distance, way, **more)
+
+
+EAGLE = thing('ship', 1, 1400.0, (0.6, 0.6, 0.5), model='Eagle')
+PIRATE = thing('ship', 2, 2500.0, (0.0, 0.0, -1.0), model='Viper Mk III', affiliation='hostile_red')
+ROCK = thing('rock', 3, 800.0, size_m=400.0)
+FAR_ROCK = thing('rock', 4, 4000.0, size_m=60.0)
+AROUND = (ROCK, EAGLE, PIRATE, FAR_ROCK)
+
+
+class English(unittest.TestCase):
+    def run(self, result=None):
+        with use_language('en'):
+            return super().run(result)
+
+
+class Wording(English):
+    def test_name_distance_and_rough_direction(self):
+        self.assertEqual(describe(EAGLE), 'Eagle, 1.4 km, ahead, right and above')
+        self.assertEqual(describe(PIRATE), 'Hostile Viper Mk III, 2.5 km, behind')
+        self.assertEqual(describe(ROCK, tracked=True), 'Large rock, 800 m, ahead, tracked')
+
+    def test_a_ship_the_scanner_has_not_identified_keeps_its_type_to_itself(self):
+        self.assertEqual(describe(thing('ship', 9, 6000.0, model='Eagle', affiliation='unresolved')), 'Unidentified ship, 6.0 km, ahead')
+
+    def test_something_nobody_taught_the_mod_is_still_listed(self):
+        self.assertEqual(describe(thing('unknown', 9, 300.0, None)), 'Unknown object, 300 m')
+
+
+class Moving(English):
+    def setUp(self):
+        self.list = ObjectList()
+
+    def test_nearest_first_and_stays_at_the_ends(self):
+        said = [self.list.step(AROUND, 1, 10.0 + i) for i in range(5)]
+        self.assertEqual([s.split(',')[0] for s in said], ['Large rock', 'Eagle', 'Hostile Viper Mk III', 'Small rock', 'Small rock'])
+        self.assertTrue(said[1].endswith('2 of 4'))
+        self.assertTrue(self.list.step(AROUND, -1, 15.0).startswith('Hostile Viper'))
+
+    def test_the_order_holds_while_stepping_and_is_new_after_a_pause(self):
+        self.list.step(AROUND, 1, 10.0)
+        closer = (ROCK, thing('ship', 2, 100.0, model='Viper Mk III'), EAGLE, FAR_ROCK)
+        self.assertTrue(self.list.step(closer, 1, 11.0).startswith('Eagle'))
+        self.assertTrue(self.list.step(closer, -1, 12.0 + SORT_AGAIN_S).startswith('Large rock'))
+        self.assertTrue(self.list.step(closer, -1, 13.0 + SORT_AGAIN_S).startswith('Viper'))
+
+    def test_what_is_gone_is_passed_over(self):
+        self.list.step(AROUND, 1, 10.0)
+        self.assertEqual(self.list.step((ROCK, PIRATE, FAR_ROCK), 1, 11.0), 'Hostile Viper Mk III, 2.5 km, behind, 2 of 3')
+        self.assertEqual(self.list.step((), 1, 12.0), 'Nothing around')
+
+    def test_empty_categories_are_skipped(self):
+        said = [self.list.change_category(AROUND, 1, 10.0) for _ in range(4)]
+        self.assertEqual([s.split(',')[0] for s in said], ['Hostile ships', 'Other ships', 'Rocks', 'Everything'])
+        self.assertEqual(said[2], 'Rocks, 2. Large rock, 800 m, ahead')
+
+    def test_range_says_how_many_and_what_is_farther(self):
+        self.assertEqual(self.list.change_range(AROUND, -1, 10.0), 'Range 10 km, 4 objects')
+        self.assertEqual(self.list.change_range(AROUND, -1, 10.0), 'Range 3 km, 3 objects')
+        self.assertEqual(self.list.change_range((PIRATE, FAR_ROCK), -1, 10.0), 'Range 1 km. Nothing within 1 km, 2 farther away')
+        self.assertEqual(self.list.change_range((PIRATE,), 3, 10.0), 'All in range, 1 object')
+
+
+class Keys(unittest.TestCase):
+    def press(self, gate, vk, **held):
+        used = gate.handle_key(vk, True, live_modifiers=(held.get('alt', False), held.get('ctrl', False), held.get('shift', False)))
+        gate.handle_key(vk, False)
+        return gate.commands.get_nowait() if used else None
+
+    def test_claimed_only_while_there_is_something_to_read(self):
+        gate = DashboardKeyGate()
+        self.assertIsNone(self.press(gate, 0x22))
+        gate.configure(object_keys_active=True)
+        self.assertEqual([self.press(gate, 0x22), self.press(gate, 0x21, ctrl=True), self.press(gate, 0x21, shift=True), self.press(gate, 0x24)],
+                         ['hud:object_next', 'hud:object_category_previous', 'hud:object_range_up', 'hud:object_track'])
+        for held in ({'alt': True}, {'ctrl': True, 'shift': True}):
+            self.assertIsNone(self.press(gate, 0x22, **held))
+        gate.configure(in_game_blocked=True)
+        self.assertIsNone(self.press(gate, 0x22))
+
+    def test_a_held_key_counts_once(self):
+        gate = DashboardKeyGate()
+        gate.configure(object_keys_active=True)
+        self.assertTrue(all(gate.handle_key(0x22, True) for _ in range(5)))
+        gate.commands.get_nowait()
+        self.assertTrue(gate.commands.empty())
+
+
+class _Ship(ObjectTrackingMixin, BeaconLineMixin, RadarCompassMixin):
+    def __init__(self, objects=AROUND):
+        self.states = {'context.vehicle': 'ship', 'navigation.gui_focus': 0}
+        self.engine = SimpleNamespace(make_message=lambda text, priority, key, scope: text)
+        self.provider, self.spoken, self.dashboard_gate = None, [], DashboardKeyGate()
+        self.spatial_beacon = SimpleNamespace(enabled=True)
+        self._manual_beacon_enabled, self._last_compass_snap, self._cached_flight_flags = True, DESTINATION, {}
+        self.see(objects)
+
+    def see(self, objects):
+        self._latest_radar_snap = SimpleNamespace(visible=True, blips=(), surroundings=objects)
+        self._latest_radar_snap_mono = time.monotonic()
+
+    def _read_valid_state(self, state_id):
+        return self.states.get(state_id)
+
+    def _is_in_game_cockpit(self):
+        return True
+
+    def _destination_subject(self, now):
+        from elite_access.runtime.beacon_line import BeaconSubject
+        return BeaconSubject(('destination', 'coelho'), 'Coelho Station')
+
+    def deliver(self, messages):
+        self.spoken += messages
+
+    def record(self, *_args):
+        pass
+
+    def press(self, *topics):
+        self.spoken = []
+        for topic in topics:
+            self._handle_object_hotkey(topic)
+        return self.spoken[-1]
+
+    def beacon(self):
+        return self._resolve_live_compass_snapshot(DESTINATION)
+
+    def poll(self, later=0.0):
+        self.spoken = []
+        self._poll_tracking(time.monotonic() + later)
+        return self.spoken
+
+
+def with_target(o):
+    return tuple(SpaceObject(**{**x.__dict__, 'is_target': x.key == o.key}) for x in AROUND)
+
+
+class Tracking(English):
+    def tracking_the_eagle(self, objects=AROUND):
+        ship = _Ship(objects)
+        self.assertEqual(ship.press('object_next', 'object_next', 'object_track'), 'Beacon on tracked Eagle')
+        return ship
+
+    def test_the_beacon_goes_to_the_object_and_back(self):
+        ship = self.tracking_the_eagle()
+        self.assertEqual(ship.beacon().source, 'tracked')
+        self.assertAlmostEqual(ship.beacon().azimuth_deg, 50.19, places=1)
+        self.assertEqual(ship._resolve_live_compass_snapshot(DESTINATION, for_destination=True).source, 'compass')
+        self.assertEqual(ship.press('object_track'), 'Tracking stopped, beacon on Coelho Station')
+        self.assertEqual(ship.beacon().source, 'compass')
+
+    def test_it_follows_the_object_as_it_moves(self):
+        ship = self.tracking_the_eagle()
+        ship.see((thing('ship', 1, 900.0, (-1.0, 0.0, 0.0), model='Eagle'),))
+        self.assertAlmostEqual(ship.beacon().azimuth_deg, -90.0)
+
+    def test_moving_through_the_list_does_not_move_the_beacon(self):
+        ship = self.tracking_the_eagle()
+        ship.press('object_next')
+        self.assertEqual(ship._tracked_object.key, EAGLE.key)
+
+    def test_targeting_something_afterwards_takes_the_beacon(self):
+        ship = self.tracking_the_eagle()
+        ship.see(with_target(PIRATE))
+        self.assertEqual(ship.poll(), [])  # "Beacon on target" is the beacon's own line
+        self.assertIsNone(ship._tracked_object)
+
+    def test_so_does_targeting_the_tracked_object_itself(self):
+        ship = self.tracking_the_eagle()
+        ship.see(with_target(EAGLE))
+        ship.poll()
+        self.assertIsNone(ship._tracked_object)
+
+    def test_a_target_from_before_does_not_end_it(self):
+        ship = self.tracking_the_eagle(with_target(PIRATE))
+        ship.poll()
+        self.assertIsNotNone(ship._tracked_object)
+        ship.see(AROUND)  # the pilot drops the old target and picks it again
+        ship.poll()
+        ship.see(with_target(PIRATE))
+        ship.poll()
+        self.assertIsNone(ship._tracked_object)
+
+    def test_a_lost_object_is_said_after_a_moment(self):
+        ship = self.tracking_the_eagle()
+        ship.see((ROCK,))
+        self.assertEqual(ship.poll(), [])
+        self.assertEqual(ship.poll(LOST_S + 0.1), ['Tracked Eagle lost, beacon on Coelho Station'])
+
+    def test_leaving_ends_it(self):
+        for flag in ('fsd_charging', 'supercruise', 'docked'):
+            with self.subTest(flag=flag):
+                ship = self.tracking_the_eagle()
+                ship._cached_flight_flags[flag] = True
+                self.assertTrue(ship.poll()[0].startswith('Tracking stopped'))
+
+    def test_a_rock_is_named_inside_the_sentence(self):
+        ship = _Ship()
+        self.assertEqual(ship.press('object_next', 'object_track'), 'Beacon on tracked large rock')
+
+    def test_the_beacon_does_not_lead_around_the_tracked_rock_but_around_another(self):
+        ship = _Ship()
+        ship.press('object_next', 'object_track')  # a rock 1,200 m ahead with a surface at 800 m
+        def hit(*place):
+            return replace(CollisionSpatialSnapshot(
+                ship_position=(0.0,) * 3, ship_right=(1.0, 0.0, 0.0), ship_up=(0.0, 1.0, 0.0), ship_forward=(0.0, 0.0, 1.0),
+                impact_state=1, proximity_state=0, obstruction_duration_s=0.0, sweep_length_m=0.0, sweep_hit_count=1), impact_local_ruf=place)
+        self.assertEqual(ship._without_tracked_obstacle(hit(30.0, 0.0, 760.0)).impact_state, 0)
+        self.assertEqual(ship._without_tracked_obstacle(hit(0.0, 0.0, 200.0)).impact_state, 1)
+        ship.press('object_track')
+        self.assertEqual(ship._without_tracked_obstacle(hit(30.0, 0.0, 760.0)).impact_state, 1)
+
+    def test_one_missed_reading_keeps_the_keys(self):
+        ship = _Ship()
+        ship._sync_object_keys()
+        ship.see(None)
+        ship._sync_object_keys()
+        self.assertTrue(ship.dashboard_gate.status()['object_keys_active'])
+
+    def test_with_the_beacon_off_it_says_so(self):
+        ship = _Ship()
+        ship.spatial_beacon.enabled = False
+        self.assertEqual(ship.press('object_next', 'object_track'), 'Tracking large rock. The beacon is off')
+
+    def test_nothing_chosen_and_no_reading(self):
+        ship = _Ship()
+        self.assertTrue(ship.press('object_track').startswith('Nothing selected'))
+        ship.see(None)
+        ship._last_surroundings = None
+        self.assertEqual(ship.press('object_next'), 'No scanner reading')
+
+    def test_keys_are_free_in_panels_and_when_docked(self):
+        ship = _Ship()
+        for state, value, claimed in ((None, None, True), ('navigation.gui_focus', 2, False), ('navigation.gui_focus', 0, True), ('vehicle.docked', True, False)):
+            if state:
+                ship.states[state] = value
+            ship._sync_object_keys()
+            self.assertEqual(ship.dashboard_gate.status()['object_keys_active'], claimed)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -622,6 +622,9 @@ class DashboardHelpersMixin:
         if self.dashboard is None or self.dashboard_gate is None or self.engine is None:
             return
         self._sync_line_reader()
+        sync_objects = getattr(self, '_sync_object_keys', None)
+        if callable(sync_objects):
+            sync_objects()
         self.state['dashboard_gate'] = self.dashboard_gate.status()
         while not self.stop.is_set() and not self.dashboard_gate.commands.empty():
             cmd = self.dashboard_gate.commands.get()

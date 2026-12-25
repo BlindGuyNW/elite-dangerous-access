@@ -563,6 +563,9 @@ class EnhancedBeaconSyncMixin:
                     scoop_filter = self._scoop_filter_beacon = ScoopTargetFilter()
                 if scoop_filter is not None:
                     col_snap = scoop_filter.apply(col_snap, scoop_ref, now_m)
+                without_tracked = getattr(self, '_without_tracked_obstacle', None)
+                if callable(without_tracked):
+                    col_snap = without_tracked(col_snap)
             planet = None
             if supercruise_now:
                 planet = self._update_planet_guide(ctx.get('planet'), raw_cmp, rad_snap, now_m)
@@ -705,7 +708,7 @@ class EnhancedBeaconSyncMixin:
             if ca is not None:
                 allow_align = True if dec is None else bool(getattr(dec, 'allow_compass_align', True))
                 eff_src = getattr(effective_cmp, 'source', None) if effective_cmp is not None else None
-                if steering_rests or combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact'):
+                if steering_rests or combat_mode_now or (not allow_align and not escape_active) or eff_src in ('radar_target', 'radar_contact', 'tracked'):
                     ca.update_compass(None)
                 elif escape_active and preserve_escape_vec:
                     ca.update_context(suspended=(post_jump_active or interdicted_now or sca_now))
