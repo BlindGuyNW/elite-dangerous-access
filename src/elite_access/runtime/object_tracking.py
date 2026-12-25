@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from ..i18n import pick, t
-from ..object_list import ObjectList, label
+from ..object_list import ObjectList, direction, label
 from ..star_avoidance import format_radar_distance
 
 FRESH_S = 2.5
@@ -23,7 +23,7 @@ OBJECT_TOPICS = {
     'object_next': ('step', 1), 'object_previous': ('step', -1),
     'object_category_next': ('change_category', 1), 'object_category_previous': ('change_category', -1),
     'object_range_up': ('change_range', 1), 'object_range_down': ('change_range', -1),
-    'object_track': (None, 0),
+    'object_track': (None, 0), 'object_where': (None, 0),
 }
 
 
@@ -80,10 +80,22 @@ class ObjectTrackingMixin:
                 around = self._object_list = ObjectList()
             tracked = getattr(self, '_tracked_object', None)
             action, by = OBJECT_TOPICS[topic]
-            text = (self._toggle_tracking(around.current(objects), objects) if action is None
+            text = (self._where_is_it(objects) if topic == 'object_where'
+                    else self._toggle_tracking(around.current(objects), objects) if action is None
                     else getattr(around, action)(objects, by, now, tracked.key if tracked else None))
         self.deliver([self.engine.make_message(text, 55, f'hud:object_list:{time.monotonic_ns()}', scope='hud_query')])
         self.record('system', 'object_list', {'topic': topic, 'text': text, 'objects': len(objects or ())})
+
+    def _where_is_it(self, objects: tuple) -> str:
+        """How far away the tracked object is, and roughly where."""
+        tracked = getattr(self, '_tracked_object', None)
+        if tracked is None:
+            return pick('추적 중인 물체 없음', 'Nothing tracked')
+        found = next((o for o in objects if o.key == tracked.key), None)
+        if found is None:
+            return t('추적 중인 {name}, 지금은 보이지 않음', 'Tracked {name}, not in sight right now', name=tracked.name)
+        parts = (format_radar_distance(found.distance_m), direction(found.unit_ruf), t('추적 중인 {name}', 'tracked {name}', name=tracked.name))
+        return ', '.join(p for p in parts if p)
 
     def _toggle_tracking(self, chosen: Any, objects: tuple) -> str:
         tracked = getattr(self, '_tracked_object', None)
@@ -95,7 +107,7 @@ class ObjectTrackingMixin:
             return t('{name}의 방향을 알 수 없습니다', 'The direction of the {name} is not known', name=tracked_name(chosen))
         name = tracked_name(chosen)
         self._tracked_object = Tracked(chosen.key, name, self._game_target(objects))
-        self._tracked_seen = (chosen, time.monotonic())
+        self._tracked_seen, self._tracked_missing_since = (chosen, time.monotonic()), None
         self._point_beacon_afresh()
         subject = t('추적 중인 {name}', 'tracked {name}', name=name)
         beacon = getattr(self, 'spatial_beacon', None)
@@ -141,8 +153,13 @@ class ObjectTrackingMixin:
                     return
                 found = next((o for o in objects if o.key == tracked.key), None)
                 if found is not None:
-                    self._tracked_seen = (found, now)
-            if now - self._tracked_seen[1] >= LOST_S:
+                    self._tracked_seen, self._tracked_missing_since = (found, now), None
+                elif getattr(self, '_tracked_missing_since', None) is None:
+                    self._tracked_missing_since = now
+            else:  # nothing was read, as while another window is in front, so nobody knows whether it is gone
+                self._tracked_missing_since = None
+            missing = getattr(self, '_tracked_missing_since', None)
+            if missing is not None and now - missing >= LOST_S:
                 why, text = 'lost', t('추적하던 {name} 사라짐', 'Tracked {name} lost', name=tracked.name)
         if why:
             text = self._end_tracking(text)

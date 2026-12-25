@@ -99,8 +99,9 @@ class Keys(unittest.TestCase):
         gate = DashboardKeyGate()
         self.assertIsNone(self.press(gate, 0x22))
         gate.configure(object_keys_active=True)
-        self.assertEqual([self.press(gate, 0x22), self.press(gate, 0x21, ctrl=True), self.press(gate, 0x21, shift=True), self.press(gate, 0x24)],
-                         ['hud:object_next', 'hud:object_category_previous', 'hud:object_range_up', 'hud:object_track'])
+        self.assertEqual([self.press(gate, 0x22), self.press(gate, 0x21, ctrl=True), self.press(gate, 0x21, shift=True), self.press(gate, 0x24),
+                          self.press(gate, 0x23)],
+                         ['hud:object_next', 'hud:object_category_previous', 'hud:object_range_up', 'hud:object_track', 'hud:object_where'])
         for held in ({'alt': True}, {'ctrl': True, 'shift': True}):
             self.assertIsNone(self.press(gate, 0x22, **held))
         gate.configure(in_game_blocked=True)
@@ -213,6 +214,25 @@ class Tracking(English):
         ship.see((ROCK,))
         self.assertEqual(ship.poll(), [])
         self.assertEqual(ship.poll(LOST_S + 0.1), ['Tracked Eagle lost, beacon on Coelho Station'])
+
+    def test_without_any_reading_nothing_is_called_lost(self):
+        ship = self.tracking_the_eagle()
+        ship.see((ROCK,))
+        ship.poll()
+        ship.see(None)  # another window is in front
+        ship._last_surroundings = None
+        self.assertEqual(ship.poll(LOST_S + 60), [])
+        ship.see(AROUND)
+        self.assertEqual(ship.poll(LOST_S + 61), [])
+        self.assertIsNotNone(ship._tracked_object)
+
+    def test_the_end_key_says_how_far_it_is(self):
+        ship = self.tracking_the_eagle()
+        ship.see((thing('ship', 1, 720.0, (0.7, 0.0, 0.7), model='Eagle'),))
+        self.assertEqual(ship.press('object_where'), '720 m, ahead, right, tracked Eagle')
+        ship.see((ROCK,))
+        self.assertEqual(ship.press('object_where'), 'Tracked Eagle, not in sight right now')
+        self.assertEqual(_Ship().press('object_where'), 'Nothing tracked')
 
     def test_leaving_ends_it(self):
         for flag in ('fsd_charging', 'supercruise', 'docked'):

@@ -54,13 +54,13 @@ LINE_READER_VK_MAP: dict[int, str] = {
 }
 
 
-VK_PRIOR, VK_NEXT, VK_HOME = 0x21, 0x22, 0x24
+VK_PRIOR, VK_NEXT, VK_END, VK_HOME = 0x21, 0x22, 0x23, 0x24
 # The object list, by key and whether Ctrl or Shift is held. Claimed only in the cockpit, so panels and maps still get them.
 OBJECT_KEY_MAP: dict[tuple[int, str], str] = {
     (VK_NEXT, ''): 'object_next', (VK_PRIOR, ''): 'object_previous',
     (VK_NEXT, 'ctrl'): 'object_category_next', (VK_PRIOR, 'ctrl'): 'object_category_previous',
     (VK_PRIOR, 'shift'): 'object_range_up', (VK_NEXT, 'shift'): 'object_range_down',
-    (VK_HOME, ''): 'object_track',
+    (VK_HOME, ''): 'object_track', (VK_END, ''): 'object_where',
 }
 
 

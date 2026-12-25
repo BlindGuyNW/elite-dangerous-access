@@ -2293,6 +2293,13 @@ class UnifiedScaleformHandlerTests(unittest.TestCase):
         tname, ttype, tdist = _read_target_panel_summary(g, objs[0x01], None)
         self.assertEqual((tname, ttype, tdist), ('Encrypted Data Storage', 'Canister', '1.21km'))
 
+        # A mining fragment says what it is and every mineral with its share.
+        nodes[0x16] = {**nodes[0x15], 'address': 0x16, 'owner_slot': 8}
+        objs[0x16] = {**objs[0x15], 'as3': 0x116, 'owner_slot': 8, 'display': 0x16, 'text': 'Praseodymium (12%)'}
+        objs[0x15]['text'], objs[0x12]['text'] = 'Lepidolite (10%)', 'Mining Fragment'
+        g = _FakeGraph(nodes, objs, {0x14: [nodes[0x15], nodes[0x16]]}, {0x15: 'Lepidolite (10%)', 0x16: 'Praseodymium (12%)'}, refs_map=refs)
+        self.assertEqual(_read_target_panel_summary(g, objs[0x01], None)[0], 'Mining Fragment, Praseodymium 12%, Lepidolite 10%')
+
     def test_supercruise_eta_in_format_hud_telemetry_and_notification_queue_visibility_gate(self):
         from native.scaleform.models import HudTelemetrySnapshot
         from native.scaleform.hud.telemetry_format import format_hud_telemetry

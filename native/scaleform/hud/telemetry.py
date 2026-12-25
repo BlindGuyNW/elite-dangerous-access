@@ -455,6 +455,12 @@ def read_hud_telemetry(
                 legal_plate_text,
             ) = _read_target_combat_details(graph, content, cache, content_refs=content_refs)
 
+            if _shown_material(graph, content_refs.get('targetPanel'), cache) is not None:
+                # A chunk or a material has no hull, pilot or modules. What stands there is left from the last ship.
+                target_shield_state = target_shield_pct = target_hull_text = None
+                target_module_name = target_module_health = None
+                target_info_lines = type(target_info_lines)()
+
         if need_distance:
             cr_sub = content_refs.get('cruisePanel')
             if cr_sub is not None and cr_sub.get('own_visible') is not False:
@@ -664,6 +670,14 @@ def read_hud_telemetry(
     )
 
 
+def _shown_material(graph: DiscoveryPacket, tgt_sub: Any, cache: UISessionCache | None) -> dict | None:
+    """The part of the target panel for chunks and materials, while it shows."""
+    if tgt_sub is None or tgt_sub.get('own_visible') is False:
+        return None
+    mat_sub = _read_reference_fast(graph, tgt_sub, 'infoContainerMaterial', cache)
+    return mat_sub if mat_sub is not None and mat_sub.get('own_visible') is not False else None
+
+
 def _read_target_panel_summary(
     graph: DiscoveryPacket,
     content: dict,
@@ -680,17 +694,18 @@ def _read_target_panel_summary(
     ship_nm = _read_text_ref(graph, tgt_sub, 'shipName', cache)
     type_nm = _read_text_ref(graph, tgt_sub, 'typeName', cache)
     mat_name: str | None = None
-    mat_sub = _read_reference_fast(graph, tgt_sub, 'infoContainerMaterial', cache)
-    if mat_sub is not None and mat_sub.get('own_visible') is not False:
+    mat_sub = _shown_material(graph, tgt_sub, cache)
+    if mat_sub is not None:
         mat_name = _read_text_ref(graph, mat_sub, 'itemHeaderText', cache)
         if mat_name is None and mat_sub.get('display') in graph.nodes:
             mat_node = _display_node_with_name(graph, mat_sub['display'], path=[])
-            for fname, raw in _collect_named_texts(graph, mat_node, max_nodes=16):
-                if fname == 'itemHeaderText':
-                    cleaned = _clean_text_token(raw)
-                    if cleaned:
-                        mat_name = cleaned
-                        break
+            headers = [_clean_text_token(raw) for fname, raw in _collect_named_texts(graph, mat_node, max_nodes=32) if fname == 'itemHeaderText']
+            headers = [h for h in headers if h]
+            if any('%' in h for h in headers):  # a mining fragment: what it is, and the share of each mineral
+                shares = [h.replace('(', '').replace(')', '') for h in reversed(headers)]  # the display draws the last one first
+                mat_name = ', '.join(p for p in (ship_nm, *shares) if p)
+            elif headers:
+                mat_name = headers[0]
     if mat_name:
         return mat_name, (ship_nm or type_nm), dist
     info_line = _read_first_line_text_ref(graph, tgt_sub, 'info', cache)

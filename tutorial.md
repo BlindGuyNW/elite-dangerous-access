@@ -93,6 +93,7 @@ The object list has everything a sighted pilot can notice around the ship. That 
 2. `Ctrl + Page Down` and `Ctrl + Page Up`: Next and previous category. Empty ones are skipped.
 3. `Shift + Page Down` and `Shift + Page Up`: Shorter and longer range, from 1 km to everything.
 4. `Home`: Track the object with the beacon. Press it again on the same object to stop.
+5. `End`: How far away the tracked object is, and roughly where.
 
 The beacon is always on the last thing you picked. Targeting something in the game ends the tracking, and so do charging the Frame Shift Drive and docking. When the tracked object is gone, you hear that it is lost and what the beacon is on now. Tracking does not target anything in the game.
 
