@@ -192,7 +192,7 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
     @staticmethod
     def _planet(now, **changes):
         return NearBodyView(**{'captured_mono': now, 'name': 'Sharur A 3', 'distance_m': 77_739_000.0, 'radius_m': 70_656_322.0,
-                               'is_planet': True, 'same_place': True, **changes})
+                               'is_planet': True, 'same_place': True, 'direction': (0.0, -1.0, 0.0), **changes})
 
     def _moments(self, rt, count, clock):
         with use_language('en'), unittest.mock.patch('time.monotonic', lambda: clock[0]):
@@ -212,6 +212,47 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         self.assertEqual(solution.detour_kind, 'planet_away')
         self.assertLess(solution.guided_off_axis_deg, 1.0)
         self.assertEqual(rt.said, ['Sharur A 3 is in the way, fly away from it first'])
+
+    def test_neither_heat_nor_a_moon_turns_the_ship_back_to_the_planet(self):
+        for hot, moon in ((True, False), (False, True)):
+            with self.subTest(hot=hot):
+                rt, _calls = self._beside_sharur(body=self._planet)
+                if hot:
+                    rt.vals['warning.overheating'] = True
+                    rt._fresh_heat_pct = lambda: 70.0
+                if moon:
+                    rt.scanner = RadarSnapshot(visible=True, spheres=(*rt.scanner.spheres, _sphere(0.6, 0.0, 2.5, 0.9)))
+                self._moments(rt, 8, [time.monotonic()])
+                self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'planet_away')
+                self.assertLess(rt._latest_enhanced_solution.guided_off_axis_deg, 1.0)
+                self.assertFalse(any('detour' in s for s in rt.said), rt.said)
+
+    def test_a_destination_in_another_system_counts_as_far(self):
+        rt, _calls = self._beside_sharur(body=self._planet)
+        rt.hud.cruise_name, rt.hud.cruise_distance = 'Dromi', '4.11Ly'
+        self._moments(rt, 6, [time.monotonic()])
+        self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'planet_away')
+
+    def test_the_beacon_waits_when_the_reading_of_the_planet_is_lost(self):
+        rt, _calls = self._beside_sharur(body=self._planet)
+        clock = [time.monotonic()]
+        self._moments(rt, 6, clock)
+        rt.said.clear()
+        rt._latest_ship_state_snapshot = lambda: None
+        self._moments(rt, 14, clock)  # the guide bridges the first seconds with its last reading, then the beacon is quiet
+        self.assertTrue(rt._beacon_blind)
+        self.assertFalse(any('detour' in s for s in rt.said), rt.said)
+        self._moments(rt, 20, clock)
+        self.assertFalse(rt._beacon_blind)
+
+    def test_a_star_on_the_scanner_stays_a_star_while_a_planet_is_the_nearest_body(self):
+        rt, _calls = self._beside_sharur(body=lambda now: self._planet(now, same_place=False))
+        rt.vals.pop('position.altitude')
+        rt.vals['warning.overheating'] = True
+        rt._fresh_heat_pct = lambda: 80.0
+        rt.scanner = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 3.0, 1.2),))
+        self._moments(rt, 4, [time.monotonic()])
+        self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'hazard_star')
 
     def test_an_emergency_stop_does_not_clear_the_path(self):
         for hot in (False, True):

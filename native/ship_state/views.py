@@ -165,6 +165,7 @@ class NearBodyView:
     radius_m: float | None = None  # known for planets and moons only
     is_planet: bool = False
     same_place: bool = False  # the ship's place is measured from this body too, so the scanner shows the same one
+    direction: tuple[float, float, float] | None = None  # to it, as right, forward and up of the ship
 
 
 @dataclass(frozen=True)

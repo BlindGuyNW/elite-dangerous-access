@@ -409,7 +409,7 @@ _INFO_CTRL_SUBSPANS: tuple[tuple[int, int], ...] = (
 # The nearest star or planet in supercruise, found on 2026-12-24 in recorded flights past Sharur A 3 (build b1e9c86c).
 CRUISE_BODY_OFF, CRUISE_BODY_NAME_OFF, CRUISE_BODY_DISTANCE_OFF = 0x4E0, 0x4E8, 0x4F0  # the distance is to its centre
 CRUISE_READ_SIZE = 0x500
-PLACE_BODY_ID_OFF, PLACE_READ_SIZE = 0x140, 0x148  # the body that the ship's place is measured from
+PLACE_BODY_ID_OFF, PLACE_AXES_OFF, PLACE_READ_SIZE = 0x140, 0x150, 0x1C8  # the body that the ship's place is measured from
 BODY_ID_OFF, BODY_RADIUS_OFF = 0x18, 0x710
 BODY_ID_SHIFT = 55  # below it is the number of the star system
 PLANET_BODY_VT_BY_BUILD = {'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x55F77B8}  # moons too, stars have another
@@ -431,7 +431,7 @@ _COMPONENT_SUBSPANS: dict[str, tuple[int, tuple[tuple[int, int], ...]]] = {
     ),
     'ShipPersonalisationComponent': (_PERSONALISATION_READ_SIZE, ((0x00, 0x40), (_PERSONALISATION_SHIP_NAME_OFF, 0x20))),
     'CruiseModeComponent': (CRUISE_READ_SIZE, ((0x00, 0x40), (CRUISE_BODY_OFF, 0x18))),
-    'SpaceLocationComponent': (PLACE_READ_SIZE, ((0x00, 0x40), (PLACE_BODY_ID_OFF, 8))),
+    'SpaceLocationComponent': (PLACE_READ_SIZE, ((0x00, 0x40), (PLACE_BODY_ID_OFF, PLACE_READ_SIZE - PLACE_BODY_ID_OFF))),
     'LocationTargetingSystem': (0x420, ((0x00, 0x40), (_LTS_MAP_COUNT_OFF, 0x18), (_LTS_LOCKED_ID_OFF, 4))),
 }
 

@@ -280,7 +280,9 @@ def _distance(metres: float) -> str:
 
 def apply_planet_step(solution: GuidedBeaconSolution, step: PlanetStep, compass: Any) -> GuidedBeaconSolution:
     """Point the beacon where the guide says. An obstacle or star that the router steers around comes first."""
-    if solution.detour_active or not step.off_compass:
+    # Beside the planet another planet or moon on the scanner may not turn the ship back.
+    first = solution.detour_active and not (step.stage == 'away' and solution.detour_kind == 'planet_body')
+    if first or not step.off_compass:
         return replace(solution, planet_stage=step.stage)
     az, el, off, in_front, aligned = _angles_from_unit_vec(step.vector)
     return replace(

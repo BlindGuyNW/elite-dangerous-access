@@ -28,6 +28,7 @@ SAY_BLIND_S = 4.0  # our own choice, as for a tracked object
 NEAR_BODY_S = 3.0  # how long a reading of it counts
 NEAR_BODY_RADII = 20.0  # farther away it is a small dot
 NO_GROUND_RADIUS_M = 20_000_000.0  # no planet of this size has a ground to land on
+PLANET_LOST_S = 8.0  # how long the beacon waits for a new reading, for example after the pilot was in another window
 ENTRY_QUIET_S = 3.5  # after the jump into supercruise next to a planet, until the first reading of it
 FAR_FROM_PLANET_KM = 100.0  # our own choice: no port to land at is this far away in normal space
 
@@ -434,7 +435,7 @@ class EnhancedBeaconSyncMixin:
         # Close to a planet to land on, the game gives the height above its ground. For all others it says nothing or zero.
         passing = radius is None or not isinstance(height, (int, float))
         if passing:
-            if body is None or not body.same_place or body.radius_m is None or body.distance_m <= body.radius_m:
+            if body is None or body.distance_m <= body.radius_m:
                 return None
             radius, height = body.radius_m, body.distance_m - body.radius_m
         recent_name = getattr(self, '_recent_destination_name', None)
@@ -463,7 +464,18 @@ class EnhancedBeaconSyncMixin:
         body = self._near_body()
         if body is None or not body.is_planet or body.distance_m is None or body.radius_m is None:
             return None
+        if not body.same_place:
+            return None  # the scanner may show another body, even a star
         return body if body.distance_m <= NEAR_BODY_RADII * body.radius_m else None
+
+    def _lost_the_planet(self, planet: Any, now: float) -> bool:
+        """The beacon was leading past a planet and the reading of it is gone. The older way around could lead back to it."""
+        if planet is not None or getattr(self, '_planet_stage', None) not in ('around', 'away') or self._near_body() is not None:
+            self._planet_lost_since = None
+            return False
+        if getattr(self, '_planet_lost_since', None) is None:
+            self._planet_lost_since = now
+        return now - self._planet_lost_since < PLANET_LOST_S
 
     def _just_left_a_planet(self, supercruise: bool, near_planet: bool, now: float) -> bool:
         """In the first moments of supercruise next to a planet nobody knows yet whether it is in the way."""
@@ -479,7 +491,7 @@ class EnhancedBeaconSyncMixin:
         guide = getattr(self, 'planet_guide', None)
         if guide is None:
             return None
-        body = getattr(radar, 'primary_body', None) if radar is not None and getattr(radar, 'visible', False) else None
+        body = self._ball_of_the_planet(radar)
         usable = (
             body is not None and not getattr(body, 'is_hazard', False)
             and compass is not None and getattr(compass, 'active', False)
@@ -491,6 +503,17 @@ class EnhancedBeaconSyncMixin:
         if step is not None and not guided_before:
             self.enhanced_router.release_planet()
         return step
+
+    def _ball_of_the_planet(self, radar: Any) -> Any:
+        """The planet on the scanner. With a moon beside it, the game's own direction tells which one it is."""
+        if radar is None or not getattr(radar, 'visible', False):
+            return None
+        balls = [b for b in getattr(radar, 'spheres', ()) or () if not getattr(b, 'is_hazard', False)]
+        planet = self._close_planet() if len(balls) > 1 else None
+        if planet is None or planet.direction is None:
+            return getattr(radar, 'primary_body', None)
+        right, forward, up = planet.direction
+        return max(balls, key=lambda b: (b.x * right + b.z * forward + b.y * up) / (math.hypot(b.x, b.y, b.z) or 1.0))
 
     def _scanner_picture(self, picture: Any, seen_at: float, now: float) -> Any:
         """What the scanner shows, or showed within the last seconds, so that one missed reading changes nothing."""
@@ -654,7 +677,8 @@ class EnhancedBeaconSyncMixin:
                 planet = self._update_planet_guide(ctx.get('planet'), raw_cmp, rad_snap, now_m)
             elif getattr(self, 'planet_guide', None) is not None:
                 self.planet_guide.reset()
-            if planet is None and just_left and not interdicted_now and getattr(raw_cmp, 'source', 'compass') == 'compass':
+            lost = supercruise_now and self._lost_the_planet(planet, now_m)
+            if planet is None and (just_left or lost) and not interdicted_now and getattr(raw_cmp, 'source', 'compass') == 'compass':
                 blind = self._beacon_blind = True
             solution = self._quiet_solution(raw_cmp) if blind else router.evaluate(
                 raw_cmp,
@@ -673,7 +697,7 @@ class EnhancedBeaconSyncMixin:
                 scooping=scooping_now,
                 heat_pct=fresh_heat,
                 obscured_armed=obscured_now,
-                planet_guided=planet is not None,
+                planet_guided=self._ball_of_the_planet(rad_snap) if planet is not None else None,
             )
             if planet is not None:
                 solution = apply_planet_step(solution, planet, raw_cmp)

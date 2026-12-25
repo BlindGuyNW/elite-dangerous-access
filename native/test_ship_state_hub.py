@@ -611,12 +611,14 @@ class TestShipStateHub(unittest.TestCase):
 
         def read(kind=0x55F77B8, place=number, distance=77_739_000.0, build_id=build, parts=True):
             sess = _SyntheticShipSession(build_id=build_id)
-            record, cruise, here = bytearray(0x800), bytearray(0x500), bytearray(0x148)
+            record, cruise, here = bytearray(0x800), bytearray(0x500), bytearray(0x1C8)
             struct.pack_into('<Q', record, 0, MOD_BASE + kind)
             struct.pack_into('<Q', record, 0x18, number)
             struct.pack_into('<d', record, 0x710, 70_656_322.24)
             struct.pack_into('<QQd', cruise, 0x4E0, body, name, distance)
             struct.pack_into('<Q', here, 0x140, place)
+            # The ship's right, up and forward, and the planet's centre 77,739 km below it
+            struct.pack_into('<15d', here, 0x150, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, distance, 0)
             sess.put_heap(body, record)
             sess.put_heap(name, _encode_cobra_ref_string('Sharur A 3'))
             found = {'CruiseModeComponent': (0x1000, bytes(cruise)), 'SpaceLocationComponent': (0x2000, bytes(here))}
@@ -626,6 +628,7 @@ class TestShipStateHub(unittest.TestCase):
         self.assertEqual((planet.name, planet.distance_m, planet.captured_mono), ('Sharur A 3', 77_739_000.0, 5.0))
         self.assertAlmostEqual(planet.radius_m, 70_656_322.24)
         self.assertTrue(planet.is_planet and planet.same_place)
+        self.assertEqual(planet.direction, (0.0, 0.0, -1.0))
         self.assertFalse(read(place=number + (1 << 55)).same_place)
         star = read(kind=0x55F7738)
         self.assertEqual((star.name, star.is_planet, star.radius_m), ('Sharur A 3', False, None))

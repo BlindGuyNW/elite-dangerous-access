@@ -72,7 +72,7 @@ class EnhancedBeaconRouter:
         obscured_armed: bool,
         dest_vec: tuple[float, float, float] | None,
         now_mono: float,
-        planet_guided: bool = False,
+        planet_guided: Any = None,  # the planet on the scanner that the planet guide decides about
     ) -> list[ColliderPoint]:
         if radar_snap is None or not getattr(radar_snap, 'visible', False):
             self._prev_primary_dist = None
@@ -165,7 +165,8 @@ class EnhancedBeaconRouter:
                 if (
                     is_hazard
                     or is_arrival_star
-                    or (hot_now and sp is primary)
+                    # A ship can be hot beside a planet too, for example after an emergency stop
+                    or (hot_now and sp is primary and not body_is_planet)
                     or (safe_scooping and sp is primary and not body_is_planet)
                 )
                 else 'planet_body'
@@ -179,7 +180,7 @@ class EnhancedBeaconRouter:
             if ang_rad_deg < 6.0 and (is_hazard or primary_emergency):
                 ang_rad_deg = 6.0
 
-            if planet_guided and sp is primary and kind == 'planet_body':
+            if sp is planet_guided and kind == 'planet_body':
                 continue  # the planet guide decides about this one
             # If landing on this planet and target is in front, do not treat destination planet as repulsive.
             if kind == 'planet_body' and suppress_planet_body and not obscured_armed and not impact:
@@ -387,7 +388,7 @@ class EnhancedBeaconRouter:
         scooping: bool = False,
         heat_pct: float | None = None,
         obscured_armed: bool = False,
-        planet_guided: bool = False,
+        planet_guided: Any = None,  # the planet on the scanner that the planet guide decides about
         now_mono: float | None = None,
     ) -> GuidedBeaconSolution:
         """Compute live 3D collider soundscape points and speed/TTC-scaled safe guide vector."""
