@@ -24,6 +24,7 @@ class _DefaultScaleformReader:
         self._session = None
         self._cache = None
         self._root_hub = None
+        self._object_texts: dict = {}  # names of things around the ship, by the game's key
         self._ship_hub = None
         self._kept_radar = None  # where the radar was, for when only the collector restarts
         self._data_hub = None
@@ -397,7 +398,22 @@ class _DefaultScaleformReader:
         snapshot = hub.read_radar(session, game)
         if snapshot is None:
             return None
-        return snapshot, time.monotonic_ns()
+        return self._with_object_names(session, game, snapshot), time.monotonic_ns()
+
+    def _with_object_names(self, session, game, snapshot):
+        """Give the things around the ship the game's own names. The radar goes on without them when they cannot be read."""
+        objects = getattr(snapshot, 'surroundings', None)
+        if not objects or not any(o.name_key for o in objects):
+            return snapshot
+        try:
+            from native.surroundings import with_names
+
+            texts = self._ensure_root_hub().localisation
+            named = with_names(session, objects, lambda key: texts.resolve_text(session, game, f'${key};', drop_unresolved=True),
+                               self._object_texts, time.monotonic())
+        except Exception:
+            return snapshot
+        return _dc_replace(snapshot, surroundings=named)
 
     def _ensure_root_hub(self):
         if self._root_hub is None:
@@ -557,6 +573,7 @@ class _DefaultScaleformReader:
         if self._root_hub is not None:
             self._root_hub.invalidate()
             self._root_hub = None
+            self._object_texts = {}
         if self._ship_hub is not None:
             radar = getattr(self._ship_hub, 'radar_cache', None)
             self._kept_radar = radar.carried_over() if hasattr(radar, 'carried_over') else None

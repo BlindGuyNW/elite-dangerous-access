@@ -8,9 +8,9 @@ import unittest
 
 from elite_access.dashboard_input import DashboardKeyGate
 from elite_access.i18n import use_language
-from elite_access.object_list import SORT_AGAIN_S, ObjectList, describe
+from elite_access.object_list import SORT_AGAIN_S, ObjectList, describe, label
 from elite_access.runtime.beacon_line import BeaconLineMixin
-from elite_access.runtime.object_tracking import LOST_S, ObjectTrackingMixin
+from elite_access.runtime.object_tracking import LOST_S, ObjectTrackingMixin, tracked_name
 from elite_access.runtime.radar_compass import RadarCompassMixin
 from native.collision_bridge import CollisionSpatialSnapshot
 from native.scaleform.models import CompassSnapshot
@@ -51,6 +51,23 @@ class Wording(English):
     def test_police_is_said(self):
         self.assertEqual(describe(thing('ship', 9, 2000.0, model='Eagle', police=True)), 'Police Eagle, 2.0 km, ahead')
 
+    def test_things_have_the_words_of_the_game(self):
+        for o, said in (
+                (thing('wake', 1, 1.0, model='high'), 'High Energy FSD Wake'), (thing('wake', 1, 1.0, model='low'), 'Low Energy FSD Wake'),
+                (thing('wake', 1, 1.0), 'Wake'), (thing('limpet', 1, 1.0, model='collector'), 'Collector Limpet'), (thing('limpet', 1, 1.0), 'Limpet'),
+                (thing('cargo', 1, 1.0, name='Gold'), 'Canister (Gold)'), (thing('cargo', 1, 1.0), 'Canister'),
+                (thing('cargo', 1, 1.0, name='Occupied Escape Pod', own_name=True), 'Occupied Escape Pod'), (thing('material', 1, 1.0), 'Material'),
+                (thing('chunk', 1, 1.0, model='Lepidolite, Gold'), 'Mining Fragment, Lepidolite, Gold'),
+                (thing('unknown', 1, 1.0, name='Nav Beacon'), 'Nav Beacon'), (thing('station', 1, 1.0, name='Medical Installation'), 'Medical Installation')):
+            with self.subTest(said=said):
+                self.assertEqual(label(o), said)
+
+    def test_a_name_inside_a_sentence(self):
+        for o, said in ((ROCK, 'large rock'), (EAGLE, 'Eagle'), (thing('wake', 1, 1.0, model='high'), 'High Energy FSD Wake'),
+                        (thing('unknown', 1, 1.0, name='Nav Beacon'), 'Nav Beacon'), (thing('unknown', 1, 1.0), 'unknown object')):
+            with self.subTest(said=said):
+                self.assertEqual(tracked_name(o), said)
+
     def test_something_nobody_taught_the_mod_is_still_listed(self):
         self.assertEqual(describe(thing('unknown', 9, 300.0, None)), 'Unknown object, 300 m')
 
@@ -81,6 +98,9 @@ class Moving(English):
         said = [self.list.change_category(AROUND, 1, 10.0) for _ in range(4)]
         self.assertEqual([s.split(',')[0] for s in said], ['Hostile ships', 'Other ships', 'Rocks', 'Everything'])
         self.assertEqual(said[2], 'Rocks, 2. Large rock, 800 m, ahead')
+
+    def test_beacons_and_wrecks_are_other_objects(self):
+        self.assertEqual(self.list.change_category((thing('unknown', 1, 300.0, name='Nav Beacon'),), 1, 10.0), 'Other objects, 1. Nav Beacon, 300 m, ahead')
 
     def test_range_says_how_many_and_what_is_farther(self):
         self.assertEqual(self.list.change_range(AROUND, -1, 10.0), 'Range 10 km, 4 objects')

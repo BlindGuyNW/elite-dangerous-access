@@ -37,13 +37,22 @@ CATEGORIES: tuple[Category, ...] = (
     Category('hostile', lambda: pick('적대 함선', 'Hostile ships'), is_hostile),
     Category('ships', lambda: pick('기타 함선', 'Other ships'), lambda o: o.kind == 'ship' and not is_hostile(o)),
     Category('stations', lambda: pick('정거장', 'Stations'), lambda o: o.kind == 'station'),
-    Category('cargo', lambda: pick('화물', 'Cargo'), lambda o: o.kind in ('cargo', 'escape_pod')),
-    Category('chunks', lambda: pick('채굴 조각', 'Mining chunks'), lambda o: o.kind == 'chunk'),
+    Category('cargo', lambda: pick('화물', 'Cargo'), lambda o: o.kind in ('cargo', 'material')),
+    Category('chunks', lambda: pick('채굴 조각', 'Mining Fragments'), lambda o: o.kind == 'chunk'),
     Category('rocks', lambda: pick('소행성', 'Rocks'), lambda o: o.kind == 'rock'),
     Category('limpets', lambda: pick('림펫', 'Limpets'), lambda o: o.kind == 'limpet'),
     Category('wakes', lambda: pick('웨이크', 'Wakes'), lambda o: o.kind == 'wake'),
-    Category('unknown', lambda: pick('미확인 물체', 'Unknown objects'), lambda o: o.kind == 'unknown'),
+    Category('other', lambda: pick('기타 물체', 'Other objects'), lambda o: o.kind == 'unknown'),
 )
+
+
+def limpet_name(kind: str | None) -> str:
+    return {
+        'hatch_breaker': pick('해치 브레이커 림펫', 'Hatch Breaker Limpet'), 'fuel_transfer': pick('연료 전송 림펫', 'Fuel Transfer Limpet'),
+        'collector': pick('수집 림펫', 'Collector Limpet'), 'prospector': pick('탐사 림펫', 'Prospector Limpet'),
+        'repair': pick('수리 림펫', 'Repair Limpet'), 'research': pick('연구 림펫', 'Research Limpet'),
+        'decontamination': pick('오염 제거 림펫', 'Decontamination Limpet'), 'recon': pick('정찰 림펫', 'Recon Limpet'),
+    }.get(kind or '') or pick('림펫', 'Limpet')
 
 
 def label(o: Any) -> str:
@@ -62,11 +71,19 @@ def label(o: Any) -> str:
         return (pick('작은 소행성', 'Small rock') if o.size_m < small
                 else pick('중간 소행성', 'Medium rock') if o.size_m < medium else pick('큰 소행성', 'Large rock'))
     if o.kind == 'chunk':
-        name = pick('채굴 조각', 'Mining chunk')
+        name = pick('채굴 조각', 'Mining Fragment')
         return f'{name}, {o.model}' if o.model else name
+    if o.kind == 'cargo':
+        name = pick('캐니스터', 'Canister')
+        return name if not o.name else o.name if o.own_name else f'{name} ({o.name})'
+    if o.kind == 'wake' and o.model in ('high', 'low'):
+        return pick('고에너지 FSD 웨이크', 'High Energy FSD Wake') if o.model == 'high' else pick('저에너지 FSD 웨이크', 'Low Energy FSD Wake')
+    if o.kind == 'limpet':
+        return limpet_name(o.model)
+    if o.name:
+        return o.name
     return {
-        'station': pick('정거장', 'Station'), 'wake': pick('웨이크', 'Wake'), 'cargo': pick('화물 캐니스터', 'Cargo canister'),
-        'limpet': pick('림펫', 'Limpet'), 'escape_pod': pick('탈출 포드', 'Escape pod'),
+        'station': pick('정거장', 'Station'), 'wake': pick('웨이크', 'Wake'), 'material': pick('재료', 'Material'),
     }.get(o.kind) or pick('미확인 물체', 'Unknown object')
 
 
