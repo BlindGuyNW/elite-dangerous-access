@@ -50,6 +50,7 @@ from native.radar_fusion import (
 )
 from native.radar_models import (
     BLIP_BUCKETS,
+    RADAR_BODY_MARKS,
     RADAR_INST_READ_SIZE,
     RADAR_TARGET_BRACKET_OFFSET,
     RADAR_TARGET_BRACKET_STRIDE,
@@ -63,6 +64,7 @@ from native.radar_models import (
     RadarSnapshot,
     RadarSphere,
     _MAX_BLIPS_PER_BUCKET,
+    _MAX_BODY_MARKS,
     _MAX_COORD_ABS,
     _MAX_PAIRS,
     _MAX_RADAR_INST_READS,
@@ -211,6 +213,13 @@ def _parse_radar_inst(
     all_reqs.extend(item[6] for item in blip_specs)
     if bracket_req is not None:
         all_reqs.append(bracket_req)
+    marks_at, marks_stride = RADAR_BODY_MARKS.get(visible_offset, (0, 0))
+    marks_count = 0
+    if marks_at:
+        _mcap, mcnt, mdptr = struct.unpack_from('<QQQ', raw, marks_at)
+        if 0 < mcnt <= _MAX_BODY_MARKS and _is_plausible_user_ptr(mdptr):
+            marks_count = int(mcnt)
+            all_reqs.append((mdptr, marks_count * marks_stride, radar_inst + marks_at + 16, mdptr, marks_count * marks_stride))
 
     all_blobs = (
         (_read_batch_chunked(session, all_reqs) if allow_batch else [session.read(*req) for req in all_reqs])
@@ -222,6 +231,12 @@ def _parse_radar_inst(
     sphere_blobs = all_blobs[:n_sp]
     blip_blobs = all_blobs[n_sp:n_sp + n_bl]
     bracket_blob = all_blobs[n_sp + n_bl] if bracket_req is not None else b''
+
+    body_marks: list[tuple[float, float, float, bool]] = []
+    for k in range(marks_count if marks_count and len(all_blobs[-1]) >= marks_count * marks_stride else 0):
+        mx, my, mz, msize = struct.unpack_from('<4f', all_blobs[-1], k * marks_stride + 16)
+        if _finite_coords(mx, my, mz, max_abs=_MAX_SPHERE_COORD_ABS) and math.isfinite(msize):
+            body_marks.append((mx, my, mz, msize > 1.0))
 
     for (cnt, kind, is_hazard, stride, _idx, req), bdata in zip(sphere_specs, sphere_blobs):
         if len(bdata) < req[1]:
@@ -322,6 +337,7 @@ def _parse_radar_inst(
         small_spheres=tuple(small_spheres),
         blips=tuple(blips),
         targeted_position=targeted_pos,
+        body_marks=tuple(body_marks),
         radar_sys_addr=radar_sys_addr,
         radar_inst_addr=radar_inst,
         radar_obj_addr=radar_obj_addr,

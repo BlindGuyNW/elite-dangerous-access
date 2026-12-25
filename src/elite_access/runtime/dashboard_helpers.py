@@ -38,6 +38,7 @@ _AVATAR_EDITOR_ROOT_CLASSES = frozenset({
     'CommanderCreatorApp',
     'HumanoidEditorApp',
 })
+KNOWN_BODY_EVENTS = ('FSDJump', 'CarrierJump', 'Location', 'Scan', 'FSSAllBodiesFound')  # for ObjectTrackingMixin._note_known_bodies
 _COCKPIT_VEHICLES = ('ship', 'srv', 'fighter')
 _IN_GAME_VEHICLES = ('ship', 'srv', 'fighter', 'on_foot')
 _NON_BRIDGEABLE_STATUS_INVALIDATION_REASONS = frozenset({
@@ -553,7 +554,7 @@ class DashboardHelpersMixin:
             fuel_cap: float | None = None
             with logs[0].open('r', encoding='utf-8', errors='replace') as fh:
                 for line in fh:
-                    if '"Loadout"' not in line and '"LoadGame"' not in line:
+                    if not any(f'"{k}"' in line for k in ('Loadout', 'LoadGame', *KNOWN_BODY_EVENTS)):
                         continue
                     try:
                         ev = json.loads(line)
@@ -562,6 +563,9 @@ class DashboardHelpersMixin:
                     if not isinstance(ev, dict):
                         continue
                     kind = ev.get('event')
+                    note_bodies = getattr(self, '_note_known_bodies', None)
+                    if callable(note_bodies):
+                        note_bodies(kind, ev)
                     if kind in ('Loadout', 'LoadGame'):
                         s = ev.get('Ship')
                         if isinstance(s, str) and s.strip():

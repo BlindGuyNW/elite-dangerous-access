@@ -8,7 +8,7 @@ import unittest
 
 from elite_access.dashboard_input import DashboardKeyGate
 from elite_access.i18n import use_language
-from elite_access.object_list import SORT_AGAIN_S, ObjectList, describe, label
+from elite_access.object_list import SORT_AGAIN_S, ObjectList, describe, distance_text, label
 from elite_access.runtime.beacon_line import BeaconLineMixin
 from elite_access.runtime.object_tracking import LOST_S, ObjectTrackingMixin, tracked_name
 from elite_access.runtime.radar_compass import RadarCompassMixin
@@ -220,6 +220,83 @@ class PilotNames(English):
         self.assertNotIn('Joe', describe(replace(self.JOE, affiliation='unresolved')))
 
 
+class Supercruise(English):
+    LS = 299_792_458.0
+    COBRA = thing('ship', 1, 1.6 * LS, (0.0, 0.0, -1.0), model='Cobra Mk III')
+    NEAR = thing('ship', 2, 12.9e6, model='Sidewinder')
+    FAR = thing('ship', 3, 634.4 * LS, model='Anaconda')
+
+    def ship(self):
+        ship = _Ship((self.NEAR, self.COBRA, self.FAR))
+        ship.states['flight.supercruise'] = True
+        return ship
+
+    def test_distances_have_the_units_of_the_game(self):
+        self.assertEqual([describe(o) for o in (self.NEAR, self.COBRA, self.FAR)],
+                         ['Sidewinder, 12.9 megameters, ahead', 'Cobra Mk III, 1.6 light seconds, behind', 'Anaconda, 634 light seconds, ahead'])
+        self.assertEqual([distance_text(d) for d in (990_000.0, 0.25 * self.LS, 1989 * self.LS)], ['990 km', '0.25 light seconds', '1,989 light seconds'])
+
+    def test_it_has_its_own_ranges_and_both_are_remembered(self):
+        ship = self.ship()
+        self.assertEqual([ship.press('object_range_down') for _ in range(3)],
+                         ['Range 1,000 light seconds, 3 objects', 'Range 100 light seconds, 2 objects', 'Range 10 light seconds, 2 objects'])
+        ship.states['flight.supercruise'] = False
+        ship.see(AROUND)
+        self.assertEqual(ship.press('object_range_down'), 'Range 10 km, 4 objects')
+        ship.states['flight.supercruise'] = None  # unreadable for a moment
+        self.assertEqual(ship.press('object_range_down'), 'Range 3 km, 3 objects')
+        ship.states['flight.supercruise'] = True
+        ship.see((self.FAR,))
+        self.assertEqual(ship.press('object_next'), 'Nothing within 10 light seconds, 1 farther away')
+
+    def test_home_moves_the_beacon_until_the_drop(self):
+        ship = self.ship()
+        self.assertEqual(ship.press('object_next', 'object_next', 'object_track'), 'Beacon on tracked Cobra Mk III')
+        self.assertEqual((ship.beacon().source, ship.beacon().target_distance), ('tracked', '1.6 light seconds'))
+        self.assertEqual(ship.press('object_where'), '1.6 light seconds, behind, tracked Cobra Mk III')
+        ship._cached_flight_flags['supercruise'] = True
+        self.assertEqual(ship.poll(), [])
+        ship.states['flight.supercruise'] = False
+        self.assertEqual(ship.poll(), ['Tracking stopped, beacon on Coelho Station'])
+
+    STAR = thing('star', 1, 679 * LS, name='Sharur A')
+    PLANET = thing('planet', 2, 634 * LS, name='Sharur A 4')
+    MOON = thing('moon', 3, 6.1e6, name='Sharur A 3 a')
+
+    def bodies(self, event=None):
+        ship = _Ship((self.STAR, self.PLANET, self.MOON, self.COBRA))
+        ship.states['flight.supercruise'] = True
+        ship._note_scanned_pilot(*(event or ('FSDJump', {'Population': 6000})))
+        return ship
+
+    def test_stars_and_planets_have_a_category_and_the_beacon(self):
+        ship = self.bodies()
+        ship.press('object_category_next')
+        self.assertEqual(ship.press('object_category_next'), 'Stars and planets, 3. Sharur A 3 a, moon, 6.1 megameters, ahead')
+        self.assertEqual(ship.press('object_next'), 'Sharur A 4, planet, 634 light seconds, ahead, 2 of 3')
+        self.assertEqual(ship.press('object_track'), 'Beacon on tracked Sharur A 4')
+        self.assertEqual(ship.beacon().target_name, 'Sharur A 4')
+
+    def test_a_name_nobody_may_know_yet_is_left_out(self):
+        ship = self.bodies(('FSDJump', {'Population': 0}))
+        self.assertEqual(ship.press('object_next'), 'Moon, 6.1 megameters, ahead, 1 of 4')
+        self.assertEqual(ship.press('object_track'), 'Beacon on tracked moon')
+        ship._note_scanned_pilot('Scan', {'BodyName': 'Sharur A 4'})
+        self.assertIn('Sharur A 4, planet', ship.press('object_next', 'object_next'))
+        self.assertIn('Star, 679 light seconds', ship.press('object_next'))
+        ship._note_scanned_pilot('Location', {'StarSystem': 'Sharur'})  # without a population it says nothing new
+        ship._note_scanned_pilot('FSSAllBodiesFound', {})
+        self.assertIn('Sharur A 4, planet', ship.press('object_previous'))
+
+    def test_an_interdiction_takes_the_beacon_for_as_long_as_it_lasts(self):
+        ship = self.ship()
+        ship.press('object_next', 'object_track')
+        ship._cached_flight_flags['interdicted'] = True
+        self.assertEqual(ship.beacon().source, 'compass')
+        ship._cached_flight_flags['interdicted'] = False
+        self.assertEqual(ship.beacon().source, 'tracked')
+
+
 class Tracking(English):
     def tracking_the_eagle(self, objects=AROUND):
         ship = _Ship(objects)
@@ -341,11 +418,17 @@ class Tracking(English):
         self.assertEqual(_Ship().press('object_where'), 'Nothing tracked')
 
     def test_leaving_ends_it(self):
-        for flag in ('fsd_charging', 'supercruise', 'docked'):
+        for flag in ('fsd_charging', 'docked'):
             with self.subTest(flag=flag):
                 ship = self.tracking_the_eagle()
                 ship._cached_flight_flags[flag] = True
                 self.assertTrue(ship.poll()[0].startswith('Tracking stopped'))
+
+    def test_going_into_supercruise_ends_it_and_an_unreadable_state_does_not(self):
+        ship = self.tracking_the_eagle()
+        self.assertEqual(ship.poll(), [])  # nobody knows whether this is supercruise
+        ship.states['flight.supercruise'] = True
+        self.assertTrue(ship.poll()[0].startswith('Tracking stopped'))
 
     def test_a_rock_is_named_inside_the_sentence(self):
         ship = _Ship()

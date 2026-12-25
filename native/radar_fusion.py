@@ -357,7 +357,7 @@ def maybe_enrich_with_sensors(
                 cache.surroundings = around
         objects = read_surroundings(
             session, sensor_snap, build_id=build_id, cache=around, now=time.monotonic(),
-            affiliations=contact_affiliations(fused, sensor_snap))
+            affiliations=contact_affiliations(fused, sensor_snap), body_marks=getattr(snap, 'body_marks', ()))
     except Exception:  # the object list is an extra, and the radar has to go on without it
         return fused
     return fused if objects is None else replace(fused, surroundings=objects)
@@ -366,7 +366,7 @@ def maybe_enrich_with_sensors(
 def contact_affiliations(snap: Any, sensor_snap: Any) -> dict[int, str]:
     """How each contact stands towards us. Mark and contact belong together when their distance and direction agree."""
     out: dict[int, str] = {}
-    for c in sensor_snap.contacts:
+    for c in (*sensor_snap.contacts, *getattr(sensor_snap, 'far_contacts', ())):
         for b in snap.blips:
             if b.distance_m == c.distance_m and b.local_xyz_m == c.local_xyz_m:
                 out[c.handle_obj] = b.affiliation
