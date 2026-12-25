@@ -122,7 +122,7 @@ class ObstacleAvoidanceTests(unittest.TestCase):
             now=10.0,
         )
         self.assertIsNotNone(r1)
-        self.assertEqual(r1[0], '전방 장애물, 오른쪽으로 회피')
+        self.assertEqual(r1[0], '전방 장애물, 45미터, 오른쪽으로 회피')
 
         # Continuous direction changes / periodic ticks stay quiet while audio guides steering.
         self.assertIsNone(
@@ -147,8 +147,41 @@ class ObstacleAvoidanceTests(unittest.TestCase):
             now=15.5,
         )
         self.assertIsNotNone(r_rev)
-        self.assertEqual(r_rev[0], '감속 또는 후진')
+        self.assertEqual(r_rev[0], '감속 또는 후진, 14미터')
         self.assertTrue(adv.recently_spoke_impact(now=16.0))
+
+    def test_the_distance_is_always_said_and_the_game_decides_what_is_close(self) -> None:
+        # Heard on 2026-12-24: "Obstacle ahead, evade up" for a rock 1.6 km away, "Reverse throttle" for one at 393 m.
+        i18n.set_language('en')
+
+        def run(*readings: tuple) -> list[tuple[float, str]]:
+            adv, said = ObstacleAvoidanceAdvisor(), []
+            for now, impact, near, distance, way in readings:
+                snap = _FakeCollisionSnap(
+                    impact_state=impact, proximity_state=near, impact_distance_m=distance, escape_direction_code=way)
+                alert = adv.update(snap, audio_evasion_active=True, now=now)
+                if alert is not None:
+                    said.append((now, alert[0]))
+            return said
+
+        self.assertEqual(run((10.0, 1, 0, 1628.5, 'up')), [(10.0, 'Obstacle ahead, 1.6 kilometers, evade up')])
+        self.assertEqual(run((10.0, 1, 0, 996.0, 'up')), [(10.0, 'Obstacle ahead, 1.0 kilometers, evade up')])
+        self.assertEqual(run((10.0, 1, 2, 0.5, 'right')), [(10.0, 'Obstacle ahead, 1 meter, evade right')])
+        self.assertEqual(run((10.0, 1, 0, None, 'up')), [(10.0, 'Obstacle ahead, evade up')])
+        # A flat surface: far away there is time to turn, close by there is not.
+        self.assertEqual(
+            run((10.0, 1, 0, 392.8, 'reverse'), (14.0, 1, 0, 200.0, 'reverse'), (15.0, 1, 1, 90.0, 'reverse')),
+            [(10.0, 'Obstacle ahead, 390 meters, turn away'), (15.0, 'Reverse throttle, 90 meters')])
+        # One more warning when the game says it is close, with the newest direction, and then no more of them.
+        self.assertEqual(
+            run((10.0, 1, 0, 800.0, 'up'), (11.0, 1, 1, 90.0, 'left'), (11.6, 1, 1, 60.0, 'left'), (12.0, 1, 0, 60.0, 'left'),
+                (13.5, 1, 2, 40.0, 'up'), (20.0, 1, 2, 10.0, 'up')),
+            [(10.0, 'Obstacle ahead, 800 meters, evade up'), (11.6, 'Obstacle ahead, 60 meters, evade left')])
+        # Close from the start: said once. After a while with nothing close it counts as new.
+        self.assertEqual(
+            [now for now, _text in run((10.0, 1, 1, 50.0, 'up'), (13.0, 1, 1, 40.0, 'up'), (14.0, 1, 0, 90.0, 'up'),
+                                       (17.0, 1, 0, 90.0, 'up'), (18.0, 1, 1, 50.0, 'up'))],
+            [10.0, 18.0])
 
     def test_trajectory_recorder_samples_distance_alerts_and_teleport_reset(self) -> None:
         rec = FlightTrajectoryRecorder(min_step_m=5.0, max_interval_s=3.0, teleport_jump_m=5000.0)
@@ -306,9 +339,9 @@ class ObstacleAvoidanceTests(unittest.TestCase):
             return ticks, said
 
         i18n.set_language('en')
-        self.assertEqual(fly('up'), ([0], ['Obstacle ahead, evade up']))
+        self.assertEqual(fly('up'), ([0], ['Obstacle ahead, 100 meters, evade up']))
         self.assertEqual(fly('up', hum_error='no sound'), ([0], ['Obstacle ahead, 100 meters, evade up']))
-        self.assertEqual(fly('reverse'), ([1], ['Reverse throttle']))  # the thumps for a wall straight ahead stay
+        self.assertEqual(fly('reverse'), ([1], ['Obstacle ahead, 100 meters, turn away']))  # the thumps for a wall straight ahead stay
 
 
 if __name__ == '__main__':
