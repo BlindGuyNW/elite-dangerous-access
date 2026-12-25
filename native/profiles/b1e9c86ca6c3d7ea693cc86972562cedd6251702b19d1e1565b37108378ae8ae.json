@@ -27,6 +27,7 @@
       "wrapper_slot1_rva": "0x6f73e0"
     },
     "sensor_recipes": {
+      "contact_standing_offset": "0x18",
       "contacts_hash_offset": "0xf0",
       "entity_handle_ent_offset": "0xc8",
       "entity_interface_to_base_offset": "0x28",
@@ -66,7 +67,7 @@
     }
   },
   "build_id": "b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae",
-  "content_sha256": "ba0736e0439f389216f16bff9dd3bb5886b7d409b8f2ef8874f0a8f225a80b69",
+  "content_sha256": "0e11276d41320512235808ab0b45166023ddfd052b0bcf6fc522a88d4c68b004",
   "game_version": "4.5.0.2",
   "pools": {
     "data_flow": [
