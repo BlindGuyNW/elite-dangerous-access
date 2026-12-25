@@ -62,11 +62,16 @@ class ObjectTrackingMixin:
         gate = getattr(self, 'dashboard_gate', None)
         if gate is None:
             return
+        in_front = bool(self._is_game_foreground())
+        if in_front != getattr(self, '_game_was_in_front', None):
+            self._game_was_in_front = in_front
+            self.record('system', 'game_window', {'in_front': in_front})
         value = self._read_valid_state
+        # After a switch to another window the last reading is old for a moment. The keys stay ours all the same.
         gate.configure(object_keys_active=bool(
             self._is_in_game_cockpit() and value('context.vehicle') == 'ship' and value('navigation.gui_focus') in (None, 0)
             and value('vehicle.docked') is not True and value('vehicle.landed') is not True
-            and self._objects_around() is not None))
+            and (self._objects_around() is not None or getattr(self, '_last_surroundings', None) is not None)))
 
     def _handle_object_hotkey(self, topic: str) -> None:
         objects, now = self._objects_around(), time.monotonic()

@@ -143,6 +143,10 @@ class CombatTacticalMonitor:
         self._lock_loss_debounce_s = float(lock_loss_debounce_s)
         self.reset()
 
+    def no_reading(self) -> None:
+        """Nothing was read, as while another window is in front. A target that was missing just before counts afresh afterwards."""
+        self._lock_lost_since = None
+
     def reset(self) -> None:
         self._was_target_locked: bool = False
         self._lock_lost_since: float | None = None

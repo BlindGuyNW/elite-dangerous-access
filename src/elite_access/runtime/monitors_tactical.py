@@ -570,6 +570,7 @@ class TacticalMonitorsMixin:
             or rad_ts <= 0.0
             or (now_m - rad_ts) > 2.5
         ):
+            mon.no_reading()
             return
         provider = getattr(self, 'provider', None)
         if provider is not None and getattr(provider, 'has_active_ui_context', lambda: False)():

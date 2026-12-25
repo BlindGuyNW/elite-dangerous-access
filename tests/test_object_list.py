@@ -134,6 +134,9 @@ class _Ship(ObjectTrackingMixin, BeaconLineMixin, RadarCompassMixin):
     def _is_in_game_cockpit(self):
         return True
 
+    def _is_game_foreground(self):
+        return True
+
     def _destination_subject(self, now):
         from elite_access.runtime.beacon_line import BeaconSubject
         return BeaconSubject(('destination', 'coelho'), 'Coelho Station')
@@ -261,8 +264,10 @@ class Tracking(English):
         ship = _Ship()
         ship._sync_object_keys()
         ship.see(None)
-        ship._sync_object_keys()
-        self.assertTrue(ship.dashboard_gate.status()['object_keys_active'])
+        for seen in (time.monotonic(), time.monotonic() - 60):  # also right after coming back from another window
+            ship._last_surroundings = (AROUND, seen)
+            ship._sync_object_keys()
+            self.assertTrue(ship.dashboard_gate.status()['object_keys_active'])
 
     def test_with_the_beacon_off_it_says_so(self):
         ship = _Ship()
