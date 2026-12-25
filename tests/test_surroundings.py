@@ -238,7 +238,7 @@ class Kinds(unittest.TestCase):
 class GameNames(unittest.TestCase):
     """Names and types behind a contact, laid out as the game's code reads them."""
 
-    LOW, HIGH, FLASH, LIMPET, GOLD, POD, BEACON, DUST = (0xA00000 + i * 0x1000 for i in range(8))
+    LOW, HIGH, FLASH, LIMPET, GOLD, POD, BEACON, DUST, TOURIST = (0xA00000 + i * 0x1000 for i in range(9))
 
     def setUp(self):
         self.memory, self.cache = Memory(), SurroundingsCache()
@@ -259,6 +259,11 @@ class GameNames(unittest.TestCase):
             m.put(0x660000 + i * 0x100 + 0x10, '<B', form)
             self.key(at + 0x3A0, 0x670000 + i * 0x100, key)
         self.key(0x640080 + 0x270, 0x680000, b'NavBeacon_Target')
+        m.components(RECIPE['items'], 0x6C0000, [self.TOURIST, self.BEACON])
+        for i, symbol in enumerate((b'touristbeacon', b'navbeacon')):
+            m.add(0x6D0000 + i * 0x100, 0x10)
+            m.put(0x6C0080 + i * RECIPE['items'][1] + 0x70, '<Q', 0x6D0000 + i * 0x100)
+            self.key(0x6D0000 + i * 0x100 + 8, 0x6E0000 + i * 0x100, symbol)
 
     def definition(self, component, at, size):
         self.memory.add(at, size)
@@ -314,6 +319,9 @@ class GameNames(unittest.TestCase):
         self.memory.put(0x610080 + 0x38, '<Q', 0)  # the limpet is gone, and a ship has its address
         self.assertEqual(self.look(self.LIMPET, flags=0x81, now=20.0)[0].model, 'Adder')
         self.assertEqual([o.model for o in self.look(self.FLASH, now=30.0)], [None])
+
+    def test_an_item_gives_the_name_when_nothing_else_does(self):
+        self.assertEqual([o.name_key for o in self.look(self.TOURIST, self.BEACON)], ['touristbeacon_name', 'NavBeacon_Target'])
 
     def test_a_ship_keeps_its_own_name(self):
         self.assertIsNone(self.look(self.BEACON, flags=0x81)[0].name_key)

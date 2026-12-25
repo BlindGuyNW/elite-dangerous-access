@@ -7,6 +7,8 @@ Read-only, and only on builds whose places are known. Everything was found on 4.
   display called one of them "High Energy FSD Wake" on that day.
 - A wake's +0x50 leads to its definition. The number at +0x30 there is 1 for high energy and 0 for low, and +0x18 is empty for the
   flash of an arriving ship. A limpet has its type at +0x478.
+- ``ItemHolder`` +0x70 leads to an item, and +0x8 there to its symbol, such as "navbeacon". Its name stands in the game's texts under
+  "navbeacon_name". The nav beacon in Matet had one, and so does every ship ("sidewinder").
 - The other names come from the game's code, in the function at RVA 0x46EE1B0 that names every target, and nobody has met them yet.
   ``TargetData`` +0x270 and ``CargoCanister`` +0x3A0 lead to the key of a text. Its length is at +0x0 and its letters start at +0x14.
   A canister whose definition, at +0x50, has a 3 at +0x10 is called by its contents alone.
@@ -44,6 +46,7 @@ KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
             'material': (0x604E070, 0x3E0),
         },
         'named': (0x6098F20, 0x320),
+        'items': (0x603F910, 0x88),
         'rock_type': 0x55F3788,
         'body_type': 0x5180B48,
     },
@@ -209,13 +212,17 @@ def _follow(session: Any, row: Row, offset: int) -> int:
 
 def _key(session: Any, row: Row, offset: int) -> str:
     """The key of a text that a component points to."""
-    link = _follow(session, row, offset)
+    return _letters(session, row[1] + offset, _follow(session, row, offset))
+
+
+def _letters(session: Any, slot: int, link: int) -> str:
+    """One of the game's texts. ``slot`` holds its address ``link``."""
     if not link:
         return ''
-    length = struct.unpack('<Q', session.read(link, 8, row[1] + offset, link, 8))[0]
+    length = struct.unpack('<Q', session.read(link, 8, slot, link, 8))[0]
     if not 0 < length <= _LONGEST_KEY:
         return ''
-    raw = session.read(link + 0x14, length, row[1] + offset, link, 0x14 + length)
+    raw = session.read(link + 0x14, length, slot, link, 0x14 + length)
     return raw.split(b'\0')[0].decode('utf-8', 'ignore').strip()
 
 
@@ -230,7 +237,7 @@ def _each(session: Any, rows: list[Row], read_one: Callable[[Row], Any]) -> dict
 def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cache: SurroundingsCache) -> None:
     """Which kind of wake or limpet something is, and the keys of names. These are extras, so they are read apart from the kinds."""
     kinds = recipe['kinds']
-    places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], 'named': recipe['named']}
+    places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], 'named': recipe['named'], 'items': recipe['items']}
     rows = _packet(session, lambda: {n: [r for r in _entries(session, place) if r[0] in entities] for n, place in places.items()})
     if rows is None:  # what was read before still holds, except for what is gone
         cache.types = {e: t for e, t in cache.types.items() if e in entities}
@@ -251,12 +258,18 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
         key = _key(session, row, 0x270)
         return (key, False) if key else None
 
+    def item(row: Row) -> tuple[str, bool] | None:
+        thing = _follow(session, row, 0x70)
+        symbol = _letters(session, thing + 8, _pointer(session.read(thing + 8, 8, row[1] + 0x70, thing, 0x10))) if thing else ''
+        return (f'{symbol}_name', False) if symbol else None
+
     def canister(row: Row) -> tuple[str, bool] | None:
         key, definition = _key(session, row, 0x3A0), _follow(session, row, 0x50)
         alone = bool(definition) and session.read(definition + 0x10, 1, row[1] + 0x50, definition, 0x11)[0] == _OWN_NAME
         return (key, alone) if key else None
     cache.types = {**_each(session, rows[WAKE], wake), **_each(session, rows[LIMPET], limpet)}
-    cache.names = {**_each(session, rows['named'], target), **_each(session, rows[CARGO], canister)}
+    # The game asks for the name of a target first, and for that of an item last.
+    cache.names = {**_each(session, rows['items'], item), **_each(session, rows['named'], target), **_each(session, rows[CARGO], canister)}
 
 
 def _text_for(o: SpaceObject, look_up: Callable[[str], str | None]) -> str | None:
