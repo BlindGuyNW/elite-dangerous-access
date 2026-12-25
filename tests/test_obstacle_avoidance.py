@@ -271,6 +271,45 @@ class ObstacleAvoidanceTests(unittest.TestCase):
         worker._poll_ship_computer_monitor()
         self.assertEqual(len(delivered), 1)
 
+    def test_no_steer_away_tick_for_an_obstacle_without_a_hum(self) -> None:
+        # A tracked rock has no hum, because the pilot wants to go there. The double tick then came in its place and
+        # pulled away from the beacon. The owner had taken that sound out on 2026-12-23.
+        import queue
+        import threading
+        from types import SimpleNamespace
+        from elite_access.accessibility import AccessibilityEngine
+        from elite_access.runtime import ProductWorker
+
+        def fly(direction: str, hum_error: str | None = None) -> tuple[list[int], list[str]]:
+            ticks: list[int] = []
+            worker = ProductWorker.__new__(ProductWorker)
+            worker.stop, worker.state = threading.Event(), {'game': {'pid': 12345}}
+            worker.engine = AccessibilityEngine()
+            worker.controller = worker.dashboard_gate = None
+            worker.input_observer = SimpleNamespace(gate=SimpleNamespace(is_foreground_active=lambda: True))
+            worker.proximity_beacon = SimpleNamespace(
+                enabled=True, status=lambda: {},
+                update_obstacle_evasion=lambda *, impact_state, **_kw: ticks.append(impact_state) or impact_state > 0)
+            worker.collider_soundscape = SimpleNamespace(enabled=True, status=lambda: {'backend_error': hum_error})
+            worker._evaluate_enhanced_beacon = lambda **_kw: SimpleNamespace(colliders=())
+            worker._proximity_audio_enabled, worker._proximity_error_announced = True, False
+            worker.obstacle_advisor = ObstacleAvoidanceAdvisor()
+            worker.trajectory_recorder = FlightTrajectoryRecorder()
+            worker._collision_samples = queue.SimpleQueue()
+            said: list[str] = []
+            worker.deliver = lambda msgs: said.extend(m.text for m in msgs)
+            worker.record = lambda *_a: None
+            snap = _FakeCollisionSnap(impact_state=1, impact_distance_m=100.0, escape_direction_code=direction)
+            snap.to_record = lambda: {}
+            worker._collision_samples.put(snap)
+            worker._poll_collision_monitor()
+            return ticks, said
+
+        i18n.set_language('en')
+        self.assertEqual(fly('up'), ([0], ['Obstacle ahead, evade up']))
+        self.assertEqual(fly('up', hum_error='no sound'), ([0], ['Obstacle ahead, 100 meters, evade up']))
+        self.assertEqual(fly('reverse'), ([1], ['Reverse throttle']))  # the thumps for a wall straight ahead stay
+
 
 if __name__ == '__main__':
     unittest.main()

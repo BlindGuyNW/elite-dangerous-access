@@ -421,10 +421,30 @@ class SpeedLookaheadAndRouterTests(unittest.TestCase):
         self.assertEqual(len(sol.colliders), 1)
         self.assertEqual(sol.colliders[0].kind, 'normal_obstacle')
         self.assertLess(sol.colliders[0].position_unit[0], -0.25)  # Obstacle sound on LEFT!
-        self.assertTrue(sol.detour_active)
-        self.assertGreater(sol.guided_vector[0], 0.25)  # Guide beacon steers RIGHT away from wall!
+        self.assertFalse(sol.detour_active)
+        self.assertEqual(sol.guided_vector, (0.0, 1.0, 0.0))  # the beacon stays on the destination
         self.assertLess(sol.beacon_duck_scale, 0.65)
         self.assertGreaterEqual(sol.beacon_duck_scale, MIN_BEACON_DUCK_SCALE)
+
+    def test_something_near_never_moves_the_beacon_in_normal_space(self):
+        # Heard on 2026-12-24 in a ring: "Obstacle detour, Turn right 21 degrees, up 36 degrees" with the station straight
+        # ahead. The game had only said that something is near, so the direction was made up.
+        dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1,
+            vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+            off_axis_deg=0.0, aligned=True, validated=True,
+        )
+        router = EnhancedBeaconRouter()
+        for step, (impact, near) in enumerate(((0, 1), (0, 2), (1, 2), (2, 2), (0, 0), (0, 0), (0, 0))):
+            col = CollisionSpatialSnapshot(
+                ship_position=(0.0, 0.0, 0.0), ship_right=(1.0, 0.0, 0.0), ship_up=(0.0, 1.0, 0.0),
+                ship_forward=(0.0, 0.0, 1.0), impact_state=impact, proximity_state=near,
+            )
+            sol = router.evaluate(dest, collision_snap=col, supercruise=False, speed_text='221 m/s', now_mono=40.0 + step)
+            with self.subTest(impact=impact, near=near):
+                self.assertEqual(bool(sol.colliders), bool(impact or near))  # the hum stays
+                self.assertFalse(sol.detour_active or sol.detour_entered or sol.path_just_cleared)
+                self.assertIs(sol.guided_snapshot, dest)
 
 
 class SoundscapeEngineAndDuckingTests(unittest.TestCase):

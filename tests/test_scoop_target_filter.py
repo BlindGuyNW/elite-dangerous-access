@@ -1,4 +1,4 @@
-"""The canister being scooped must never raise an obstacle warning or a detour."""
+"""The canister being scooped must never raise an obstacle warning, a hum or a detour."""
 from __future__ import annotations
 
 import math
@@ -130,15 +130,16 @@ class ScoopApproachTests(unittest.TestCase):
         for col, cmp_snap in ((PROX, _canister('48m')), (AHEAD_155, _canister('161m'))):
             with self.subTest(distance=cmp_snap.target_distance):
                 before = EnhancedBeaconRouter().evaluate(cmp_snap, collision_snap=col, speed_text='20', now_mono=1.0)
-                self.assertTrue(before.detour_active)
+                self.assertTrue(before.colliders)  # the hum
+                self.assertFalse(before.detour_active)
                 after = EnhancedBeaconRouter().evaluate(
                     cmp_snap, collision_snap=without_scoop_target(col, cmp_snap), speed_text='20', now_mono=1.0)
-                self.assertFalse(after.detour_active)
+                self.assertFalse(after.colliders or after.detour_active)
                 self.assertIs(after.guided_snapshot, cmp_snap)
 
     def test_live_beacon_update_uses_the_filter(self):
         stored = _canister('48m')
-        for name, cmp_snap, age, detour in (
+        for name, cmp_snap, age, hum in (
             ('canister', _canister('48m'), 0.0, False),
             ('ordinary destination', _canister('48m', source='compass'), 0.0, True),
             ('stored canister, fresh', None, 0.1, False),
@@ -170,7 +171,8 @@ class ScoopApproachTests(unittest.TestCase):
                     'post_jump_active': False,
                 }
                 sol = worker._evaluate_enhanced_beacon(compass_snap=cmp_snap, enqueue_speech=False, from_callback=True)
-                self.assertEqual(sol.detour_active, detour)
+                self.assertEqual(bool(sol.colliders), hum)
+                self.assertFalse(sol.detour_active)
 
     def _spoken(self, col, cmp_snap, *, scoop=True, age=0.0):
         worker = object.__new__(ProductWorker)
