@@ -13,6 +13,7 @@ from ..horizon_beacon import HorizonAudioBeacon
 from ..i18n import pick, t
 from ..line_reader import LineReader
 from ..ui import UIProvider
+from .monitors_flight import WARNING_FROM
 from .object_tracking import OBJECT_TOPICS
 
 
@@ -105,6 +106,8 @@ class HotkeysMixin:
             safe_disengage_ready=bool(sol is not None and getattr(sol, 'safe_disengage_ready', False)),
             lock_key_hint=lock_hint,
         )
+        if display_snap is None and isinstance(self.provider, UIProvider) and self._read_valid_state('context.vehicle') == 'ship':  # without a destination there is a reading that says so
+            text = pick('나침반을 지금 읽을 수 없습니다', "The compass can't be read right now")
         if callable(getattr(self, '_note_turn_countdown_manual_read', None)):
             self._note_turn_countdown_manual_read()
         msg = self.engine.make_message(text, 55, f'hud:compass_angle:{time.monotonic_ns()}', scope='hud_query')
@@ -322,6 +325,30 @@ class HotkeysMixin:
         self.deliver([msg])
         self.record('system', 'route_status_read', {'text': text})
 
+    def _apply_ship_messages(self, snap) -> None:
+        """Take in a reading made for a key. The monitor counts its warnings as said, so say the urgent ones."""
+        settle = getattr(self, 'alarm_settle', None)
+        if settle is not None:
+            snap = settle.apply(snap, time.monotonic())
+        self._last_generic_hud_message = getattr(snap, 'generic_message', None)
+        docked_now = self._read_valid_state('vehicle.docked') is True
+        verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
+        alerts = self.ship_computer_monitor.update(
+            snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
+            suppress_flight_alarms=self._flight_alarms_off(),
+        )
+        by_computer = bool(getattr(self, '_docking_computer_active', False))
+        urgent = sorted((a for a in alerts or () if a[1] >= WARNING_FROM and not (by_computer and a[2] == 'sc:proximity')), key=lambda a: -a[1])
+        if urgent:
+            text = '. '.join(dict.fromkeys(a[0] for a in urgent))
+            self.deliver([self.engine.make_message(text, urgent[0][1], f'{urgent[0][2]}:{time.monotonic_ns()}', scope='status')])
+
+    def _ship_messages_unread(self, snap, had_queued: bool) -> bool:
+        """Whether the answer would rest on nothing read in the last seconds."""
+        return bool(snap is None and not had_queued and isinstance(self.provider, UIProvider)
+                    and self._read_valid_state('context.vehicle') == 'ship'
+                    and self.provider.latest_ship_computer_snapshot(max_age_s=2.5) is None)
+
     def _handle_ship_messages_hotkey(self):
         if self._hotkey_out_of_game_blocked():
             return
@@ -335,13 +362,8 @@ class HotkeysMixin:
         self._poll_ship_computer_monitor(suppress_speech=True)
         # If periodic monitoring was paused (e.g. from a panel), apply the fresh on-demand snapshot once.
         if snap is not None and not had_queued and not self._sc_monitor_active:
-            self._last_generic_hud_message = getattr(snap, 'generic_message', None)
-            docked_now = self._read_valid_state('vehicle.docked') is True
-            verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
-            self.ship_computer_monitor.update(
-                snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
-            )
-        text = self.ship_computer_monitor.format_recent_summary()
+            self._apply_ship_messages(snap)
+        text = self.ship_computer_monitor.format_recent_summary(unread=self._ship_messages_unread(snap, had_queued))
         msg = self.engine.make_message(text, 55, f'hud:ship_messages:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])
         self.record('system', 'ship_computer_messages_read', {
@@ -361,13 +383,9 @@ class HotkeysMixin:
         had_queued = not self._ship_computer_samples.empty()
         self._poll_ship_computer_monitor(suppress_speech=True)
         if snap is not None and not had_queued and not self._sc_monitor_active:
-            self._last_generic_hud_message = getattr(snap, 'generic_message', None)
-            docked_now = self._read_valid_state('vehicle.docked') is True
-            verbosity = getattr(self.controller, 'verbosity', 'normal') if self.controller is not None else 'normal'
-            self.ship_computer_monitor.update(
-                snap, docked=docked_now, verbosity=verbosity, suppress_safe_disengage=True,
-            )
-        text = self.ship_computer_monitor.format_objectives_summary(snapshot=snap)
+            self._apply_ship_messages(snap)
+        text = self.ship_computer_monitor.format_objectives_summary(
+            snapshot=snap, unread=self._ship_messages_unread(snap, had_queued))
         msg = self.engine.make_message(text, 55, f'hud:objectives:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])
         self.record('system', 'objectives_read', {
@@ -503,6 +521,7 @@ class HotkeysMixin:
         supercruise_now = _val('flight.supercruise') is True
         pad_snap = None
         hud_snap = None
+        pad_unread = False
 
         # Fast-path states where a station docking pad alignment hologram cannot be active:
         # avoids triggering a cold DockingHudCtrl vtable scan (>600ms) + Scaleform HUD wait (>500ms).
@@ -531,6 +550,7 @@ class HotkeysMixin:
                         return
                     if pad_snap is None:
                         pad_snap = self.provider.latest_docking_snapshot(max_age_s=2.0)
+                    pad_unread = pad_snap is None
                     hud_snap = self.provider.request_hud_snapshot(topic='docking', timeout=0.5)
                     if not self._refresh_owner_after_blocking_call():
                         return
@@ -565,6 +585,7 @@ class HotkeysMixin:
                 landing_gear=landing_gear_now,
                 pad_number=self._docking_pad_number,
                 bindings=self.bindings,
+                unread=pad_unread,
             )
         msg = self.engine.make_message(text, 55, f'hud:docking_status:{time.monotonic_ns()}', scope='hud_query')
         self.deliver([msg])
@@ -597,6 +618,7 @@ class HotkeysMixin:
                 body_is_planet=near_planet_rad,
                 target_name=hud_tname,
                 target_distance=hud_tdist,
+                unread=bool(getattr(self, '_radar_monitor_active', False)),  # it rests in panels, when docked and outside the ship
             )
             if star_adv is not None
             else pick('현재 3D 레이더가 비활성 상태입니다', '3D radar is currently inactive')

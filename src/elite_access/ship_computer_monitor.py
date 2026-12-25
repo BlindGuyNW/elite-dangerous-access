@@ -587,6 +587,7 @@ class ShipComputerMonitor:
         *,
         snapshot: Any = None,
         now_mono: float | None = None,
+        unread: bool = False,
     ) -> str:
         """Format live objectives, headlocked tutorial prompt, and Training checklist (Left Alt + O)."""
         objs = self._active_objectives
@@ -622,6 +623,8 @@ class ShipComputerMonitor:
             ))
         if cinfo:
             parts.append(cinfo)
+        if not parts and unread:
+            return pick('목표를 지금 읽을 수 없습니다', "Objectives can't be read right now")
         if not parts:
             return pick(
                 '현재 진행 중인 목표나 튜토리얼 안내가 없습니다',
@@ -643,7 +646,7 @@ class ShipComputerMonitor:
         items = list(self._history)
         return tuple(items[-max(1, int(limit)):])
 
-    def format_recent_summary(self, *, limit: int = 4) -> str:
+    def format_recent_summary(self, *, limit: int = 4, unread: bool = False) -> str:
         parts: list[str] = []
         faults = self.runtime_module_faults()
         if faults:
@@ -659,6 +662,8 @@ class ShipComputerMonitor:
                 'Recent ship messages: {msgs}',
                 msgs=' / '.join(reversed(msgs)),
             ))
+        if not parts and unread:
+            return pick('함선 컴퓨터 메시지를 지금 읽을 수 없습니다', "Ship computer messages can't be read right now")
         if not parts:
             return pick(
                 '최근 함선 컴퓨터 메시지나 실시간 모듈 이상이 없습니다',

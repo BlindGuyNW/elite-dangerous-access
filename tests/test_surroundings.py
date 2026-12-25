@@ -217,6 +217,11 @@ class Kinds(unittest.TestCase):
         self.assertEqual([(o.kind, o.model) for o in found], [
             ('ship', 'Hauler'), ('wake', None), ('chunk', 'Samarium, Lepidolite'), ('station', None), ('unknown', None)])
 
+    def test_a_contact_without_a_place_is_not_called_a_wake(self):
+        lost = SensorContact(2, 0x10, 200.0, False, False, unit_xyz=None, entity=WAKE)
+        found = read_surroundings(self.memory, scanner(lost), build_id=BUILD, cache=self.cache, now=10.0)
+        self.assertEqual(found[0].kind, 'unknown')
+
     def test_the_key_stays_when_the_kind_is_learned_later(self):
         contacts = scanner(contact(3, 0x10, 300.0, CHUNK))
         first = read_surroundings(self.memory, contacts, build_id=BUILD, cache=SurroundingsCache(kinds_at=9.9), now=10.0)

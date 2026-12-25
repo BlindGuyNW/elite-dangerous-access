@@ -352,8 +352,8 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
             kind = SHIP
         elif c.flags & FLAG_STATION:
             kind = STATION
-        else:  # a wake stays where it is and is in none of the lists
-            kind = cache.kinds.get(c.entity) or (UNKNOWN if c.is_dynamic or not c.entity else WAKE)
+        else:  # a wake stays where it is and is in none of the lists. Without a place nobody knows whether it stays.
+            kind = cache.kinds.get(c.entity) or (UNKNOWN if c.is_dynamic or not c.entity or c.unit_xyz is None else WAKE)
         out.append(SpaceObject(
             key=('contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
             model=cache.models.get(c.entity), police=c.entity in cache.police, affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked))

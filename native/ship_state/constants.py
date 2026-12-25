@@ -279,6 +279,10 @@ _INFO_BRIDGE_VT_BY_BUILD = {
     'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x56A1730,
 }
 _INFO_CTRL_READ_SIZE = 0x1F0
+# The controller of the cockpit in use lies 0x1890 behind that cockpit's HUD, and the next cockpit 0x6170 further on.
+# A cockpit that is no longer in use keeps its last warnings, so anything farther away than this is not ours.
+# Seen in the owner's recordings of 4.5.0.2. The other builds take the first controller, as before.
+_INFO_NEAR_HUD_BY_BUILD = {'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x3000}
 _INFO_BRIDGE_PTR_OFF = 0x158
 _INFO_BRIDGE_RES_PTR_OFF = 0x08
 _INFO_NAV_ALERT_OFF = 0x160

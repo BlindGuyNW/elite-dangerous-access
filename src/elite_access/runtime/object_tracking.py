@@ -114,6 +114,7 @@ class ObjectTrackingMixin:
         name = tracked_name(chosen)
         self._tracked_object = Tracked(chosen.key, name, self._game_target(objects))
         self._tracked_seen, self._tracked_missing_since = (chosen, time.monotonic()), None
+        self._scanner_unread_since, self._scanner_unread_said = None, False
         self._point_beacon_afresh()
         subject = t('추적 중인 {name}', 'tracked {name}', name=name)
         beacon = getattr(self, 'spatial_beacon', None)
@@ -162,15 +163,37 @@ class ObjectTrackingMixin:
                     self._tracked_seen, self._tracked_missing_since = (found, now), None
                 elif getattr(self, '_tracked_missing_since', None) is None:
                     self._tracked_missing_since = now
-            else:  # nothing was read, as while another window is in front, so nobody knows whether it is gone
+            else:  # nothing was read, so nobody knows whether it is gone
                 self._tracked_missing_since = None
             missing = getattr(self, '_tracked_missing_since', None)
             if missing is not None and now - missing >= LOST_S:
                 why, text = 'lost', t('추적하던 {name} 사라짐', 'Tracked {name} lost', name=tracked.name)
+            self._note_unreadable_scanner(tracked, objects is not None, now)
         if why:
             text = self._end_tracking(text)
             self.deliver([self.engine.make_message(text, 60, 'beacon:tracking', scope='status')])
             self.record('system', 'tracking_ended', {'why': why, 'name': tracked.name, 'text': text})
+
+    def _note_unreadable_scanner(self, tracked: Tracked, readable: bool, now: float) -> None:
+        """Say once why the beacon went quiet. Behind another window or a panel that is normal, so nothing is said there."""
+        in_cockpit = (self._is_game_foreground() and self._read_valid_state('navigation.gui_focus') in (None, 0)
+                      and not getattr(getattr(self, 'dashboard_gate', None), 'is_open', False))
+        if readable or not in_cockpit:
+            self._scanner_unread_since = None
+            if readable:
+                self._scanner_unread_said = False
+            return
+        if getattr(self, '_scanner_unread_since', None) is None:
+            self._scanner_unread_since = now
+        if now - self._scanner_unread_since < LOST_S or getattr(self, '_scanner_unread_said', False):
+            return
+        if not getattr(getattr(self, 'spatial_beacon', None), 'enabled', False):
+            return
+        self._scanner_unread_said = True
+        self._beacon_line_monitor().reset()  # so that its own line says when the beacon is back
+        text = t('스캐너 정보 없음, 추적 중인 {name}의 비콘 멈춤', 'No scanner reading, beacon for the tracked {name} paused', name=tracked.name)
+        self.deliver([self.engine.make_message(text, 60, 'beacon:tracking', scope='status')])
+        self.record('system', 'tracking_paused', {'name': tracked.name, 'text': text})
 
     def _without_tracked_obstacle(self, collision: Any) -> Any:
         """The collision reading without the tracked object itself, so that the beacon does not lead around where the pilot wants to go.
@@ -198,13 +221,18 @@ class ObjectTrackingMixin:
         tracked, seen = getattr(self, '_tracked_object', None), getattr(self, '_tracked_seen', None)
         if tracked is None or seen is None:
             return None
-        found = next((o for o in self._objects_around() or () if o.key == tracked.key and o.unit_ruf is not None), seen[0])
+        objects = self._objects_around()
+        found = next((o for o in objects or () if o.key == tracked.key and o.unit_ruf is not None), None)
+        # An object that is not in the list right now keeps its place for a moment, but not across a long gap.
+        known = found is not None or (objects is not None and time.monotonic() - seen[1] < LOST_S)
+        found = found or seen[0]
         from native.radar_bridge import radar_local_to_compass_vector
         from native.scaleform.models import CompassSnapshot
         right, up, forward = found.unit_ruf
         vector, azimuth, elevation, off_axis, in_front, aligned = radar_local_to_compass_vector(right, up, forward)
         return CompassSnapshot(
-            active=True, in_front=in_front, prev_dir=1 if in_front else 3, raw_x=round(right * 1000), raw_y=round(up * 1000),
+            # The last direction is wrong as soon as the ship turns. Without a reading the beacon is quiet, and not on something else.
+            active=known, in_front=in_front, prev_dir=1 if in_front else 3, raw_x=round(right * 1000), raw_y=round(up * 1000),
             vector=vector, azimuth_deg=azimuth, elevation_deg=elevation, off_axis_deg=off_axis, aligned=aligned, validated=True,
             source='tracked', target_name=tracked.name[:1].upper() + tracked.name[1:],
             target_distance=format_radar_distance(found.distance_m) or None)

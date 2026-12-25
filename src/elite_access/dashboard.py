@@ -1398,7 +1398,14 @@ class ShipDashboard:
             cargo_detail = None
             if cargo_snap and isinstance(cargo_snap.get('Inventory'), list):
                 inv = [i for i in cargo_snap['Inventory'] if isinstance(i, dict) and i.get('Count', 0) > 0]
-                if inv:
+                if cargo_snap.get('ListUnread') and cargo_snap.get('Count', 0) > 0:
+                    cargo_text = t(  # there is cargo, but what it is could not be read
+                        '{mass} / 최대 {cap}, 화물 목록을 지금 읽을 수 없음',
+                        "{mass} / {cap} max, the list can't be read right now",
+                        mass=mass,
+                        cap=cap,
+                    )
+                elif inv:
                     cargo_detail = ', '.join(
                         f"{i.get('Name_Localised') or i.get('Name', '?')} {format_tons(i['Count'])}"
                         + (pick(' (도난)', ' (stolen)') if i.get('Stolen') else '')

@@ -13,11 +13,22 @@ from ..planetary_monitor import CRITICAL
 from ..proximity_beacon import ProximityAudioBeacon
 from ..ui import UIProvider
 
+WARNING_FROM = 75  # our own choice: "Slow down" and everything more urgent
+
 
 class FlightMonitorsMixin:
     """Mixin polling ShipComputerMonitor, FlightStateMonitor, and AttitudeSpeechMonitor."""
 
+    def _flight_alarms_off(self) -> bool:
+        """Impact and proximity alarms count only in the ship, in flight, once the game has settled."""
+        return bool(
+            getattr(self, '_awaiting_cockpit_location', False)
+            or self._read_valid_state('context.vehicle') != 'ship'
+            or self._read_valid_state('vehicle.docked') is not False
+        )
+
     def _poll_ship_computer_monitor(self, *, suppress_speech: bool = False):
+        """``suppress_speech`` is for the keys that read the messages out. A warning is spoken all the same."""
         if self.engine is None or self._ship_computer_samples.empty():
             return
 
@@ -25,16 +36,9 @@ class FlightMonitorsMixin:
 
         docked_val = _val('vehicle.docked')
         docked_now = docked_val is True
-        vehicle_now = _val('context.vehicle')
-        awaiting_cockpit = bool(getattr(self, '_awaiting_cockpit_location', False))
         # Suppress transient/uninitialized flight impact & proximity alarms while docked,
         # during Main Menu -> Solo Play loading, or before post-LoadGame Location + Status settle.
-        suppress_flight_alarms = bool(
-            docked_now
-            or awaiting_cockpit
-            or vehicle_now != 'ship'
-            or docked_val is not False
-        )
+        suppress_flight_alarms = self._flight_alarms_off()
         supercruise_now = _val('flight.supercruise') is True
         gui_focus_now = _val('navigation.gui_focus')
         dash_open_now = bool(self.dashboard_gate is not None and self.dashboard_gate.is_open)
@@ -131,7 +135,9 @@ class FlightMonitorsMixin:
         if prox_after != prox_before:
             self._sync_dashboard_context()
 
-        if batched_alerts and not suppress_speech:
+        if suppress_speech:  # the monitor counts them as said from now on, so a dropped warning would never come
+            batched_alerts = [a for a in batched_alerts if a[1] >= WARNING_FROM]
+        if batched_alerts:
             # Merge multiple alerts from the same poll into one message sorted by priority descending
             # so a second priority>=80 alert never interrupts and silences a higher-priority alert.
             # Coalesce redundant heat/fuel_main items per individual alert BEFORE combining so
