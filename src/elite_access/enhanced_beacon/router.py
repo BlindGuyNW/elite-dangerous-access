@@ -42,6 +42,11 @@ class EnhancedBeaconRouter:
         self._last_compass_key: tuple[str, str] | None = None
         self._star_latched: bool = False
 
+    @property
+    def leading_around(self) -> bool:
+        """Whether a way around a star or planet is under way, also while the end of it is not certain yet."""
+        return self._detour_active
+
     def release_planet(self) -> None:
         """Forget a way around a planet without a "path clear", because the planet guide takes over."""
         if self._detour_kind == 'planet_body':

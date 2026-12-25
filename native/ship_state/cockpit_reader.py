@@ -29,7 +29,7 @@ from .constants import (
     _INFO_MSG_LIST_HEAD_OFF,
     _INFO_MSG_MAX_PENDING,
     _INFO_NAV_ALERT_OFF,
-    _INFO_NEAR_HUD,
+    _INFO_NEAR_HUD_BY_BUILD,
     _INFO_PROX_ALERT_OFF,
     _INFO_TORPEDO_ALERT_OFF,
     _LTS_LOCKED_ID_OFF,
@@ -249,8 +249,10 @@ class CockpitTelemetryMixin:
             cd_sp, cd_slab = resolved_slabs['CockpitDataComponent']
             expected_info_vt = mb + info_vt_rva
 
+            near_hud = _INFO_NEAR_HUD_BY_BUILD.get(str(build_id))
+
             def in_use(va: int) -> bool:
-                return not hud_va or abs(va - hud_va) <= _INFO_NEAR_HUD
+                return near_hud is None or not hud_va or abs(va - hud_va) <= near_hud
 
             info_va = 0
             info_buf: bytes | None = None

@@ -216,6 +216,9 @@ class CombatPhase1AwarenessTests(unittest.TestCase):
             w._ship_computer_samples.put(SimpleNamespace())
             w._poll_ship_computer_monitor(suppress_speech=True)
             self.assertEqual([d[0] for d in w.delivered], ['Incoming missile warning'])
+            w.delivered.clear()
+            w._apply_ship_messages(SimpleNamespace())  # the same with a panel open, when nothing waits
+            self.assertEqual([d[0] for d in w.delivered], ['Incoming missile warning'])
         w.ship_computer_monitor.update.return_value = [('No hostiles in range', 50, 'sc:log')]
 
         # Non-ship blips (white canister / unresolved signature) must NOT trigger ship-cycle coaching.

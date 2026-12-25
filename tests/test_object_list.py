@@ -244,6 +244,30 @@ class Tracking(English):
         self.assertTrue(ship.beacon().active)
         self.assertIsNone(ship._beacon_line_monitor().said)  # so "Beacon on tracked Eagle" comes again
 
+    def test_after_a_long_gap_a_missing_object_does_not_bring_its_old_direction_back(self):
+        ship = self.tracking_the_eagle()
+        ship._tracked_seen = (ship._tracked_seen[0], time.monotonic() - 60.0)
+        ship.see((ROCK,))
+        self.assertFalse(ship.beacon().active)
+        ship.see(AROUND)
+        self.assertTrue(ship.beacon().active)
+
+    def test_the_direction_key_says_that_the_scanner_is_not_readable(self):
+        from elite_access.enhanced_beacon import format_turn_directive
+        ship = self.tracking_the_eagle()
+        ship.see(None)
+        ship._last_surroundings = None
+        self.assertEqual(format_turn_directive(ship.beacon(), destination_name='Eagle, 1.4 km'), 'No scanner reading')
+
+    def test_switched_on_later_the_beacon_still_says_why_it_is_quiet(self):
+        ship = self.tracking_the_eagle()
+        ship.see(None)
+        ship._last_surroundings = None
+        ship.spatial_beacon.enabled = False
+        self.assertEqual(ship.poll() + ship.poll(LOST_S + 1), [])
+        ship.spatial_beacon.enabled = True
+        self.assertEqual(len(ship.poll(LOST_S + 2)), 1)
+
     def test_an_unreadable_scanner_is_normal_behind_a_panel_or_another_window(self):
         for in_front, panel in ((False, 0), (True, 1)):
             with self.subTest(in_front=in_front):
