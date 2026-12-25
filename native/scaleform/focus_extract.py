@@ -8,6 +8,7 @@ from native.menu_discovery import DiscoveryPacket
 from native.menu_watch_probe import PacketAnchorChanged
 from native.scaleform._i18n import _pick, _t
 from native.scaleform.as3_data import read_control_data_context
+from native.scaleform.companion import resolve_companion_input_context
 from native.scaleform.dom import (
     _TABULAR_CONTAINER_CLASSES, _collect_named_texts,
     _collect_structured_texts, _find_ancestor, _find_icon_labels,
@@ -82,6 +83,8 @@ def _extract_focused_node_hit(
     focused_index: int | None = None,
     ancestors: tuple[tuple[dict, str | None], ...] = (),
     start_node: dict | None = None,
+    focus_locked: bool = False,
+    focus_locked_above: int | None = None,
 ) -> dict[str, Any] | None:
     """Extract formatted texts, context, and control state from an already-focused node."""
     addr = node['address']
@@ -584,8 +587,15 @@ def _extract_focused_node_hit(
     if focused_index is None and ancestors:
         focused_index = _resolve_scrolling_list_index(graph, node, short_cls, ancestors, cache)
 
+    companion_desc, companion_texts = resolve_companion_input_context(
+        graph, node, short_cls, ancestors, cache,
+        focus_locked=focus_locked, focus_locked_above=focus_locked_above,
+    )
+    if companion_desc and not description:
+        description = companion_desc
+
     if (
-        is_text_input or is_wait_state or texts or has_ctrl_fallback
+        is_text_input or is_wait_state or texts or companion_texts or has_ctrl_fallback
         or ds_context or description or short_cls not in ('Box', 'VBox', 'HBox', 'Canvas')
     ):
         if short_cls == 'LocationRow':
@@ -666,8 +676,8 @@ def _extract_focused_node_hit(
             'slot_id': outfitting_slot_id,
             'is_wait_state': is_wait_state,
             'map_focus_meta': map_focus_meta,
-            'companion_texts': (),
-            'focus_locked': False,
+            'companion_texts': companion_texts,
+            'focus_locked': bool(focus_locked),
             'ds_context': ds_context,
             'root_settled': None,
         }
