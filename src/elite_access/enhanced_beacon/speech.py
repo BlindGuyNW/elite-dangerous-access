@@ -85,7 +85,7 @@ def format_turn_directive(
     if (
         snapshot is not None
         and not detour_active
-        and src in ('cargo_scoop', 'location_pointer', 'radar_target', 'radar_contact')
+        and src in ('cargo_scoop', 'location_pointer', 'radar_target', 'radar_contact', 'tracked')
     ):
         from native.scaleform.hud.compass_math import format_compass_direction
 

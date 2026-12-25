@@ -408,6 +408,9 @@ class RadarCompassMixin:
         radar_allowed = bool(allow_radar_fallback or self._is_beacon_tracking_active())
         if not radar_allowed:
             return snapshot
+        tracked = None if for_destination else getattr(self, '_tracked_compass_snapshot', lambda: None)()
+        if tracked is not None:
+            return tracked
 
         flags = getattr(self, '_cached_flight_flags', None)
         if not isinstance(flags, dict):
@@ -580,7 +583,7 @@ class RadarCompassMixin:
             target_is_hostile=target_is_hostile,
             radar_has_hostile=has_hostile,
             radar_has_armed=has_armed,
-            radar_target_is_ship=target_is_ship,
+            radar_target_is_ship=target_is_ship and eff_src != 'tracked',  # the beacon leads elsewhere, so it is no chase
             in_range=gun_locked or bool(flags.get('combat_in_range', False)),
             charging_to_leave=bool(flags.get('fsd_charging', False)),
         )
@@ -667,7 +670,7 @@ class RadarCompassMixin:
         ca = getattr(self, 'compass_align', None)
         if ca is not None:
             # Strict A-option guard: compass_align ONLY runs when the arbiter allows navigation alignment.
-            if decision.allow_compass_align and eff_src not in ('radar_target', 'radar_contact'):
+            if decision.allow_compass_align and eff_src not in ('radar_target', 'radar_contact', 'tracked'):
                 ca.update_compass(effective)
             else:
                 ca.update_compass(None)

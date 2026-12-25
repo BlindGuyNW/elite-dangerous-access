@@ -327,7 +327,7 @@ def format_compass_direction(
 
     source_kind = getattr(snapshot, 'source', 'compass') if snapshot is not None else 'compass'
     prefix = '' if concise or not destination_name else f'{destination_name}, '
-    if not concise and source_kind in ('radar_target', 'radar_contact'):
+    if not concise and source_kind in ('radar_target', 'radar_contact', 'tracked'):
         lbl = (snapshot.target_name or destination_name) if snapshot is not None else destination_name
         if not lbl:
             lbl = _pick('표적', 'Target') if source_kind == 'radar_target' else _pick('미잠금 접촉', 'Unlocked contact')

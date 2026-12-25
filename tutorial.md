@@ -86,6 +86,18 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 15. `Left Alt + F`: Nearest star neutral 3D bearing (matching `Left Alt + G` degrees) with hazard-zone status, heat, fuel, scoopable star class, and active scoop rate.
 16. `Left Alt + E`: Hostile ship count and nearest hostile neutral 3D bearing, distance (`m`/`km` in normal space), closing/opening cue, and lock status (or armed ships separately when no hostiles are present).
 
+### Object List (Normal Space, in the Cockpit)
+The object list has everything a sighted pilot can notice around the ship. That is what the scanner shows, such as ships, stations, wakes, mining chunks and limpets, and the rocks of a ring, which the scanner never shows. It works on game version 4.5.0.2, while no panel is open.
+
+1. `Page Down` and `Page Up`: Next and previous object, nearest first. You hear what it is, how far away it is and roughly where, such as "Large rock, 800 m, ahead, right and above, 2 of 14".
+2. `Ctrl + Page Down` and `Ctrl + Page Up`: Next and previous category. Empty ones are skipped.
+3. `Shift + Page Down` and `Shift + Page Up`: Shorter and longer range, from 1 km to everything.
+4. `Home`: Track the object with the beacon. Press it again on the same object to stop.
+
+The beacon is always on the last thing you picked. Targeting something in the game ends the tracking, and so do charging the Frame Shift Drive and docking. When the tracked object is gone, you hear that it is lost and what the beacon is on now. Tracking does not target anything in the game.
+
+The order stays the same while you step through the list, and is sorted again after 10 seconds without a key. The distance to a rock is an estimate of the distance to its surface. Rocks more than 10 km away are left out. In the cockpit these keys no longer change the range of the scanner display.
+
 ### Reading the Details Pop-Up Line by Line
 Opening an entry in the Navigation list reads its facts and description in full. To hear them again one at a time:
 

@@ -5,7 +5,9 @@ the module size ceiling. Pure read-only, zero OCR, fail-closed on invalid/non-fi
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import math
+import time
 from typing import Any
 
 
@@ -287,4 +289,29 @@ def maybe_enrich_with_sensors(
         return snap
     if sensor_snap is None:
         return snap
-    return enrich_radar_snapshot_with_sensors(snap, sensor_snap)
+    fused = enrich_radar_snapshot_with_sensors(snap, sensor_snap)
+    try:
+        from native.surroundings import SurroundingsCache, read_surroundings
+
+        around = getattr(cache, 'surroundings', None)
+        if not isinstance(around, SurroundingsCache):
+            around = SurroundingsCache()
+            if cache is not None:
+                cache.surroundings = around
+        objects = read_surroundings(
+            session, sensor_snap, build_id=build_id, cache=around, now=time.monotonic(),
+            affiliations=contact_affiliations(fused, sensor_snap))
+    except Exception:  # the object list is an extra, and the radar has to go on without it
+        return fused
+    return fused if objects is None else replace(fused, surroundings=objects)
+
+
+def contact_affiliations(snap: Any, sensor_snap: Any) -> dict[int, str]:
+    """The meaning of a mark's colour for each contact. Mark and contact belong together when their distance and direction agree."""
+    out: dict[int, str] = {}
+    for c in sensor_snap.contacts:
+        for b in snap.blips:
+            if b.distance_m == c.distance_m and b.local_xyz_m == c.local_xyz_m:
+                out[c.handle_obj] = b.affiliation
+                break
+    return out

@@ -1,0 +1,184 @@
+"""The keys of the object list, and tracking one object with the beacon (agreed with the owner, 2026-12-24).
+
+The beacon is on the last thing the pilot picked. Tracking an object therefore moves it there even when the game has a target, and
+targeting something in the game afterwards ends the tracking. So do a frame shift drive that charges, supercruise and docking.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, is_dataclass, replace
+import math
+import time
+from typing import Any
+
+from ..i18n import pick, t
+from ..object_list import ObjectList, label
+from ..star_avoidance import format_radar_distance
+
+FRESH_S = 2.5
+OWN_SIZE_M = 60.0  # our own choice: a hit this near to a ship, a chunk or a canister is that thing
+ROCK_REACH = 2.0  # our own choice: the box around a rock reaches this much farther than our estimate of its surface
+LOST_S = 4.0  # our own choice: an object that is missing for this long is gone
+
+OBJECT_TOPICS = {
+    'object_next': ('step', 1), 'object_previous': ('step', -1),
+    'object_category_next': ('change_category', 1), 'object_category_previous': ('change_category', -1),
+    'object_range_up': ('change_range', 1), 'object_range_down': ('change_range', -1),
+    'object_track': (None, 0),
+}
+
+
+@dataclass(frozen=True)
+class Tracked:
+    key: tuple
+    name: str
+    target_then: tuple | None  # what the game had targeted at that time
+
+
+def tracked_name(o: Any) -> str:
+    """The name inside a sentence, such as "tracked large rock" but "tracked Eagle"."""
+    if o.kind == 'chunk':
+        return pick('채굴 조각', 'mining chunk')
+    name = label(o)
+    return name if o.kind == 'ship' and o.model else name[:1].lower() + name[1:]
+
+
+class ObjectTrackingMixin:
+    """Belongs to the worker. The provider's thread only reads ``_tracked_object`` through ``_tracked_compass_snapshot``."""
+
+    def _objects_around(self) -> tuple | None:
+        radar = getattr(self, '_latest_radar_snap', None)
+        seen = float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0)
+        found = getattr(radar, 'surroundings', None) if radar is not None else None
+        now = time.monotonic()
+        if found is not None and now - seen <= FRESH_S:
+            self._last_surroundings = (found, seen)
+            return found
+        # One missed reading must not hand the keys back to the game for a moment.
+        last = getattr(self, '_last_surroundings', None)
+        return last[0] if last is not None and now - last[1] <= FRESH_S else None
+
+    def _sync_object_keys(self) -> None:
+        """Claim Page Up, Page Down and Home only in the cockpit, while there is something to read."""
+        gate = getattr(self, 'dashboard_gate', None)
+        if gate is None:
+            return
+        value = self._read_valid_state
+        gate.configure(object_keys_active=bool(
+            self._is_in_game_cockpit() and value('context.vehicle') == 'ship' and value('navigation.gui_focus') in (None, 0)
+            and value('vehicle.docked') is not True and value('vehicle.landed') is not True
+            and self._objects_around() is not None))
+
+    def _handle_object_hotkey(self, topic: str) -> None:
+        objects, now = self._objects_around(), time.monotonic()
+        if self._read_valid_state('flight.supercruise') is True:
+            text = pick('물체 목록은 아직 일반 우주에서만 작동합니다', 'The object list only works in normal space so far')
+        elif objects is None:
+            text = pick('스캐너 정보 없음', 'No scanner reading')
+        else:
+            around = getattr(self, '_object_list', None)
+            if around is None:
+                around = self._object_list = ObjectList()
+            tracked = getattr(self, '_tracked_object', None)
+            action, by = OBJECT_TOPICS[topic]
+            text = (self._toggle_tracking(around.current(objects), objects) if action is None
+                    else getattr(around, action)(objects, by, now, tracked.key if tracked else None))
+        self.deliver([self.engine.make_message(text, 55, f'hud:object_list:{time.monotonic_ns()}', scope='hud_query')])
+        self.record('system', 'object_list', {'topic': topic, 'text': text, 'objects': len(objects or ())})
+
+    def _toggle_tracking(self, chosen: Any, objects: tuple) -> str:
+        tracked = getattr(self, '_tracked_object', None)
+        if tracked is not None and (chosen is None or chosen.key == tracked.key):
+            return self._end_tracking(pick('추적 중지', 'Tracking stopped'))
+        if chosen is None:
+            return pick('선택된 물체 없음. Page Down으로 고르세요', 'Nothing selected. Page Down picks something')
+        if chosen.unit_ruf is None:
+            return t('{name}의 방향을 알 수 없습니다', 'The direction of the {name} is not known', name=tracked_name(chosen))
+        name = tracked_name(chosen)
+        self._tracked_object = Tracked(chosen.key, name, self._game_target(objects))
+        self._tracked_seen = (chosen, time.monotonic())
+        self._point_beacon_afresh()
+        subject = t('추적 중인 {name}', 'tracked {name}', name=name)
+        beacon = getattr(self, 'spatial_beacon', None)
+        if beacon is None or not beacon.enabled:
+            return t('{name} 추적. 비콘이 꺼져 있습니다', 'Tracking {name}. The beacon is off', name=name)
+        from .beacon_line import BeaconSubject
+        self._beacon_line_monitor().mark_said(BeaconSubject(('tracked', chosen.key), subject))
+        return t('비콘: {what}', 'Beacon on {what}', what=subject)
+
+    @staticmethod
+    def _game_target(objects: tuple) -> tuple | None:
+        return next((o.key for o in objects if o.is_target), None)
+
+    def _end_tracking(self, text: str) -> str:
+        """Stop, and add what the beacon is on from now on."""
+        self._tracked_object = self._tracked_seen = None
+        self._point_beacon_afresh()
+        return self._path_clear_with_beacon(text)
+
+    def _point_beacon_afresh(self) -> None:
+        self._latest_raw_compass_snap = self._resolve_live_compass_snapshot(getattr(self, '_last_compass_snap', None))
+
+    def _poll_tracking(self, now: float | None = None) -> None:
+        """End the tracking when the pilot picked something else in the game, leaves, or the object is gone."""
+        tracked = getattr(self, '_tracked_object', None)
+        if tracked is None or self.engine is None:
+            return
+        now = time.monotonic() if now is None else now
+        flags = getattr(self, '_cached_flight_flags', None) or {}
+        why = None
+        if any(flags.get(k) for k in ('fsd_charging', 'fsd_jump', 'supercruise', 'docked', 'landed')) or not self._is_in_game_cockpit():
+            why, text = 'leaving', pick('추적 중지', 'Tracking stopped')
+        else:
+            objects = self._objects_around()
+            if objects is not None:
+                target = self._game_target(objects)
+                if target is None and tracked.target_then is not None:
+                    self._tracked_object = tracked = Tracked(tracked.key, tracked.name, None)
+                elif target is not None and target != tracked.target_then:
+                    self._tracked_object = self._tracked_seen = None  # the beacon's own line says "Beacon on target"
+                    self._point_beacon_afresh()
+                    self.record('system', 'tracking_ended', {'why': 'target', 'name': tracked.name})
+                    return
+                found = next((o for o in objects if o.key == tracked.key), None)
+                if found is not None:
+                    self._tracked_seen = (found, now)
+            if now - self._tracked_seen[1] >= LOST_S:
+                why, text = 'lost', t('추적하던 {name} 사라짐', 'Tracked {name} lost', name=tracked.name)
+        if why:
+            text = self._end_tracking(text)
+            self.deliver([self.engine.make_message(text, 60, 'beacon:tracking', scope='status')])
+            self.record('system', 'tracking_ended', {'why': why, 'name': tracked.name, 'text': text})
+
+    def _without_tracked_obstacle(self, collision: Any) -> Any:
+        """The collision reading without the tracked object itself, so that the beacon does not lead around where the pilot wants to go.
+
+        Only the beacon uses this. The spoken obstacle warning still comes.
+        """
+        tracked, seen = getattr(self, '_tracked_object', None), getattr(self, '_tracked_seen', None)
+        hit = getattr(collision, 'impact_local_ruf', None)
+        if tracked is None or seen is None or hit is None or not is_dataclass(collision):
+            return collision
+        o = next((o for o in self._objects_around() or () if o.key == tracked.key), seen[0])
+        if o.unit_ruf is None or o.kind == 'station':
+            return collision
+        size = o.size_m or 0.0
+        middle = [u * (o.distance_m + size) for u in o.unit_ruf]
+        if math.dist(middle, hit) > max(OWN_SIZE_M, size * ROCK_REACH):
+            return collision
+        return replace(collision, impact_state=0, proximity_state=0)
+
+    def _tracked_compass_snapshot(self) -> Any:
+        """Where the tracked object is, for the beacon. Safe on every thread."""
+        tracked, seen = getattr(self, '_tracked_object', None), getattr(self, '_tracked_seen', None)
+        if tracked is None or seen is None:
+            return None
+        found = next((o for o in self._objects_around() or () if o.key == tracked.key and o.unit_ruf is not None), seen[0])
+        from native.radar_bridge import radar_local_to_compass_vector
+        from native.scaleform.models import CompassSnapshot
+        right, up, forward = found.unit_ruf
+        vector, azimuth, elevation, off_axis, in_front, aligned = radar_local_to_compass_vector(right, up, forward)
+        return CompassSnapshot(
+            active=True, in_front=in_front, prev_dir=1 if in_front else 3, raw_x=round(right * 1000), raw_y=round(up * 1000),
+            vector=vector, azimuth_deg=azimuth, elevation_deg=elevation, off_axis_deg=off_axis, aligned=aligned, validated=True,
+            source='tracked', target_name=tracked.name[:1].upper() + tracked.name[1:],
+            target_distance=format_radar_distance(found.distance_m) or None)

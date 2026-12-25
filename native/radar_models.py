@@ -295,6 +295,7 @@ class RadarSnapshot:
     raw_blip_count: int = 0
     raw_sphere_count: int = 0
     raw_bracket_count: int = 0
+    surroundings: tuple[Any, ...] | None = None  # native.surroundings.SpaceObject, nearest first. None when not read
 
     @property
     def aim_position(self) -> tuple[float, float, float] | None:
@@ -388,8 +389,10 @@ class RadarBridgeCache:
     pid: int | None = None
     creation: str | None = None
     build_id: str | None = None
+    surroundings: Any = None  # native.surroundings.SurroundingsCache
 
     def invalidate(self) -> None:
+        self.surroundings = None
         self.radar_sys_addr = None
         self.last_view_idx = None
         self.last_pair_idx = None
