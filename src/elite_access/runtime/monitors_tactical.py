@@ -11,7 +11,9 @@ from ..combat_arbiter import detect_defense_modules, evaluate_combat_range, reso
 from ..combat_tactical_monitor import _parse_pct
 from ..flight_monitor import parse_normal_space_speed_ms
 from ..proximity_beacon import ProximityAudioBeacon
-from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference
+from ..scoop_target_filter import (
+    COLLECTED_GRACE_S, PROXIMITY_ONLY_MAX_M, ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading, scoop_target_distance_m,
+)
 from ..state_catalog import state_entry_value
 from ..ui import UIProvider
 
@@ -634,8 +636,14 @@ class TacticalMonitorsMixin:
         cmp_is_target = bool(latest_cmp is not None and getattr(latest_cmp, 'source', None) == 'radar_target')
         journal_target_val = _val('target.locked')
         journal_target_active = (journal_target_val is not None)
+        # With the scoop open its panel takes the compass's place, and the canister on it is still the target.
+        scooping = is_scoop_reading(latest_cmp) and bool(getattr(latest_cmp, 'active', False))
+        scoop_m = scoop_target_distance_m(latest_cmp)
+        if scoop_m is not None and scoop_m <= PROXIMITY_ONLY_MAX_M:
+            self._scoop_target_close_at = now_m
         t_locked = bool(
             target_is_ship
+            or scooping
             or (journal_target_val is True)
             or (latest_cmp is not None and getattr(latest_cmp, 'source', None) == 'radar_target')
         )
@@ -732,8 +740,8 @@ class TacticalMonitorsMixin:
             target_off_axis_deg=(getattr(latest_cmp, 'off_axis_deg', None) if t_locked and cmp_is_target else None),
             target_distance_text=t_dist_txt,
             target_aspect_deg=getattr(rad_snap, 'targeted_aspect_deg', None),
-            # While docking, the best speed for turning is of no use.
-            speed_bars=None if docking_now else getattr(hud_snap, 'speed_bars', None),
+            # While docking or scooping, the best speed for turning is of no use.
+            speed_bars=None if docking_now or scooping else getattr(hud_snap, 'speed_bars', None),
             turn_zone=getattr(hud_snap, 'turn_zone', None),
             speed_mps=speed_mps,
             turn_zone_mps=zone_mps,
@@ -755,6 +763,10 @@ class TacticalMonitorsMixin:
             bindings=self.bindings,
             verbosity=verbosity,
         )
+
+        if now_m - getattr(self, '_scoop_target_close_at', -1e9) <= COLLECTED_GRACE_S:
+            # The canister has just been collected, and that is spoken already.
+            res.alerts[:] = [a for a in res.alerts if a[2] != 'combat:target_lost']
 
         combat_audio = getattr(self, 'combat_audio', None)
         if combat_audio is not None and combat_audio.enabled and res.sfx_events:

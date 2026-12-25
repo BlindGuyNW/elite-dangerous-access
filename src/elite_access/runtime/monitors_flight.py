@@ -11,6 +11,7 @@ from ..i18n import pick
 from ..post_jump_avoidance import parse_heat_percent
 from ..planetary_monitor import CRITICAL
 from ..proximity_beacon import ProximityAudioBeacon
+from ..scoop_target_filter import REFERENCE_MAX_AGE_S, ScoopAlarmFilter, fresh_scoop_reference
 from ..ui import UIProvider
 
 WARNING_FROM = 75  # our own choice: "Slow down" and everything more urgent
@@ -26,6 +27,15 @@ class FlightMonitorsMixin:
             or self._read_valid_state('context.vehicle') != 'ship'
             or self._read_valid_state('vehicle.docked') is not False
         )
+
+    def _without_canister_alarms(self, snap):
+        """The ship computer's snapshot without proximity and impact alarms about the canister being scooped."""
+        self._scoop_filter_computer = getattr(self, '_scoop_filter_computer', None) or ScoopAlarmFilter()
+        now = time.monotonic()
+        fresh = now - float(getattr(self, '_latest_collision_snap_mono', 0.0) or 0.0) <= REFERENCE_MAX_AGE_S
+        return self._scoop_filter_computer.apply(
+            snap, getattr(self, '_latest_collision_snap', None) if fresh else None,
+            fresh_scoop_reference(getattr(self, '_latest_scoop_reference', None), now), now)
 
     def _poll_ship_computer_monitor(self, *, suppress_speech: bool = False):
         """``suppress_speech`` is for the keys that read the messages out. A warning is spoken all the same."""
@@ -57,6 +67,7 @@ class FlightMonitorsMixin:
             and is_fg_now
         )
 
+        scoop_open = _val('controls.cargo_scoop') is True and not supercruise_now
         batched_alerts: list[tuple[str, int, str]] = []
         prox_before = self.ship_computer_monitor.proximity_active() or self.ship_computer_monitor.recent_impact()
         latest_prox_level = 0
@@ -71,6 +82,8 @@ class FlightMonitorsMixin:
             settle = getattr(self, 'alarm_settle', None)
             if settle is not None:
                 snap = settle.apply(snap, time.monotonic())
+            if scoop_open:
+                snap = self._without_canister_alarms(snap)
             self._last_generic_hud_message = getattr(snap, 'generic_message', None)
             p_state = getattr(snap, 'proximity_alarm_state', None)
             latest_prox_level = int(p_state) if isinstance(p_state, int) and p_state > 0 else 0
