@@ -461,6 +461,9 @@ class EnhancedBeaconRouter:
             duck_scale = max(MIN_BEACON_DUCK_SCALE, min(1.0, 1.0 - 0.42 * (max_threat ** 0.72)))
 
         primary_pos = colliders[0].position_unit if colliders else None
+        # In normal space the beacon always stays on the target or the destination (decided by the fork's owner, 2026-12-24).
+        # An obstacle has its own hum and spoken warning. Only stars and planets are led around.
+        led_around = [c for c in colliders if c.kind != 'normal_obstacle']
 
         base_goal = dest_vec if dest_vec is not None else (0.0, 1.0, 0.0)
         safe_scooping = is_safe_fuel_scooping(
@@ -476,9 +479,9 @@ class EnhancedBeaconRouter:
             or (scooping and not safe_scooping)
             or (not safe_scooping and _is_finite_number(heat_pct) and float(heat_pct) >= 65.0)
         )
-        has_left_col = any(c.position_unit[0] < -0.18 for c in colliders)
-        has_right_col = any(c.position_unit[0] > 0.18 for c in colliders)
-        straddling_pair = (len(colliders) >= 2 and has_left_col and has_right_col)
+        has_left_col = any(c.position_unit[0] < -0.18 for c in led_around)
+        has_right_col = any(c.position_unit[0] > 0.18 for c in led_around)
+        straddling_pair = (len(led_around) >= 2 and has_left_col and has_right_col)
         thermal_escape_active = False
         repulse_x = 0.0
         repulse_y = 0.0
@@ -487,7 +490,7 @@ class EnhancedBeaconRouter:
         dominant_kind: str | None = None
         dominant_weight = 0.0
 
-        for c_idx, c in enumerate(colliders):
+        for c_idx, c in enumerate(led_around):
             if safe_scooping and c.kind == 'hazard_star':
                 continue
             obs = c.position_unit
@@ -619,7 +622,7 @@ class EnhancedBeaconRouter:
             for _pass in range(2):
                 adj_x, adj_y, adj_z = raw_guided
                 pushed = False
-                for c in colliders:
+                for c in led_around:
                     obs = c.position_unit
                     if c.kind == 'hazard_star' and not straddling_pair:
                         if thermal_escape_active:
@@ -646,11 +649,11 @@ class EnhancedBeaconRouter:
                         adj_x += (tx / tlen) * push_w
                         ty_dir = (ty / tlen) if thermal_escape_active else max(-0.15, (ty / tlen))
                         adj_y += ty_dir * push_w
-                        adj_z += (tz / tlen) * push_w + (0.45 * pen_c if len(colliders) >= 2 else 0.0)
+                        adj_z += (tz / tlen) * push_w + (0.45 * pen_c if len(led_around) >= 2 else 0.0)
                         pushed = True
                 if not pushed:
                     break
-                if base_goal[1] > 0.25 and len(colliders) >= 2 and adj_y < 0.35:
+                if base_goal[1] > 0.25 and len(led_around) >= 2 and adj_y < 0.35:
                     adj_y = 0.35
                 raw_guided = _norm3((adj_x, adj_y, adj_z))
         else:

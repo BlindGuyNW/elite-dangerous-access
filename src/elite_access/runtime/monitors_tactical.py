@@ -93,11 +93,14 @@ class TacticalMonitorsMixin:
                 else None
             )
             collider_snd = getattr(self, 'collider_soundscape', None)
+            hum_works = bool(
+                collider_snd is None  # it starts with the first obstacle
+                or (collider_snd.enabled and not collider_snd.status().get('backend_error'))
+            )
             soundscape_ok = bool(
                 prox_audio_want
                 and collider_snd is not None
-                and collider_snd.enabled
-                and not collider_snd.status().get('backend_error')
+                and hum_works
                 and sol is not None
                 and bool(sol.colliders)
             )
@@ -118,6 +121,13 @@ class TacticalMonitorsMixin:
             )
             if soundscape_ok:
                 evasion_audio_live = True
+                if self.proximity_beacon is not None:
+                    self.proximity_beacon.update_obstacle_evasion(impact_state=0, suppressed=False)
+            elif prox_audio_want and has_evasion_cue and latest_snap.escape_direction_code != 'reverse':
+                # The fork's owner took the double tick that steers away out (2026-12-23). It still came for a tracked
+                # rock or canister, which has no hum, and pulled against the beacon. The warning is spoken, and more often
+                # when the hum doesn't work.
+                evasion_audio_live = hum_works and sol is not None
                 if self.proximity_beacon is not None:
                     self.proximity_beacon.update_obstacle_evasion(impact_state=0, suppressed=False)
             elif prox_audio_want and has_evasion_cue:
