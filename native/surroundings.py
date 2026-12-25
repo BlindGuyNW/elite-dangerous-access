@@ -15,6 +15,7 @@ Read-only, and only on builds whose places are known. Everything was found on 4.
 - The other names come from the game's code, in the function at RVA 0x46EE1B0 that names every target, and nobody has met them yet.
   ``TargetData`` +0x270 and ``CargoCanister`` +0x3A0 lead to the key of a text. Its length is at +0x0 and its letters start at +0x14.
   A canister whose definition, at +0x50, has a 3 at +0x10 is called by its contents alone.
+- ``StationComponent`` +0x390 leads to the name of a station, such as "Coelho Station". It matched the journal at five ports.
 - ``ShipPersonalisationComponent`` +0x2F8 leads to the name of the ship's paint job, text at +0x14, such as "PaintJob_Adder_Default".
 - ``VesselOwnership`` +0xA0 leads to the name of a computer pilot, such as "Joe O'Byrne", and the byte at +0xA9 is 1 then. For a human,
   +0x80 leads to a handle and +0xC8 there to the person, whose ``CharacterComponent`` has the name at +0x1B0 or else at +0x188. The game
@@ -53,6 +54,7 @@ KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
         },
         'named': (0x6098F20, 0x320),
         'items': (0x603F910, 0x88),
+        'stations': (0x6071A60, 0x5D0),
         'owners': (0x6070ED0, 0x188),
         'people': (0x605A300, 0x378),
         'rock_type': 0x55F3788,
@@ -74,7 +76,8 @@ ROCK_BOX_SHARE = 0.55  # our own estimate. Two rocks had their surface at 0.56 a
 FIELD_EVERY_S = 5.0  # how often the whole field is looked through, because the game adds rocks as the ship flies on
 KINDS_EVERY_S = 1.0
 _MOST_BLOCKS, _BLOCK, _ENTRY, _FIRST = 512, 0x2410, 0x90, 0x10
-_MOST_ENTRIES = 256
+_MOST_ENTRIES = 1024  # of one list of components
+_MOST_PARTS = 32  # blocks of one list
 _MOST_IN_ENTRY = 8  # rocks that share an entry
 _READ_ERRORS = (NativeReadError, OSError, RuntimeError, ValueError, KeyError, struct.error)
 
@@ -144,24 +147,34 @@ def _pointer(raw: bytes, at: int = 0) -> int:
     return value if _is_plausible_user_ptr(value) else 0
 
 
-def _entries(session: Any, place: tuple[int, int]) -> list[tuple[int, int, bytes, int, int, int]]:
-    """Each component of a list as entity, address, bytes, and the slot, start and size of its block. Only the first block."""
+def _entries(session: Any, place: tuple[int, int]) -> list[Row]:
+    """Each component of a list as entity, address, bytes, and the slot, start and size of its block.
+
+    A full list goes on in further blocks. The newest one is at +0x40 of the list, and each leads to the one before it at +0x20."""
     list_at, size = place
-    slot = session.module_base + list_at + 0x30
-    block = _pointer(session.module_read(list_at + 0x30, 8))
-    if not block:
-        return []
-    head = session.read(block, 0x50, slot, block, 0x50)
-    length = struct.unpack_from('<Q', head, 0x48)[0]
-    if _pointer(head) != block or not 0x100 <= length <= 0x400000:
-        return []
-    count = min((length - 0x80) // size, _MOST_ENTRIES)
-    heads = _read_batch_chunked(session, [(block + 0x80 + i * size, 0x40, slot, block, length) for i in range(count)])
-    out = []
-    for i, raw in enumerate(heads):
-        entity, kind = _pointer(raw, 0x38), _pointer(raw)
-        if entity and session.module_base <= kind:
-            out.append((entity, block + 0x80 + i * size, raw, slot, block, length))
+    head = session.module_read(list_at + 0x30, 0x18)
+    slot, block = session.module_base + list_at + 0x30, _pointer(head)
+    out: list[Row] = []
+    seen: set[int] = set()
+    left = _MOST_ENTRIES
+    while block and block not in seen and left > 0 and len(seen) < _MOST_PARTS:
+        raw = session.read(block, 0x50, slot, block, 0x50)
+        length = struct.unpack_from('<Q', raw, 0x48)[0]
+        if _pointer(raw) != block or not 0x100 <= length <= 0x400000:
+            break
+        count = min((length - 0x80) // size, left)
+        left -= count
+        heads = _read_batch_chunked(session, [(block + 0x80 + i * size, 0x40, slot, block, length) for i in range(count)])
+        for i, entry in enumerate(heads):
+            entity, kind = _pointer(entry, 0x38), _pointer(entry)
+            if entity and session.module_base <= kind:
+                out.append((entity, block + 0x80 + i * size, entry, slot, block, length))
+        if seen:
+            slot, following = block + 0x20, _pointer(raw, 0x20)
+        else:
+            slot, following = session.module_base + list_at + 0x40, _pointer(head, 0x10)
+        seen.add(block)
+        block = following
     return out
 
 
@@ -248,7 +261,7 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
     """Which kind of wake or limpet something is, and the keys of names. These are extras, so they are read apart from the kinds."""
     kinds = recipe['kinds']
     places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], MATERIAL: kinds[MATERIAL],
-              'named': recipe['named'], 'items': recipe['items'], 'owners': recipe['owners']}
+              'named': recipe['named'], 'items': recipe['items'], 'stations': recipe['stations'], 'owners': recipe['owners']}
     rows = _packet(session, lambda: {n: [r for r in _entries(session, place) if r[0] in entities] for n, place in places.items()})
     if rows is None:  # what was read before still holds, except for what is gone
         cache.types = {e: t for e, t in cache.types.items() if e in entities}
@@ -280,6 +293,10 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
         symbol = _letters(session, thing + 8, _pointer(session.read(thing + 8, 8, row[1] + offset, thing, 0x10))) if thing else ''
         return (f'{symbol}_name', False) if symbol else None
 
+    def station(row: Row) -> tuple[str, bool] | None:
+        name = _key(session, row, 0x390)
+        return (name if name.startswith('$') else f'&{name}', False) if name else None  # it is the text itself, not a key
+
     def canister(row: Row) -> tuple[str, bool] | None:
         key, definition = _key(session, row, 0x3A0), _follow(session, row, 0x50)
         alone = bool(definition) and session.read(definition + 0x10, 1, row[1] + 0x50, definition, 0x11)[0] == _OWN_NAME
@@ -301,7 +318,8 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
     cache.types = {**_each(session, rows[WAKE], wake), **_each(session, rows[LIMPET], limpet)}
     # The game asks for the name of a target first, and for that of an item last.
     cache.names = {**_each(session, rows['items'], item), **_each(session, rows['named'], target), **_each(session, rows[CARGO], canister),
-                   **_each(session, rows[MATERIAL], lambda row: item(row, 0x1E8)), **_each(session, rows[WAKE], jumped)}
+                   **_each(session, rows[MATERIAL], lambda row: item(row, 0x1E8)), **_each(session, rows[WAKE], jumped),
+                   **_each(session, rows['stations'], station)}
 
 
 def _text_for(o: SpaceObject, look_up: Callable[[str], str | None]) -> str | None:
