@@ -374,6 +374,14 @@ class GameNames(unittest.TestCase):
         self.key(0x770080 + 0x270, 0x790000, b'FIXED_EVENT_MEGASHIPTOURIST_001')
         self.assertEqual([o.name_key for o in self.look(megaship)], ['FIXED_EVENT_MEGASHIPTOURIST_001'])
 
+    def test_a_station_has_its_own_name(self):
+        ports = [0xC10000 + i * 0x1000 for i in range(3)]
+        self.memory.components(RECIPE['stations'], 0x7B0000, ports)
+        for i, name in enumerate((b'Coelho Station', b'$Port_Name;')):
+            self.key(0x7B0080 + i * RECIPE['stations'][1] + 0x390, 0x7C0000 + i * 0x100, name)
+        found = with_names(self.memory, self.look(*ports, flags=0x2), {'Port_Name': 'Aitkins Hub'}.get, {}, 10.0)
+        self.assertEqual([(o.kind, o.name) for o in found], [('station', 'Coelho Station'), ('station', 'Aitkins Hub'), ('station', None)])
+
     def test_a_ship_keeps_its_own_name(self):
         self.assertIsNone(self.look(self.BEACON, flags=0x81)[0].name_key)
 
