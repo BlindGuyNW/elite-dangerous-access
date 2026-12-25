@@ -1,6 +1,7 @@
 """The beacon follows whatever the player targets, and goes back to the destination afterwards."""
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
@@ -81,6 +82,21 @@ class BeaconFollowsTargetTests(unittest.TestCase):
                              ('Unknown signal', 'unresolved')):
             with self.subTest(name=name):
                 self.assertEqual(_Ship().scan(name, colour), 'radar_target')
+
+    def test_a_ship_nobody_picked_never_takes_the_beacon(self):
+        nothing = replace(DESTINATION, active=False)
+        for colour in ('hostile_red', 'armed_orange', 'neutral_orange'):
+            for hardpoints in (True, False):
+                with self.subTest(colour=colour, hardpoints=hardpoints):
+                    ship = _Ship(**{'controls.hardpoints': hardpoints, 'warning.danger': True})
+                    ship.scan(None, colour)
+                    blip = RadarBlip(
+                        shape='pyramid', hollow=False, hardpoints=True, targeted=False, affiliation=colour, x=0.5, y=0.0, z=0.0,
+                        rgba=(1.0, 0.0, 0.0, 1.0), distance_norm=0.5, clock=3, elevation='level')
+                    ship._on_radar_sample(RadarSnapshot(visible=True, blips=(blip,)))
+                    ship._refresh_flight_flags_cache()
+                    self.assertIs(ship._resolve_live_compass_snapshot(nothing), nothing)
+                    self.assertEqual(ship.choice(), 'compass')
 
     def test_cues_about_the_destination_keep_the_destination(self):
         ship = _Ship()

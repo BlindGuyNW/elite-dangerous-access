@@ -1187,9 +1187,7 @@ class CombatTacticalAndDynamicKeyTests(unittest.TestCase):
         bg_compass = SimpleNamespace(active=True, source='compass', in_front=True, azimuth_deg=30.0, elevation_deg=0.0, off_axis_deg=30.0)
         rt_fight = _DummyCompassRt(hardpoints_on=True)
         resolved = rt_fight._resolve_live_compass_snapshot(bg_compass)
-        self.assertEqual(resolved.source, 'radar_contact')
-        rt_fight._push_effective_compass_to_assists(resolved)
-        self.assertIsNone(rt_fight.compass_align.calls[-1])
+        self.assertIs(resolved, bg_compass)  # a hostile ship nobody targeted does not take the beacon
 
         rt_stowed = _DummyCompassRt(hardpoints_on=False)
         self.assertIs(rt_stowed._resolve_live_compass_snapshot(bg_compass), bg_compass)

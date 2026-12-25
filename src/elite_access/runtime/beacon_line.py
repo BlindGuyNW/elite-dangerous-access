@@ -87,14 +87,6 @@ class BeaconLineMixin:
         tracked = getattr(self, '_tracked_object', None)
         if source == 'tracked' and tracked is not None:
             return BeaconSubject(('tracked', tracked.key), t('추적 중인 {name}', 'tracked {name}', name=tracked.name))
-        if source == 'radar_contact':  # a ship the mod chose by itself, because nothing else is selected
-            contact = getattr(self, '_last_radar_contact_sig', None)
-            tier = contact[1] if contact else 2
-            if tier == 0:
-                return BeaconSubject(('ship', 0), pick('적대 함선', 'hostile ship'))
-            if tier == 1:
-                return BeaconSubject(('ship', 1), pick('무장 함선', 'armed ship'))
-            return BeaconSubject(('ship', 2), pick('가장 가까운 함선', 'nearest ship'))
         if source == 'location_pointer':
             name = getattr(compass, 'target_name', None) or pick('목표 지점', 'waypoint')
             return BeaconSubject(('pointer', name), name)

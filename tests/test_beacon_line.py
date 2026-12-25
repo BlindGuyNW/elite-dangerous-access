@@ -123,14 +123,10 @@ class BeaconLineTests(unittest.TestCase):
         ship.states['navigation.gui_focus'] = 0
         self.assertEqual(ship.fly(3), ['Beacon on Archias Port'])
 
-    def test_ships_the_mod_chose_and_nothing_at_all(self):
+    def test_with_nothing_to_point_at_it_says_nothing(self):
         ship = _Ship()
         ship.point(None)
         self.assertEqual(ship.fly(10), [])
-        ship.point('radar_contact')
-        for tier, line in ((0, 'Beacon on hostile ship'), (2, 'Beacon on nearest ship')):
-            ship._last_radar_contact_sig = ((0, 0, 1), tier, 0.0)
-            self.assertEqual(ship.fly(3), [line])
 
     def test_nothing_is_repeated_after_the_way_out_near_a_station(self):
         ship = _Ship(PORT)
