@@ -46,7 +46,7 @@ SHIP, STATION, WAKE, CHUNK, CARGO, LIMPET, POD, ROCK, UNKNOWN = (
 
 ROCK_LIMIT_M = 10_000.0  # our own choice of how far a pilot can make out a rock
 MOST_ROCKS = 400
-ROCK_BOX_SHARE = 0.55  # our own estimate from one rock: its surface was 213 m from the middle, half of its box is 382 m
+ROCK_BOX_SHARE = 0.55  # our own estimate. Two rocks had their surface at 0.56 and, by flying into it, at 0.46 of half their box
 FIELD_EVERY_S = 5.0  # how often the whole field is looked through, because the game adds rocks as the ship flies on
 KINDS_EVERY_S = 1.0
 _MOST_BLOCKS, _BLOCK, _ENTRY, _FIRST = 512, 0x2410, 0x90, 0x10

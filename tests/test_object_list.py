@@ -257,6 +257,11 @@ class Tracking(English):
                 impact_state=1, proximity_state=0, obstruction_duration_s=0.0, sweep_length_m=0.0, sweep_hit_count=1), impact_local_ruf=place)
         self.assertEqual(ship._without_tracked_obstacle(hit(30.0, 0.0, 760.0)).impact_state, 0)
         self.assertEqual(ship._without_tracked_obstacle(hit(0.0, 0.0, 200.0)).impact_state, 1)
+        near = replace(hit(0.0, 0.0, 1.0), impact_state=0, proximity_state=2, impact_local_ruf=None)
+        self.assertEqual(ship._without_tracked_obstacle(near).proximity_state, 2)
+        ship.see((replace(ROCK, distance_m=20.0),))  # the ship touches the rock, so what is near is the rock
+        self.assertEqual(ship._without_tracked_obstacle(near).proximity_state, 0)
+        ship.see(AROUND)
         ship.press('object_track')
         self.assertEqual(ship._without_tracked_obstacle(hit(30.0, 0.0, 760.0)).impact_state, 1)
 

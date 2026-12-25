@@ -17,6 +17,7 @@ from ..star_avoidance import format_radar_distance
 FRESH_S = 2.5
 OWN_SIZE_M = 60.0  # our own choice: a hit this near to a ship, a chunk or a canister is that thing
 ROCK_REACH = 2.0  # our own choice: the box around a rock reaches this much farther than our estimate of its surface
+NEAR_M = 100.0  # our own choice
 LOST_S = 4.0  # our own choice: an object that is missing for this long is gone
 
 OBJECT_TOPICS = {
@@ -178,16 +179,19 @@ class ObjectTrackingMixin:
         """
         tracked, seen = getattr(self, '_tracked_object', None), getattr(self, '_tracked_seen', None)
         hit = getattr(collision, 'impact_local_ruf', None)
-        if tracked is None or seen is None or hit is None or not is_dataclass(collision):
+        if tracked is None or seen is None or not is_dataclass(collision):
             return collision
         o = next((o for o in self._objects_around() or () if o.key == tracked.key), seen[0])
         if o.unit_ruf is None or o.kind == 'station':
             return collision
+        cleared = replace(collision, impact_state=0, proximity_state=0)
+        if hit is None:  # only "something is near", which has no place. Next to the tracked object it is that.
+            return cleared if o.distance_m <= NEAR_M and not collision.impact_state else collision
         size = o.size_m or 0.0
         middle = [u * (o.distance_m + size) for u in o.unit_ruf]
         if math.dist(middle, hit) > max(OWN_SIZE_M, size * ROCK_REACH):
             return collision
-        return replace(collision, impact_state=0, proximity_state=0)
+        return cleared
 
     def _tracked_compass_snapshot(self) -> Any:
         """Where the tracked object is, for the beacon. Safe on every thread."""
