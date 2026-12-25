@@ -133,12 +133,13 @@ class EnhancedBeaconSyncMixin:
         if (
             getattr(self, '_scoop_filter_beacon', None) is None
             and getattr(self, '_scoop_filter_alerts', None) is None
+            and getattr(self, '_scoop_filter_computer', None) is None
             and not is_scoop_reading(stored[0] if stored else None)
         ):
             return
         with getattr(self, '_enhanced_lock', None) or nullcontext():
             self._latest_scoop_reference = None
-            self._scoop_filter_beacon = self._scoop_filter_alerts = None
+            self._scoop_filter_beacon = self._scoop_filter_alerts = self._scoop_filter_computer = None
 
     def _reset_enhanced_beacon_state(
         self,
@@ -179,7 +180,7 @@ class EnhancedBeaconSyncMixin:
                 countdown.reset()
             self._latest_enhanced_solution = None
             self._latest_raw_compass_snap = self._latest_scoop_reference = None
-            self._scoop_filter_beacon = self._scoop_filter_alerts = None
+            self._scoop_filter_beacon = self._scoop_filter_alerts = self._scoop_filter_computer = None
             self._latest_collision_snap = None
             self._latest_collision_snap_mono = 0.0
             self._latest_radar_snap = None
