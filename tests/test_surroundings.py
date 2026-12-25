@@ -202,6 +202,7 @@ class Kinds(unittest.TestCase):
         self.memory, self.cache = Memory(), SurroundingsCache()
         self.memory.components(RECIPE['paint'], 0x600000, [HAULER])
         self.memory.components(RECIPE['kinds']['chunk'], 0x700000, [0x990000, CHUNK])
+        self.memory.components(RECIPE['kinds']['wake'], 0x730000, [0x980000, WAKE])
         self.text(0x600080 + 0x2F8, 0x710000, b'PaintJob_Hauler_Default')
         self.text(0x700080 + 0x188 + 0x160, 0x720000, b'$samarium_name;, $lepidolite_name;')
 
@@ -217,10 +218,14 @@ class Kinds(unittest.TestCase):
         self.assertEqual([(o.kind, o.model) for o in found], [
             ('ship', 'Hauler'), ('wake', None), ('chunk', 'Samarium, Lepidolite'), ('station', None), ('unknown', None)])
 
-    def test_a_contact_without_a_place_is_not_called_a_wake(self):
+    def test_a_wreck_that_stays_in_place_is_not_called_a_wake(self):
+        found = read_surroundings(self.memory, scanner(contact(6, 0x10, 200.0, ODD, dynamic=False)), build_id=BUILD, cache=self.cache, now=10.0)
+        self.assertEqual(found[0].kind, 'unknown')
+
+    def test_a_wake_is_known_even_when_its_place_is_not(self):
         lost = SensorContact(2, 0x10, 200.0, False, False, unit_xyz=None, entity=WAKE)
         found = read_surroundings(self.memory, scanner(lost), build_id=BUILD, cache=self.cache, now=10.0)
-        self.assertEqual(found[0].kind, 'unknown')
+        self.assertEqual(found[0].kind, 'wake')
 
     def test_the_key_stays_when_the_kind_is_learned_later(self):
         contacts = scanner(contact(3, 0x10, 300.0, CHUNK))
