@@ -6,7 +6,8 @@ Read-only, and only on builds whose places are known. Everything was found on 4.
   components holds an entry for it. A wake has a ``HyperspaceCloudComponent``, the cloud that a jump leaves behind. The
   display called one of them "High Energy FSD Wake" on that day.
 - A wake's +0x50 leads to its definition. The number at +0x30 there is 1 for high energy and 0 for low, and +0x18 is empty for the
-  flash of an arriving ship. A limpet has its type at +0x478.
+  flash of an arriving ship. The byte at +0x278 is 1 when the pilot scanned the ship before it jumped, and only then does the game show
+  the name of its pilot, which +0x270 leads to. A limpet has its type at +0x478.
 - ``ItemHolder`` +0x70 leads to an item, and +0x8 there to its symbol, such as "navbeacon". Its name stands in the game's texts under
   "navbeacon_name". The nav beacon in Matet had one, and so does every ship ("sidewinder").
 - ``MicroResource`` +0x1E8 leads to an item too. The five materials in an "Encoded emissions" signal source had one, such as
@@ -256,6 +257,11 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
         number = struct.unpack('<I', session.read(row[1] + 0x478, 4, *row[3:]))[0]
         return LIMPETS[number] if number < len(LIMPETS) else None
 
+    def jumped(row: Row) -> tuple[str, bool] | None:  # the game knows the pilot of every wake, but shows it only after a scan
+        scanned = session.read(row[1] + 0x278, 1, *row[3:])[0]
+        key = _key(session, row, 0x270) if scanned else ''
+        return (key, False) if key else None
+
     def target(row: Row) -> tuple[str, bool] | None:
         key = _key(session, row, 0x270)
         return (key, False) if key else None
@@ -272,7 +278,7 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
     cache.types = {**_each(session, rows[WAKE], wake), **_each(session, rows[LIMPET], limpet)}
     # The game asks for the name of a target first, and for that of an item last.
     cache.names = {**_each(session, rows['items'], item), **_each(session, rows['named'], target), **_each(session, rows[CARGO], canister),
-                   **_each(session, rows[MATERIAL], lambda row: item(row, 0x1E8))}
+                   **_each(session, rows[MATERIAL], lambda row: item(row, 0x1E8)), **_each(session, rows[WAKE], jumped)}
 
 
 def _text_for(o: SpaceObject, look_up: Callable[[str], str | None]) -> str | None:
