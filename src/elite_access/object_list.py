@@ -12,13 +12,28 @@ from .star_avoidance import format_radar_distance
 
 # These numbers are our own choices.
 RANGES_M: tuple[float | None, ...] = (1_000.0, 3_000.0, 10_000.0, None)  # None is everything
+LIGHT_SECOND_M = 299_792_458.0
+FAR_RANGES_M: tuple[float | None, ...] = (10 * LIGHT_SECOND_M, 100 * LIGHT_SECOND_M, 1_000 * LIGHT_SECOND_M, None)  # in supercruise
 SORT_AGAIN_S = 10.0  # without a key for this long, the nearest comes first again
 SIDE = 0.26  # an object counts as right, above or behind from about 15 degrees on
 ROCK_SIZES_M = (100.0, 250.0)  # from the middle to the surface
 
 
 def range_name(most: float) -> str:
+    if most >= LIGHT_SECOND_M:
+        return t('{n:,.0f}광초', '{n:,.0f} light seconds', n=most / LIGHT_SECOND_M)
     return pick(f'{most / 1000:g}km', f'{most / 1000:g} km')
+
+
+def distance_text(distance_m: float) -> str:
+    """A distance in the units that the game uses for it: megameters below a tenth of a light second, and light seconds above."""
+    if distance_m < 1_000_000:
+        return format_radar_distance(distance_m)
+    seconds = distance_m / LIGHT_SECOND_M
+    if seconds < 0.1:
+        return t('{n:.1f}메가미터', '{n:.1f} megameters', n=distance_m / 1_000_000)
+    places = 2 if seconds < 1 else 1 if seconds < 10 else 0
+    return t('{n}광초', '{n} light seconds', n=f'{seconds:,.{places}f}')
 
 
 def is_hostile(o: Any) -> bool:
@@ -114,7 +129,7 @@ def direction(unit_ruf: Sequence[float] | None) -> str | None:
 
 
 def describe(o: Any, *, tracked: bool = False) -> str:
-    parts = [label(o), None if o.affiliation == 'unresolved' else o.pilot, format_radar_distance(o.distance_m), direction(o.unit_ruf)]
+    parts = [label(o), None if o.affiliation == 'unresolved' else o.pilot, distance_text(o.distance_m), direction(o.unit_ruf)]
     if o.is_target:
         parts.append(pick('표적', 'your target'))
     if tracked:
@@ -126,13 +141,24 @@ class ObjectList:
     """Where the pilot is in the list. The order stays fixed while they step through it."""
 
     def __init__(self) -> None:
-        self.category, self.range = 0, len(RANGES_M) - 1
+        self.category, self.ranges = 0, RANGES_M
+        self._last_range = {steps: len(steps) - 1 for steps in (RANGES_M, FAR_RANGES_M)}
         self.chosen: tuple | None = None
         self._order: list[tuple] = []
         self._last_key = -1e9
 
+    @property
+    def range(self) -> int:
+        return self._last_range[self.ranges]
+
+    def in_supercruise(self, there: bool) -> None:
+        """Normal space and supercruise have their own steps, and each keeps the last one."""
+        ranges = FAR_RANGES_M if there else RANGES_M
+        if ranges is not self.ranges:
+            self.ranges, self.chosen, self._order = ranges, None, []
+
     def _in_range(self, objects: Sequence[Any]) -> list[Any]:
-        most = RANGES_M[self.range]
+        most = self.ranges[self.range]
         return [o for o in objects if most is None or o.distance_m <= most]
 
     def _shown(self, objects: Sequence[Any]) -> list[Any]:
@@ -182,11 +208,11 @@ class ObjectList:
 
     def change_range(self, objects: Sequence[Any], by: int, now: float, tracked: tuple | None = None) -> str:
         self._last_key = now
-        self.range = max(0, min(len(RANGES_M) - 1, self.range + by))
+        self._last_range[self.ranges] = max(0, min(len(self.ranges) - 1, self.range + by))
         self._sort(objects)
         if self.chosen not in self._order:
             self.chosen = None
-        most = RANGES_M[self.range]
+        most = self.ranges[self.range]
         name = pick('전체 범위', 'All in range') if most is None else t('범위 {far}', 'Range {far}', far=range_name(most))
         n = len(self._order)
         return t('{name}, {n}개', '{name}, {n} objects' if n != 1 else '{name}, 1 object', name=name, n=n) if n else f'{name}. {self._nothing(objects)}'
@@ -200,7 +226,7 @@ class ObjectList:
 
     def _nothing(self, objects: Sequence[Any]) -> str:
         self.chosen = None
-        most, holds = RANGES_M[self.range], CATEGORIES[self.category].holds
+        most, holds = self.ranges[self.range], CATEGORIES[self.category].holds
         if most is None:
             return pick('주변에 아무것도 없습니다', 'Nothing around')
         farther = sum(1 for o in objects if holds(o) and o.distance_m > most)

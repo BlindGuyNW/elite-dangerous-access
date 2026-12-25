@@ -1,7 +1,8 @@
 """The keys of the object list, and tracking one object with the beacon (agreed with the owner, 2026-12-24).
 
 The beacon is on the last thing the pilot picked. Tracking an object therefore moves it there even when the game has a target, and
-targeting something in the game afterwards ends the tracking. So do a frame shift drive that charges, supercruise and docking.
+targeting something in the game afterwards ends the tracking. So do a frame shift drive that charges, docking, and going into or out of
+supercruise.
 """
 from __future__ import annotations
 
@@ -11,8 +12,7 @@ import time
 from typing import Any
 
 from ..i18n import pick, t
-from ..object_list import ObjectList, direction, label, scanned_pilot
-from ..star_avoidance import format_radar_distance
+from ..object_list import ObjectList, direction, distance_text, label, scanned_pilot
 
 FRESH_S = 2.5
 OWN_SIZE_M = 60.0  # our own choice: a hit this near to a ship, a chunk or a canister is that thing
@@ -33,6 +33,7 @@ class Tracked:
     key: tuple
     name: str
     target_then: tuple | None  # what the game had targeted at that time
+    supercruise: bool = False
 
 
 def tracked_name(o: Any) -> str:
@@ -88,15 +89,16 @@ class ObjectTrackingMixin:
 
     def _handle_object_hotkey(self, topic: str) -> None:
         objects, now = self._objects_around(), time.monotonic()
-        if self._read_valid_state('flight.supercruise') is True:
-            text = pick('물체 목록은 아직 일반 우주에서만 작동합니다', 'The object list only works in normal space so far')
-        elif objects is None:
+        if objects is None:
             text = pick('스캐너 정보 없음', 'No scanner reading')
         else:
             objects = self._as_the_pilot_knows_them(objects)
             around = getattr(self, '_object_list', None)
             if around is None:
                 around = self._object_list = ObjectList()
+            supercruise = self._read_valid_state('flight.supercruise')
+            if type(supercruise) is bool:
+                around.in_supercruise(supercruise)
             tracked = getattr(self, '_tracked_object', None)
             action, by = OBJECT_TOPICS[topic]
             text = (self._where_is_it(objects) if topic == 'object_where'
@@ -113,7 +115,7 @@ class ObjectTrackingMixin:
         found = next((o for o in objects if o.key == tracked.key), None)
         if found is None:
             return t('추적 중인 {name}, 지금은 보이지 않음', 'Tracked {name}, not in sight right now', name=tracked.name)
-        parts = (format_radar_distance(found.distance_m), direction(found.unit_ruf), t('추적 중인 {name}', 'tracked {name}', name=tracked.name))
+        parts = (distance_text(found.distance_m), direction(found.unit_ruf), t('추적 중인 {name}', 'tracked {name}', name=tracked.name))
         return ', '.join(p for p in parts if p)
 
     def _toggle_tracking(self, chosen: Any, objects: tuple) -> str:
@@ -125,7 +127,7 @@ class ObjectTrackingMixin:
         if chosen.unit_ruf is None:
             return t('{name}의 방향을 알 수 없습니다', 'The direction of the {name} is not known', name=tracked_name(chosen))
         name = tracked_name(chosen)
-        self._tracked_object = Tracked(chosen.key, name, self._game_target(objects))
+        self._tracked_object = Tracked(chosen.key, name, self._game_target(objects), self._read_valid_state('flight.supercruise') is True)
         self._tracked_seen, self._tracked_missing_since = (chosen, time.monotonic()), None
         self._scanner_unread_since, self._scanner_unread_said = None, False
         self._point_beacon_afresh()
@@ -158,14 +160,16 @@ class ObjectTrackingMixin:
         now = time.monotonic() if now is None else now
         flags = getattr(self, '_cached_flight_flags', None) or {}
         why = None
-        if any(flags.get(k) for k in ('fsd_charging', 'fsd_jump', 'supercruise', 'docked', 'landed')) or not self._is_in_game_cockpit():
+        supercruise = self._read_valid_state('flight.supercruise')
+        changed = type(supercruise) is bool and supercruise != tracked.supercruise  # the game sets up its objects again there
+        if changed or any(flags.get(k) for k in ('fsd_charging', 'fsd_jump', 'docked', 'landed')) or not self._is_in_game_cockpit():
             why, text = 'leaving', pick('추적 중지', 'Tracking stopped')
         else:
             objects = self._objects_around()
             if objects is not None:
                 target = self._game_target(objects)
                 if target is None and tracked.target_then is not None:
-                    self._tracked_object = tracked = Tracked(tracked.key, tracked.name, None)
+                    self._tracked_object = tracked = replace(tracked, target_then=None)
                 elif target is not None and target != tracked.target_then:
                     self._tracked_object = self._tracked_seen = None  # the beacon's own line says "Beacon on target"
                     self._point_beacon_afresh()
@@ -248,4 +252,4 @@ class ObjectTrackingMixin:
             active=known, in_front=in_front, prev_dir=1 if in_front else 3, raw_x=round(right * 1000), raw_y=round(up * 1000),
             vector=vector, azimuth_deg=azimuth, elevation_deg=elevation, off_axis_deg=off_axis, aligned=aligned, validated=True,
             source='tracked', target_name=tracked.name[:1].upper() + tracked.name[1:],
-            target_distance=format_radar_distance(found.distance_m) or None)
+            target_distance=distance_text(found.distance_m) or None)

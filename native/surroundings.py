@@ -1,4 +1,4 @@
-"""What is around the ship in normal space, for the object list: the kind of each scanner contact, and the rocks of a ring.
+"""What is around the ship, for the object list: the kind of each scanner contact, and the rocks of a ring.
 
 Read-only, and only on builds whose places are known. Everything was found on 4.5.0.2 in the ring of Matet 1 on 2026-12-24:
 
@@ -511,7 +511,8 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
     recipe = KNOWN_SURROUNDINGS_BY_BUILD.get(build_id or '')
     if recipe is None or sensors is None:
         return None
-    entities = {c.entity for c in sensors.contacts if c.entity}
+    contacts = (*sensors.contacts, *getattr(sensors, 'far_contacts', ()))
+    entities = {c.entity for c in contacts if c.entity}
     news = any(e not in cache.kinds and e not in cache.models for e in entities)
     if entities and now - cache.kinds_at >= (KINDS_EVERY_S if news else 5 * KINDS_EVERY_S):
         cache.kinds_at = now
@@ -520,7 +521,7 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
         cache.kinds, cache.models, cache.contents, cache.types, cache.names, cache.pilots = {}, {}, {}, {}, {}, {}
     details = {SHIP: cache.models, CHUNK: cache.contents}
     out = []
-    for c in sensors.contacts:
+    for c in contacts:
         if c.flags & FLAG_SHIP == FLAG_SHIP:
             kind = SHIP
         elif c.flags & FLAG_STATION:
