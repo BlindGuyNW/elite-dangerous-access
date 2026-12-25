@@ -92,6 +92,15 @@ def label(o: Any) -> str:
     }.get(o.kind) or pick('미확인 물체', 'Unknown object')
 
 
+def scanned_pilot(event: dict[str, Any]) -> str | None:
+    """The pilot's name from a "ShipTargeted" event. The game shows it from the third stage of a scan on."""
+    name, stage = event.get('PilotName'), event.get('ScanStage')
+    if event.get('TargetLocked') is not True or type(stage) is not int or stage < 3 or not isinstance(name, str):
+        return None
+    name = name.partition('#name=')[2].removesuffix(';') if name.startswith('$') else name
+    return name.strip() or None
+
+
 def direction(unit_ruf: Sequence[float] | None) -> str | None:
     """Roughly where an object is, such as "ahead, right and above". The beacon and Left Alt+G are for the exact way."""
     if unit_ruf is None:
@@ -105,7 +114,7 @@ def direction(unit_ruf: Sequence[float] | None) -> str | None:
 
 
 def describe(o: Any, *, tracked: bool = False) -> str:
-    parts = [label(o), format_radar_distance(o.distance_m), direction(o.unit_ruf)]
+    parts = [label(o), None if o.affiliation == 'unresolved' else o.pilot, format_radar_distance(o.distance_m), direction(o.unit_ruf)]
     if o.is_target:
         parts.append(pick('표적', 'your target'))
     if tracked:

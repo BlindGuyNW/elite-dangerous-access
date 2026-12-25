@@ -16,6 +16,9 @@ Read-only, and only on builds whose places are known. Everything was found on 4.
   ``TargetData`` +0x270 and ``CargoCanister`` +0x3A0 lead to the key of a text. Its length is at +0x0 and its letters start at +0x14.
   A canister whose definition, at +0x50, has a 3 at +0x10 is called by its contents alone.
 - ``ShipPersonalisationComponent`` +0x2F8 leads to the name of the ship's paint job, text at +0x14, such as "PaintJob_Adder_Default".
+- ``VesselOwnership`` +0xA0 leads to the name of a computer pilot, such as "Joe O'Byrne", and the byte at +0xA9 is 1 then. For a human,
+  +0x80 leads to a handle and +0xC8 there to the person, whose ``CharacterComponent`` has the name at +0x1B0 or else at +0x188. The game
+  shows these names only after a scan, so whoever speaks them has to check that.
 - ``LevelRingCellManager`` +0x70 leads to a table. Its +0x288 is the first of a chain of blocks and +0x290 their number. A block
   starts with the address of the next one and its size, 0x2410. From +0x10 it holds 64 entries of 0x90 bytes. An entry has the
   address of its first rock at +0x0, or its own address when it has none. A rock has the next one of its entry at +0x18, and the
@@ -50,6 +53,8 @@ KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
         },
         'named': (0x6098F20, 0x320),
         'items': (0x603F910, 0x88),
+        'owners': (0x6070ED0, 0x188),
+        'people': (0x605A300, 0x378),
         'rock_type': 0x55F3788,
         'body_type': 0x5180B48,
     },
@@ -89,6 +94,7 @@ class SpaceObject:
     police: bool = False
     name_key: str | None = None  # where the game's own name, or what a canister holds, stands in its table of texts
     name: str | None = None  # the text itself, filled in by with_names
+    pilot: str | None = None  # the name of a ship's pilot. A sighted pilot sees it only after scanning the ship
     own_name: bool = False  # the contents of the canister are its name, as with an escape pod
 
 
@@ -100,6 +106,7 @@ class SurroundingsCache:
     types: dict[int, str] = field(default_factory=dict)  # of wakes and limpets
     police: set[int] = field(default_factory=set)
     names: dict[int, tuple[str, bool]] = field(default_factory=dict)  # the key, and whether it stands alone
+    pilots: dict[int, str] = field(default_factory=dict)
     kinds_at: float = -1e9
     rocks: dict[int, Vec3] = field(default_factory=dict)
     slots: dict[int, int] = field(default_factory=dict)  # where the address of each rock was read
@@ -240,11 +247,13 @@ def _each(session: Any, rows: list[Row], read_one: Callable[[Row], Any]) -> dict
 def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cache: SurroundingsCache) -> None:
     """Which kind of wake or limpet something is, and the keys of names. These are extras, so they are read apart from the kinds."""
     kinds = recipe['kinds']
-    places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], MATERIAL: kinds[MATERIAL], 'named': recipe['named'], 'items': recipe['items']}
+    places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], MATERIAL: kinds[MATERIAL],
+              'named': recipe['named'], 'items': recipe['items'], 'owners': recipe['owners']}
     rows = _packet(session, lambda: {n: [r for r in _entries(session, place) if r[0] in entities] for n, place in places.items()})
     if rows is None:  # what was read before still holds, except for what is gone
         cache.types = {e: t for e, t in cache.types.items() if e in entities}
         cache.names = {e: n for e, n in cache.names.items() if e in entities}
+        cache.pilots = {e: p for e, p in cache.pilots.items() if e in entities}
         return
 
     def wake(row: Row) -> str | None:
@@ -275,6 +284,20 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
         key, definition = _key(session, row, 0x3A0), _follow(session, row, 0x50)
         alone = bool(definition) and session.read(definition + 0x10, 1, row[1] + 0x50, definition, 0x11)[0] == _OWN_NAME
         return (key, alone) if key else None
+    people: dict[int, Row] = {}
+
+    def pilot(row: Row) -> str | None:
+        if session.read(row[1] + 0xA9, 1, *row[3:])[0]:
+            return _key(session, row, 0xA0)
+        handle = _follow(session, row, 0x80)
+        if not handle:
+            return None
+        if not people:
+            people.update({r[0]: r for r in _entries(session, recipe['people'])})
+        person = people.get(_pointer(session.read(handle + 0xC8, 8, row[1] + 0x80, handle, 0xD0)))
+        return (_key(session, person, 0x1B0) or _key(session, person, 0x188)) if person else None
+    # Texts such as "$ShipName_Police_Independent;" are no names of people.
+    cache.pilots = {e: p for e, p in _each(session, rows['owners'], pilot).items() if not p.startswith('$')}
     cache.types = {**_each(session, rows[WAKE], wake), **_each(session, rows[LIMPET], limpet)}
     # The game asks for the name of a target first, and for that of an item last.
     cache.names = {**_each(session, rows['items'], item), **_each(session, rows['named'], target), **_each(session, rows[CARGO], canister),
@@ -476,7 +499,7 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
         cache.kinds_at = now
         _learn_kinds(session, recipe, entities, cache)
     if not entities:  # the game may use an address again for another thing
-        cache.kinds, cache.models, cache.contents, cache.types, cache.names = {}, {}, {}, {}, {}
+        cache.kinds, cache.models, cache.contents, cache.types, cache.names, cache.pilots = {}, {}, {}, {}, {}, {}
     details = {SHIP: cache.models, CHUNK: cache.contents}
     out = []
     for c in sensors.contacts:
@@ -490,7 +513,7 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
         out.append(SpaceObject(
             key=('contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
             model=details.get(kind, cache.types).get(c.entity), police=c.entity in cache.police, affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked,
-            name_key=name_key, own_name=own_name))
+            name_key=name_key, own_name=own_name, pilot=cache.pilots.get(c.entity) if kind == SHIP else None))
     axes = getattr(sensors, 'own_axes', None)
     if axes is not None:
         if now - cache.field_at >= FIELD_EVERY_S:

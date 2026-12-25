@@ -189,6 +189,37 @@ def with_target(o):
     return tuple(SpaceObject(**{**x.__dict__, 'is_target': x.key == o.key}) for x in AROUND)
 
 
+class PilotNames(English):
+    """The game shows the pilot of a ship only after a scan to the end, and so does the list."""
+
+    SCAN = {'TargetLocked': True, 'Ship': 'viper_mkiv', 'ScanStage': 3, 'PilotName': "$npc_name_decorate:#name=Joe O'Byrne;", 'PilotName_Localised': "Joe O'Byrne"}
+    JOE = thing('ship', 1, 1400.0, model='Viper Mk IV', pilot="Joe O'Byrne", affiliation='neutral_orange')
+    KAZ = thing('ship', 2, 1500.0, model='Eagle', pilot='Kaz', affiliation='neutral_orange')
+
+    def said(self, ship):
+        ship.press('object_category_next', 'object_category_previous')
+        return ship.spoken[-1]
+
+    def test_named_after_the_scan_and_only_the_scanned_one(self):
+        ship = _Ship((self.JOE, self.KAZ))
+        self.assertIn('Viper Mk IV, 1.4 km', self.said(ship))
+        ship._note_scanned_pilot('ShipTargeted', {**self.SCAN, 'ScanStage': 2, 'PilotName': None})
+        self.assertNotIn('Joe', self.said(ship))
+        ship._note_scanned_pilot('ShipTargeted', self.SCAN)
+        self.assertIn("Viper Mk IV, Joe O'Byrne, 1.4 km", self.said(ship))
+        ship.press('object_next')
+        self.assertIn('Eagle, 1.5 km', ship.spoken[-1])
+
+    def test_forgotten_after_leaving(self):
+        ship = _Ship((self.JOE,))
+        ship._note_scanned_pilot('ShipTargeted', self.SCAN)
+        ship._note_scanned_pilot('SupercruiseEntry', {})
+        self.assertNotIn('Joe', self.said(ship))
+
+    def test_a_ship_the_scanner_lost_is_not_named(self):
+        self.assertNotIn('Joe', describe(replace(self.JOE, affiliation='unresolved')))
+
+
 class Tracking(English):
     def tracking_the_eagle(self, objects=AROUND):
         ship = _Ship(objects)
