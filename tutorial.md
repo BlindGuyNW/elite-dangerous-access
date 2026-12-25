@@ -95,7 +95,7 @@ The object list has everything a sighted pilot can notice around the ship. That 
 4. `Home`: Track the object with the beacon. Press it again on the same object to stop.
 5. `End`: How far away the tracked object is, and roughly where.
 
-The beacon is always on the last thing you picked. Targeting something in the game ends the tracking, and so do charging the Frame Shift Drive and docking. When the tracked object is gone, you hear that it is lost and what the beacon is on now. Tracking does not target anything in the game.
+The beacon is always on the last thing you picked. Targeting something in the game ends the tracking, and so do charging the Frame Shift Drive and docking. When the tracked object is gone, you hear that it is lost and what the beacon is on now. When the scanner can't be read for a few seconds, the beacon goes quiet and you hear "No scanner reading". It comes back by itself. Tracking does not target anything in the game.
 
 The order stays the same while you step through the list, and is sorted again after 10 seconds without a key. The distance to a rock is an estimate of the distance to its surface. Rocks more than 10 km away are left out. In the cockpit these keys no longer change the range of the scanner display.
 

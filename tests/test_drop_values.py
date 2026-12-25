@@ -98,6 +98,31 @@ class DropValues(unittest.TestCase):
         self.assertTrue(_read(hub, sess).nav_target.safe_disengage_ready)
         self.assertLess(max(sizes), 0x200)
 
+    def test_warnings_come_from_the_cockpit_in_use(self) -> None:
+        """After some jumps the cockpit in use is the second one, and the first keeps its last warnings."""
+        for batch in (False, True):
+            with self.subTest(batch=batch):
+                sess, hub = _session(**READY, batch=batch), ShipStateHub()
+                raw = sess._heap[CD_SLAB]
+                vt = MOD_BASE + _COCKPIT_INFO_CTRL_VT_BY_BUILD[BUILD_4502]
+                layout = cockpit_hud_layout(BUILD_4502)
+                live_hud = bytes(raw[HUD_OFF:HUD_OFF + layout.read_size])
+                old, new = 0x1990, 0x1990 + 0x6170
+                raw.extend(bytes(max(0, 0xC000 - len(raw))))
+                struct.pack_into('<Q', raw, 0x48, 0xC000)  # the size of the list
+                for at, missiles, torpedoes in ((old, 1, 0), (new, 0, 1)):
+                    struct.pack_into('<Q', raw, at, vt)
+                    struct.pack_into('<i', raw, at + 0x168, missiles)
+                    struct.pack_into('<I', raw, at + 0x16C, torpedoes)
+                first = _read(hub, sess).ship_computer
+                self.assertEqual((first.missile_alert, first.torpedo_alert), (1, 0))
+                # The game moves on to the second cockpit. The first display keeps its type but loses its link.
+                raw[HUD_OFF + 0x6170:HUD_OFF + 0x6170 + layout.read_size] = live_hud
+                struct.pack_into('<Q', raw, HUD_OFF + layout.lts_ptr, 0)
+                for _ in range(3):
+                    now = _read(hub, sess).ship_computer
+                self.assertEqual((now.missile_alert, now.torpedo_alert), (0, 1))
+
     def test_ready_does_not_stay_when_reading_fails(self) -> None:
         sess, hub = _session(**READY), ShipStateHub()
 

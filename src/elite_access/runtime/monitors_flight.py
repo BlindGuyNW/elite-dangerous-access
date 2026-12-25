@@ -13,11 +13,14 @@ from ..planetary_monitor import CRITICAL
 from ..proximity_beacon import ProximityAudioBeacon
 from ..ui import UIProvider
 
+WARNING_FROM = 75  # our own choice: "Slow down" and everything more urgent
+
 
 class FlightMonitorsMixin:
     """Mixin polling ShipComputerMonitor, FlightStateMonitor, and AttitudeSpeechMonitor."""
 
     def _poll_ship_computer_monitor(self, *, suppress_speech: bool = False):
+        """``suppress_speech`` is for the keys that read the messages out. A warning is spoken all the same."""
         if self.engine is None or self._ship_computer_samples.empty():
             return
 
@@ -131,7 +134,9 @@ class FlightMonitorsMixin:
         if prox_after != prox_before:
             self._sync_dashboard_context()
 
-        if batched_alerts and not suppress_speech:
+        if suppress_speech:  # the monitor counts them as said from now on, so a dropped warning would never come
+            batched_alerts = [a for a in batched_alerts if a[1] >= WARNING_FROM]
+        if batched_alerts:
             # Merge multiple alerts from the same poll into one message sorted by priority descending
             # so a second priority>=80 alert never interrupts and silences a higher-priority alert.
             # Coalesce redundant heat/fuel_main items per individual alert BEFORE combining so

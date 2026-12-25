@@ -544,15 +544,11 @@ class EnhancedBeaconSyncMixin:
             rad_snap = getattr(self, '_latest_radar_snap', None)
             rad_ts = float(getattr(self, '_latest_radar_snap_mono', 0.0) or 0.0)
             if rad_snap is not None and rad_ts > 0.0 and (now_m - rad_ts) > 2.5:
-                rad_snap = None
-            if rad_snap is None and ship_snap is not None:
-                rad_snap = getattr(ship_snap, 'radar', None)
+                rad_snap = None  # the copy in the ship snapshot is no newer, whatever that snapshot's own time says
             col_snap = getattr(self, '_latest_collision_snap', None)
             col_ts = float(getattr(self, '_latest_collision_snap_mono', 0.0) or 0.0)
             if col_snap is not None and col_ts > 0.0 and (now_m - col_ts) > 2.5:
                 col_snap = None
-            if col_snap is None and ship_snap is not None:
-                col_snap = getattr(ship_snap, 'collision', None)
             spd_txt = getattr(self, '_latest_hud_speed_text', None)
             fresh_heat = self._fresh_heat_pct()
             if not supercruise_now:

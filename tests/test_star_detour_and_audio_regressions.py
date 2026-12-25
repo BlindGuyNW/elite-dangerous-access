@@ -1017,6 +1017,20 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
         self.assertTrue(sol_nonscoop.detour_active)
         self.assertGreaterEqual(_ang_from_star_deg(sol_nonscoop.guided_vector, star_ahead.spheres[0]), 90.0)
 
+    def test_an_old_scanner_picture_does_not_steer_the_beacon(self):
+        """The ship snapshot is new every second, but the scanner picture copied into it can be much older."""
+        star = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 0.9, 0.35, is_hazard=True),))
+        dest = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1, raw_x=0, raw_y=0, vector=(0.0, 1.0, 0.0), azimuth_deg=0.0,
+            elevation_deg=0.0, off_axis_deg=0.0, aligned=True, validated=True)
+        for age, leads_around in ((0.0, True), (10.0, False)):
+            with self.subTest(age=age):
+                rt, _sounds, _beacon, _align = _make_worker(beacon_enabled=True, rad_snap=star)
+                rt._latest_radar_snap_mono = time.monotonic() - age
+                rt._latest_ship_state_snapshot = lambda: SimpleNamespace(radar=star, collision=None, captured_mono=time.monotonic())
+                solution = rt._evaluate_enhanced_beacon(compass_snap=dest, enqueue_speech=False, from_callback=True)
+                self.assertEqual(solution.detour_active, leads_around)
+
 
 if __name__ == '__main__':
     unittest.main()

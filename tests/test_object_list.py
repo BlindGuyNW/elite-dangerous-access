@@ -229,6 +229,31 @@ class Tracking(English):
         self.assertEqual(ship.poll(LOST_S + 61), [])
         self.assertIsNotNone(ship._tracked_object)
 
+    def test_an_unreadable_scanner_silences_the_beacon_and_is_said_once(self):
+        ship = self.tracking_the_eagle()
+        ship.see(None)
+        ship._last_surroundings = None
+        beacon = ship.beacon()  # it must neither keep the old direction nor swing to the destination
+        self.assertEqual((beacon.source, beacon.active), ('tracked', False))
+        self.assertEqual(ship.poll(), [])
+        paused = ['No scanner reading, beacon for the tracked Eagle paused']
+        self.assertEqual(ship.poll(LOST_S + 0.1), paused)
+        self.assertEqual(ship.poll(LOST_S + 60), [])
+        ship.see(AROUND)
+        self.assertEqual(ship.poll(LOST_S + 61), [])
+        self.assertTrue(ship.beacon().active)
+        self.assertIsNone(ship._beacon_line_monitor().said)  # so "Beacon on tracked Eagle" comes again
+
+    def test_an_unreadable_scanner_is_normal_behind_a_panel_or_another_window(self):
+        for in_front, panel in ((False, 0), (True, 1)):
+            with self.subTest(in_front=in_front):
+                ship = self.tracking_the_eagle()
+                ship._is_game_foreground = lambda: in_front
+                ship.states['navigation.gui_focus'] = panel
+                ship.see(None)
+                ship._last_surroundings = None
+                self.assertEqual(ship.poll() + ship.poll(LOST_S + 1), [])
+
     def test_the_end_key_says_how_far_it_is(self):
         ship = self.tracking_the_eagle()
         ship.see((thing('ship', 1, 720.0, (0.7, 0.0, 0.7), model='Eagle'),))
