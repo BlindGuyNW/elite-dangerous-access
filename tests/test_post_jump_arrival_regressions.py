@@ -142,6 +142,8 @@ class _FakePJA:
 class PostJumpArrivalRegressionTests(unittest.TestCase):
     def test_only_a_blue_compass_is_an_escape_vector(self):
         """Near Orna on 2026-12-25 the mod said "escape vector" while the compass was on the station behind the star."""
+        from unittest.mock import Mock
+
         from elite_access.ui import UIProvider
 
         for colour, real in ((1, False), (3, False), (2, True), (4, True)):
@@ -152,8 +154,11 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
                 }
                 w = _make_sync_worker(state_map=state, pja=None, in_game=True)
                 w._near_body_for_escape = True
-                w.provider = UIProvider.__new__(UIProvider)
-                w.provider.latest_compass_snapshot = lambda max_age_s=1.5: None
+                w.provider = Mock(spec=UIProvider, _compass_streaming=False)
+                w.provider.in_text_input.return_value = False
+                w._hud_monitor_active = w._sc_monitor_active = False
+                w._flight_hud_samples = w._ship_computer_samples = Mock()
+                w.provider.latest_docking_snapshot.return_value = None
                 w._resolve_live_compass_snapshot = lambda _s, colour=colour, **_kw: SimpleNamespace(active=True, prev_dir=colour)
                 seen = {}
                 w._sync_dashboard_assists_and_monitors = lambda seen=seen, **kw: seen.update(kw)
