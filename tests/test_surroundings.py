@@ -247,6 +247,9 @@ class GameNames(unittest.TestCase):
         m.components(kinds['limpet'], 0x610000, [self.LIMPET])
         m.components(kinds['cargo'], 0x620000, [self.GOLD, self.POD])
         m.components(kinds['material'], 0x630000, [self.DUST])
+        m.add(0x6F0000, 0x10)
+        m.put(0x630080 + 0x1E8, '<Q', 0x6F0000)
+        self.key(0x6F0008, 0x6F1000, b'focuscrystals')
         m.components(RECIPE['named'], 0x640000, [self.BEACON, self.DUST])
         for i, (name, high) in enumerate(((0x1235, 0), (0x1235, 1), (0, 0))):  # the address of the name is at an odd place in the game too
             self.definition(0x600080 + i * kinds['wake'][1], 0x650000 + i * 0x100, 0x34)
@@ -284,14 +287,14 @@ class GameNames(unittest.TestCase):
                          [('wake', 'low'), ('wake', 'high'), ('wake', None), ('limpet', 'collector')])
 
     def test_names_come_from_the_table_of_texts_and_are_asked_for_once(self):
-        texts = {'Gold_Name': 'Gold', 'OccupiedCryoPod_Name': 'Occupied Escape Pod', 'NavBeacon_Target': ' Nav Beacon'}
+        texts = {'Gold_Name': 'Gold', 'OccupiedCryoPod_Name': 'Occupied Escape Pod', 'NavBeacon_Target': ' Nav Beacon', 'focuscrystals_name': 'Focus Crystals'}
         asked, known = [], {}
         around = self.look(self.GOLD, self.POD, self.BEACON, self.DUST)
         for _ in range(2):
             found = with_names(self.memory, around, lambda key: asked.append(key) or texts.get(key), known, 10.0)
         self.assertEqual([(o.kind, o.name, o.own_name) for o in found],
-                         [('cargo', 'Gold', False), ('cargo', 'Occupied Escape Pod', True), ('unknown', 'Nav Beacon', False), ('material', None, False)])
-        self.assertEqual(asked, ['Gold_Name', 'OccupiedCryoPod_Name', 'NavBeacon_Target'])
+                         [('cargo', 'Gold', False), ('cargo', 'Occupied Escape Pod', True), ('unknown', 'Nav Beacon', False), ('material', 'Focus Crystals', False)])
+        self.assertEqual(asked, ['Gold_Name', 'OccupiedCryoPod_Name', 'NavBeacon_Target', 'focuscrystals_name'])
 
     def test_a_missing_text_gives_no_name_and_is_looked_for_again_later(self):
         around, texts, known = self.look(self.GOLD, self.BEACON), {'Gold_Name': '$other;'}, {}

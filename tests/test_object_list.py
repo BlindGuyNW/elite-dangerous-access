@@ -57,6 +57,7 @@ class Wording(English):
                 (thing('wake', 1, 1.0), 'Wake'), (thing('limpet', 1, 1.0, model='collector'), 'Collector Limpet'), (thing('limpet', 1, 1.0), 'Limpet'),
                 (thing('cargo', 1, 1.0, name='Gold'), 'Canister (Gold)'), (thing('cargo', 1, 1.0), 'Canister'),
                 (thing('cargo', 1, 1.0, name='Occupied Escape Pod', own_name=True), 'Occupied Escape Pod'), (thing('material', 1, 1.0), 'Material'),
+                (thing('material', 1, 1.0, name='Focus Crystals'), 'Material (Focus Crystals)'),
                 (thing('chunk', 1, 1.0, model='Lepidolite, Gold'), 'Mining Fragment, Lepidolite, Gold'),
                 (thing('unknown', 1, 1.0, name='Nav Beacon'), 'Nav Beacon'), (thing('station', 1, 1.0, name='Medical Installation'), 'Medical Installation')):
             with self.subTest(said=said):

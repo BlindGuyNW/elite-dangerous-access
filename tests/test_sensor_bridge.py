@@ -6,10 +6,13 @@ import unittest
 
 from native.gunsight_bridge import GunsightNode, classify_gunsight_nodes
 from native.menu_watch_probe import PacketAnchorChanged
-from native.radar_bridge import RadarBridgeCache
+from native.radar_bridge import RadarBlip, RadarBridgeCache, RadarSnapshot
+from native.radar_fusion import affiliation_from_standing, contact_affiliations, enrich_radar_snapshot_with_sensors
 from native.sensor_bridge import (
     _MAX_NON_ENTITY_XFORM_CACHE,
     _NON_ENTITY_XFORM_TTL_S,
+    SensorContact,
+    SensorSnapshot,
     _record_non_entity_ptr,
     _sync_non_entity_cache,
     read_sensor_snapshot,
@@ -184,6 +187,7 @@ class _MemoryBuilder:
         pos: tuple[float, float, float],
         vel: tuple[float, float, float],
         flags: int = 0x81,
+        standing: float = 0.0,
     ) -> tuple[int, int, int]:
         node = self.alloc()
         handle = self.alloc()
@@ -196,7 +200,7 @@ class _MemoryBuilder:
         baddr = buckets_addr + bucket_idx * 8
         prev_head = struct.unpack('<Q', _raw_mem_read(self.mem, baddr, 8))[0]
         self.write(baddr, struct.pack('<Q', node))
-        self.write(node, struct.pack('<QQIfII', prev_head, handle, 0, dist_m, 0, flags))
+        self.write(node, struct.pack('<QQIffI', prev_head, handle, 0, dist_m, standing, flags))
         self.write(handle + self.recipe['entity_handle_ent_offset'], struct.pack('<Q', ent_base + self.recipe['entity_interface_to_base_offset']))
         self.write(ent_base, struct.pack('<Q', MB + self.recipe['entity_vtable_rva']))
         self.write(ent_base + self.recipe.get('entity_schema_offset', 0x10), struct.pack('<QQ', schema, comp_arr))
@@ -291,6 +295,78 @@ class CurrentBuildLayoutTests(unittest.TestCase):
         self.assertAlmostEqual(snap.contacts[0].aspect_deg or 0.0, 90.0, delta=0.5)  # it crosses ahead
         self.assertGreater((snap.lead_unit_xyz or (0.0, 0.0, 0.0))[0], 0.05)
         self.assertFalse(snap.gimbal_tracking)
+
+
+class FriendOrFoe(unittest.TestCase):
+    """The game keeps a number for how each ship stands towards us. The colour of a mark is only a guess, because marks fade."""
+
+    UNKNOWN = 3.4028234663852886e38
+
+    def look(self, build, standing, flags=0x81):
+        recipe = KNOWN_SENSOR_RECIPES_BY_BUILD[build]
+        mb = _MemoryBuilder(recipe)
+        robj, buckets, _t, _n = mb.build_sensor_system()
+        mb.add_dynamic_ship(buckets, 3, dist_m=2400.0, pos=(0.0, 0.0, 2400.0), vel=(0.0, 0.0, 0.0), standing=standing, flags=flags)
+        return read_sensor_snapshot(_StrictSensorSession(mb.mem, mb.mod_mem), radar_obj_addr=robj, build_id=build)
+
+    def test_read_for_ships_of_game_4502_only(self):
+        build = 'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae'
+        self.assertEqual(self.look(build, -100.0).contacts[0].standing, -100.0)
+        self.assertIsNone(self.look(build, -100.0, flags=0x10).contacts[0].standing)
+        self.assertIsNone(self.look(BUILD_ID, -100.0).contacts[0].standing)
+
+    def test_the_lines_the_game_draws(self):
+        for standing, said in ((-90.0, 'hostile_red'), (-89.0, 'neutral_orange'), (0.0, 'neutral_orange'), (27.1, 'ally_green'), (self.UNKNOWN, 'unresolved')):
+            with self.subTest(standing=standing):
+                self.assertEqual(affiliation_from_standing(standing), said)
+
+    def setUp(self):
+        self.red_since = {}
+
+    def fused(self, now, *ships):
+        """Each ship as the colour of its mark, its standing and whether its place was read. The marks are side by side."""
+        marks, contacts = [], []
+        for i, (colour, standing, placed) in enumerate(ships):
+            way = (0.1 * i, 0.0, 1.0)
+            if colour:
+                marks.append(RadarBlip(shape='cube', hollow=False, hardpoints=False, targeted=False, affiliation=colour, x=way[0], y=0.0, z=1.0,
+                                       rgba=(1.0, 0.0, 0.0, 1.0), distance_norm=1.0, clock=12, elevation='level'))
+            contacts.append(SensorContact(0x11110 + i * 16, 0x81, 4800.0 + i, False, True, standing=standing,
+                                          local_xyz_m=way if placed else None, unit_xyz=way if placed else None))
+        sensors = SensorSnapshot(1, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, contacts=tuple(contacts))
+        out = enrich_radar_snapshot_with_sensors(RadarSnapshot(visible=True, blips=tuple(marks)), sensors, red_since=self.red_since, now=now)
+        listed = contact_affiliations(out, sensors)
+        return [b.affiliation for b in out.blips], [listed.get(c.handle_obj) for c in contacts]
+
+    def test_a_mark_that_passes_through_red_is_not_hostile(self):
+        # At the installation in Matet on 24 December 2026 a Viper was called hostile for one second.
+        self.assertEqual(self.fused(10.0, ('hostile_red', self.UNKNOWN, True)), (['neutral_orange'], ['unresolved']))
+        self.assertEqual(self.fused(14.0, ('hostile_red', 0.0, True)), (['neutral_orange'], ['neutral_orange']))
+
+    def test_a_mark_that_stays_red_or_blinks_red_is_hostile_whatever_the_number_says(self):
+        said = [self.fused(10.0 + t, (colour, 0.0, True))[0][0] for t, colour in (
+            (0, 'hostile_red'), (1, 'neutral_orange'), (1.5, 'hostile_red'), (2.5, 'neutral_orange'), (3.0, 'hostile_red'))]
+        self.assertEqual(said, ['neutral_orange'] * 4 + ['hostile_red'])
+        self.assertEqual(self.fused(60.0, ('hostile_red', 0.0, True))[0], ['neutral_orange'])  # red long ago says nothing about now
+
+    def test_a_red_mark_without_a_ship_has_to_stay_red_too(self):
+        lost = ('hostile_red', self.UNKNOWN, False)
+        self.assertEqual([self.fused(10.0 + t, lost)[0][0] for t in (0, 1, 2, 3)], ['neutral_orange'] * 3 + ['hostile_red'])
+
+    def test_a_hostile_ship_is_known_at_once(self):
+        self.assertEqual(self.fused(10.0, ('neutral_orange', -100.0, True)), (['hostile_red'], ['hostile_red']))
+
+    def test_the_red_mark_of_a_hostile_ship_without_a_place_is_not_taken_away(self):
+        self.assertEqual(self.fused(10.0, ('hostile_red', -100.0, False), (None, 0.0, True))[0], ['hostile_red'])
+
+    def test_everything_but_hostile_stays_as_the_colour_says(self):
+        for colour in ('armed_orange', 'wing_blue', 'ally_green', 'object_white', 'unresolved'):
+            for standing in (0.0, 27.1, self.UNKNOWN):
+                with self.subTest(colour=colour, standing=standing):
+                    self.assertEqual(self.fused(10.0, (colour, standing, True))[0], [colour])
+
+    def test_another_game_version_goes_by_the_colour_alone(self):
+        self.assertEqual(self.fused(10.0, ('hostile_red', None, True)), (['hostile_red'], ['hostile_red']))
 
 
 class AspectTests(unittest.TestCase):

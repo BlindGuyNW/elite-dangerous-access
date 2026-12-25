@@ -76,6 +76,9 @@ def label(o: Any) -> str:
     if o.kind == 'cargo':
         name = pick('캐니스터', 'Canister')
         return name if not o.name else o.name if o.own_name else f'{name} ({o.name})'
+    if o.kind == 'material':
+        name = pick('재료', 'Material')
+        return f'{name} ({o.name})' if o.name else name
     if o.kind == 'wake' and o.model in ('high', 'low'):
         return pick('고에너지 FSD 웨이크', 'High Energy FSD Wake') if o.model == 'high' else pick('저에너지 FSD 웨이크', 'Low Energy FSD Wake')
     if o.kind == 'limpet':
@@ -83,7 +86,7 @@ def label(o: Any) -> str:
     if o.name:
         return o.name
     return {
-        'station': pick('정거장', 'Station'), 'wake': pick('웨이크', 'Wake'), 'material': pick('재료', 'Material'),
+        'station': pick('정거장', 'Station'), 'wake': pick('웨이크', 'Wake'),
     }.get(o.kind) or pick('미확인 물체', 'Unknown object')
 
 

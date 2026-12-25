@@ -9,6 +9,8 @@ Read-only, and only on builds whose places are known. Everything was found on 4.
   flash of an arriving ship. A limpet has its type at +0x478.
 - ``ItemHolder`` +0x70 leads to an item, and +0x8 there to its symbol, such as "navbeacon". Its name stands in the game's texts under
   "navbeacon_name". The nav beacon in Matet had one, and so does every ship ("sidewinder").
+- ``MicroResource`` +0x1E8 leads to an item too. The five materials in an "Encoded emissions" signal source had one, such as
+  "focuscrystals".
 - The other names come from the game's code, in the function at RVA 0x46EE1B0 that names every target, and nobody has met them yet.
   ``TargetData`` +0x270 and ``CargoCanister`` +0x3A0 lead to the key of a text. Its length is at +0x0 and its letters start at +0x14.
   A canister whose definition, at +0x50, has a 3 at +0x10 is called by its contents alone.
@@ -40,7 +42,7 @@ KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
     'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': {
         'rings': (0x60A6E20, 0x5A0),
         'paint': (0x60711D0, 0x23C0),
-        # Cargo and materials are known by the name of their list only. Escape pods and black boxes are cargo.
+        # Cargo is known by the name of its list only. Escape pods and black boxes are cargo.
         'kinds': {
             'wake': (0x606E800, 0x280), 'chunk': (0x604EFB0, 0x188), 'cargo': (0x6054AA0, 0x4D0), 'limpet': (0x6024A90, 0x4C0),
             'material': (0x604E070, 0x3E0),
@@ -237,7 +239,7 @@ def _each(session: Any, rows: list[Row], read_one: Callable[[Row], Any]) -> dict
 def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cache: SurroundingsCache) -> None:
     """Which kind of wake or limpet something is, and the keys of names. These are extras, so they are read apart from the kinds."""
     kinds = recipe['kinds']
-    places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], 'named': recipe['named'], 'items': recipe['items']}
+    places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], MATERIAL: kinds[MATERIAL], 'named': recipe['named'], 'items': recipe['items']}
     rows = _packet(session, lambda: {n: [r for r in _entries(session, place) if r[0] in entities] for n, place in places.items()})
     if rows is None:  # what was read before still holds, except for what is gone
         cache.types = {e: t for e, t in cache.types.items() if e in entities}
@@ -258,9 +260,9 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
         key = _key(session, row, 0x270)
         return (key, False) if key else None
 
-    def item(row: Row) -> tuple[str, bool] | None:
-        thing = _follow(session, row, 0x70)
-        symbol = _letters(session, thing + 8, _pointer(session.read(thing + 8, 8, row[1] + 0x70, thing, 0x10))) if thing else ''
+    def item(row: Row, offset: int = 0x70) -> tuple[str, bool] | None:
+        thing = _follow(session, row, offset)
+        symbol = _letters(session, thing + 8, _pointer(session.read(thing + 8, 8, row[1] + offset, thing, 0x10))) if thing else ''
         return (f'{symbol}_name', False) if symbol else None
 
     def canister(row: Row) -> tuple[str, bool] | None:
@@ -269,7 +271,8 @@ def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cac
         return (key, alone) if key else None
     cache.types = {**_each(session, rows[WAKE], wake), **_each(session, rows[LIMPET], limpet)}
     # The game asks for the name of a target first, and for that of an item last.
-    cache.names = {**_each(session, rows['items'], item), **_each(session, rows['named'], target), **_each(session, rows[CARGO], canister)}
+    cache.names = {**_each(session, rows['items'], item), **_each(session, rows['named'], target), **_each(session, rows[CARGO], canister),
+                   **_each(session, rows[MATERIAL], lambda row: item(row, 0x1E8))}
 
 
 def _text_for(o: SpaceObject, look_up: Callable[[str], str | None]) -> str | None:
