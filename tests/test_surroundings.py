@@ -7,7 +7,7 @@ import unittest
 from native.menu_watch_probe import PacketAnchorChanged
 from native.sensor_bridge import SensorContact, SensorSnapshot
 from native.surroundings import (
-    FIELD_EVERY_S, KNOWN_SURROUNDINGS_BY_BUILD, ROCK_BOX_SHARE, ROCK_LIMIT_M, SurroundingsCache, chunk_contents, is_police, read_surroundings, ship_model,
+    FIELD_EVERY_S, KNOWN_SURROUNDINGS_BY_BUILD, ROCK_BOX_SHARE, ROCK_LIMIT_M, SurroundingsCache, chunk_contents, NAME_AGAIN_S, is_police, read_surroundings, ship_model, with_names,
 )
 
 BUILD, RECIPE = next(iter(KNOWN_SURROUNDINGS_BY_BUILD.items()))
@@ -233,6 +233,90 @@ class Kinds(unittest.TestCase):
         later = read_surroundings(self.memory, contacts, build_id=BUILD, cache=self.cache, now=10.0)
         self.assertEqual((first[0].kind, later[0].kind), ('unknown', 'chunk'))
         self.assertEqual(first[0].key, later[0].key)
+
+
+class GameNames(unittest.TestCase):
+    """Names and types behind a contact, laid out as the game's code reads them."""
+
+    LOW, HIGH, FLASH, LIMPET, GOLD, POD, BEACON, DUST = (0xA00000 + i * 0x1000 for i in range(8))
+
+    def setUp(self):
+        self.memory, self.cache = Memory(), SurroundingsCache()
+        kinds, m = RECIPE['kinds'], self.memory
+        m.components(kinds['wake'], 0x600000, [self.LOW, self.HIGH, self.FLASH])
+        m.components(kinds['limpet'], 0x610000, [self.LIMPET])
+        m.components(kinds['cargo'], 0x620000, [self.GOLD, self.POD])
+        m.components(kinds['material'], 0x630000, [self.DUST])
+        m.components(RECIPE['named'], 0x640000, [self.BEACON, self.DUST])
+        for i, (name, high) in enumerate(((0x1235, 0), (0x1235, 1), (0, 0))):  # the address of the name is at an odd place in the game too
+            self.definition(0x600080 + i * kinds['wake'][1], 0x650000 + i * 0x100, 0x34)
+            m.put(0x650000 + i * 0x100 + 0x18, '<Q', name)
+            m.put(0x650000 + i * 0x100 + 0x30, '<HH', high, 1)
+        m.put(0x610080 + 0x478, '<I', 2)
+        for i, (key, form) in enumerate(((b'Gold', 2), (b'OccupiedCryoPod', 3))):
+            at = 0x620080 + i * kinds['cargo'][1]
+            self.definition(at, 0x660000 + i * 0x100, 0x20)
+            m.put(0x660000 + i * 0x100 + 0x10, '<B', form)
+            self.key(at + 0x3A0, 0x670000 + i * 0x100, key)
+        self.key(0x640080 + 0x270, 0x680000, b'NavBeacon_Target')
+
+    def definition(self, component, at, size):
+        self.memory.add(at, size)
+        self.memory.put(component + 0x50, '<Q', at)
+
+    def key(self, link, at, text):
+        self.memory.add(at, 0x14 + len(text))  # nothing behind the text may be read
+        self.memory.put(link, '<Q', at)
+        self.memory.put(at, '<Q', len(text))
+        self.memory.put(at + 0x14, f'{len(text)}s', text)
+
+    def look(self, *entities, flags=0x10, now=10.0):
+        return read_surroundings(self.memory, scanner(*(contact(e, flags, 100.0 + i, e) for i, e in enumerate(entities))),
+                                 build_id=BUILD, cache=self.cache, now=now)
+
+    def test_wakes_and_limpets_have_their_type(self):
+        self.assertEqual([(o.kind, o.model) for o in self.look(self.LOW, self.HIGH, self.FLASH, self.LIMPET)],
+                         [('wake', 'low'), ('wake', 'high'), ('wake', None), ('limpet', 'collector')])
+
+    def test_names_come_from_the_table_of_texts_and_are_asked_for_once(self):
+        texts = {'Gold_Name': 'Gold', 'OccupiedCryoPod_Name': 'Occupied Escape Pod', 'NavBeacon_Target': ' Nav Beacon'}
+        asked, known = [], {}
+        around = self.look(self.GOLD, self.POD, self.BEACON, self.DUST)
+        for _ in range(2):
+            found = with_names(self.memory, around, lambda key: asked.append(key) or texts.get(key), known, 10.0)
+        self.assertEqual([(o.kind, o.name, o.own_name) for o in found],
+                         [('cargo', 'Gold', False), ('cargo', 'Occupied Escape Pod', True), ('unknown', 'Nav Beacon', False), ('material', None, False)])
+        self.assertEqual(asked, ['Gold_Name', 'OccupiedCryoPod_Name', 'NavBeacon_Target'])
+
+    def test_a_missing_text_gives_no_name_and_is_looked_for_again_later(self):
+        around, texts, known = self.look(self.GOLD, self.BEACON), {'Gold_Name': '$other;'}, {}
+        self.assertEqual([o.name for o in with_names(self.memory, around, texts.get, known, 10.0)], [None, None])
+        texts['Gold_Name'] = 'Gold'
+        self.assertEqual([o.name for o in with_names(self.memory, around, texts.get, known, 11.0)], [None, None])
+        self.assertEqual([o.name for o in with_names(self.memory, around, texts.get, known, 10.0 + NAME_AGAIN_S)], ['Gold', None])
+
+    def test_a_name_that_cannot_be_read_costs_only_itself(self):
+        def fail(at):
+            if 0x670000 <= at < 0x670100:
+                raise ValueError('nothing there')
+        self.memory.before_read = fail
+        found = self.look(self.GOLD, self.POD, self.LIMPET, self.BEACON)
+        self.assertEqual([(o.kind, o.name_key) for o in found],
+                         [('cargo', None), ('cargo', 'OccupiedCryoPod'), ('limpet', None), ('unknown', 'NavBeacon_Target')])
+        self.assertIsNone(self.memory.packet_id)
+
+    def test_an_address_used_again_does_not_keep_the_old_words(self):
+        self.memory.components(RECIPE['paint'], 0x6A0000, [self.LIMPET])
+        self.memory.add(0x6B0000, 0x100)
+        self.memory.put(0x6A0080 + 0x2F8, '<Q', 0x6B0000)
+        self.memory.put(0x6B0014, '22s', b'PaintJob_Adder_Default')
+        self.assertEqual(self.look(self.LIMPET)[0].model, 'collector')
+        self.memory.put(0x610080 + 0x38, '<Q', 0)  # the limpet is gone, and a ship has its address
+        self.assertEqual(self.look(self.LIMPET, flags=0x81, now=20.0)[0].model, 'Adder')
+        self.assertEqual([o.model for o in self.look(self.FLASH, now=30.0)], [None])
+
+    def test_a_ship_keeps_its_own_name(self):
+        self.assertIsNone(self.look(self.BEACON, flags=0x81)[0].name_key)
 
 
 class Names(unittest.TestCase):

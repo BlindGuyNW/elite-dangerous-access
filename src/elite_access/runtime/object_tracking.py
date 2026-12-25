@@ -38,9 +38,10 @@ class Tracked:
 def tracked_name(o: Any) -> str:
     """The name inside a sentence, such as "tracked large rock" but "tracked Eagle"."""
     if o.kind == 'chunk':
-        return pick('채굴 조각', 'mining chunk')
+        return pick('채굴 조각', 'Mining Fragment')
     name = label(o)
-    return name if o.kind == 'ship' and o.model else name[:1].lower() + name[1:]
+    own_words = o.kind == 'rock' or (o.kind in ('ship', 'station', 'unknown') and not o.model and not o.name)
+    return name[:1].lower() + name[1:] if own_words else name
 
 
 class ObjectTrackingMixin:

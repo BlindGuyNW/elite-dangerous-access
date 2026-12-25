@@ -5,6 +5,11 @@ Read-only, and only on builds whose places are known. Everything was found on 4.
 - A contact's flags tell ships (0x81) and stations (0x2) from everything else (0x10). What else it is shows in which list of
   components holds an entry for it. A wake has a ``HyperspaceCloudComponent``, the cloud that a jump leaves behind. The
   display called one of them "High Energy FSD Wake" on that day.
+- A wake's +0x50 leads to its definition. The number at +0x30 there is 1 for high energy and 0 for low, and +0x18 is empty for the
+  flash of an arriving ship. A limpet has its type at +0x478.
+- The other names come from the game's code, in the function at RVA 0x46EE1B0 that names every target, and nobody has met them yet.
+  ``TargetData`` +0x270 and ``CargoCanister`` +0x3A0 lead to the key of a text. Its length is at +0x0 and its letters start at +0x14.
+  A canister whose definition, at +0x50, has a 3 at +0x10 is called by its contents alone.
 - ``ShipPersonalisationComponent`` +0x2F8 leads to the name of the ship's paint job, text at +0x14, such as "PaintJob_Adder_Default".
 - ``LevelRingCellManager`` +0x70 leads to a table. Its +0x288 is the first of a chain of blocks and +0x290 their number. A block
   starts with the address of the next one and its size, 0x2410. From +0x10 it holds 64 entries of 0x90 bytes. An entry has the
@@ -16,35 +21,41 @@ The core rocks are left unmarked on purpose: a sighted pilot can only tell them 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import struct
-from typing import Any
+from typing import Any, Callable
 
 from elite_access.native_client import NativeReadError
 from native.menu_watch_probe import PacketAnchorChanged
 from native.sensor_transforms import _discard_packet, _end_packet, _finite_vec3, _is_plausible_user_ptr, _read_batch_chunked
 
 Vec3 = tuple[float, float, float]
+Row = tuple[int, int, bytes, int, int, int]  # entity, address and bytes of a component, and the slot, start and size of its block
 
 # Where each list of components is, and the size of one component.
 KNOWN_SURROUNDINGS_BY_BUILD: dict[str, dict[str, Any]] = {
     'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': {
         'rings': (0x60A6E20, 0x5A0),
         'paint': (0x60711D0, 0x23C0),
-        # Cargo and escape pods are known by the name of their list only. Nobody has met one yet.
+        # Cargo and materials are known by the name of their list only. Escape pods and black boxes are cargo.
         'kinds': {
-            'wake': (0x606E800, 0x280),
-            'chunk': (0x604EFB0, 0x188), 'cargo': (0x6054AA0, 0x4D0), 'limpet': (0x6024A90, 0x4C0), 'escape_pod': (0x603E250, 0x260),
+            'wake': (0x606E800, 0x280), 'chunk': (0x604EFB0, 0x188), 'cargo': (0x6054AA0, 0x4D0), 'limpet': (0x6024A90, 0x4C0),
+            'material': (0x604E070, 0x3E0),
         },
+        'named': (0x6098F20, 0x320),
         'rock_type': 0x55F3788,
         'body_type': 0x5180B48,
     },
 }
 
 FLAG_SHIP, FLAG_STATION = 0x81, 0x2
-SHIP, STATION, WAKE, CHUNK, CARGO, LIMPET, POD, ROCK, UNKNOWN = (
-    'ship', 'station', 'wake', 'chunk', 'cargo', 'limpet', 'escape_pod', 'rock', 'unknown')
+SHIP, STATION, WAKE, CHUNK, CARGO, LIMPET, MATERIAL, ROCK, UNKNOWN = (
+    'ship', 'station', 'wake', 'chunk', 'cargo', 'limpet', 'material', 'rock', 'unknown')
+LIMPETS = ('hatch_breaker', 'fuel_transfer', 'collector', 'prospector', 'repair', 'research', 'decontamination', 'recon')
+_OWN_NAME = 3  # in the definition of a canister: the thing is called by its contents alone
+_LONGEST_KEY = 200
+NAME_AGAIN_S = 30.0  # how long to wait before a text that was not found is looked for again
 
 ROCK_LIMIT_M = 10_000.0  # our own choice of how far a pilot can make out a rock
 MOST_ROCKS = 400
@@ -65,18 +76,24 @@ class SpaceObject:
     kind: str
     distance_m: float
     unit_ruf: Vec3 | None  # right, up and forward as seen from the ship
-    model: str | None = None  # the type of a ship, or what a chunk is made of
+    model: str | None = None  # the type of a ship or limpet, what a chunk is made of, or "high" and "low" for a wake
     affiliation: str | None = None  # the colour of its mark on the radar, in words
     is_target: bool = False
     size_m: float | None = None  # from the middle to the surface, for rocks
     police: bool = False
+    name_key: str | None = None  # where the game's own name, or what a canister holds, stands in its table of texts
+    name: str | None = None  # the text itself, filled in by with_names
+    own_name: bool = False  # the contents of the canister are its name, as with an escape pod
 
 
 @dataclass
 class SurroundingsCache:
     kinds: dict[int, str] = field(default_factory=dict)  # by entity
-    models: dict[int, str] = field(default_factory=dict)
+    models: dict[int, str] = field(default_factory=dict)  # of ships
+    contents: dict[int, str] = field(default_factory=dict)  # of chunks
+    types: dict[int, str] = field(default_factory=dict)  # of wakes and limpets
     police: set[int] = field(default_factory=set)
+    names: dict[int, tuple[str, bool]] = field(default_factory=dict)  # the key, and whether it stands alone
     kinds_at: float = -1e9
     rocks: dict[int, Vec3] = field(default_factory=dict)
     slots: dict[int, int] = field(default_factory=dict)  # where the address of each rock was read
@@ -184,10 +201,97 @@ def _text(raw: bytes) -> str:
     return raw.split(b'\0')[0].decode('ascii', 'ignore')
 
 
+def _follow(session: Any, row: Row, offset: int) -> int:
+    """Where a pointer in a component leads."""
+    _entity, at, _raw, slot, block, length = row
+    return _pointer(session.read(at + offset, 8, slot, block, length))
+
+
+def _key(session: Any, row: Row, offset: int) -> str:
+    """The key of a text that a component points to."""
+    link = _follow(session, row, offset)
+    if not link:
+        return ''
+    length = struct.unpack('<Q', session.read(link, 8, row[1] + offset, link, 8))[0]
+    if not 0 < length <= _LONGEST_KEY:
+        return ''
+    raw = session.read(link + 0x14, length, row[1] + offset, link, 0x14 + length)
+    return raw.split(b'\0')[0].decode('utf-8', 'ignore').strip()
+
+
+def _each(session: Any, rows: list[Row], read_one: Callable[[Row], Any]) -> dict[int, Any]:
+    """What was read for each row, by entity. If one of them spoils the packet, they are read one by one, so that only that one is lost."""
+    together = _packet(session, lambda: {row[0]: read_one(row) for row in rows}) if rows else {}
+    if together is None:
+        together = {row[0]: _packet(session, lambda row=row: read_one(row)) for row in rows}
+    return {entity: found for entity, found in together.items() if found}
+
+
+def _learn_details(session: Any, recipe: dict[str, Any], entities: set[int], cache: SurroundingsCache) -> None:
+    """Which kind of wake or limpet something is, and the keys of names. These are extras, so they are read apart from the kinds."""
+    kinds = recipe['kinds']
+    places = {WAKE: kinds[WAKE], LIMPET: kinds[LIMPET], CARGO: kinds[CARGO], 'named': recipe['named']}
+    rows = _packet(session, lambda: {n: [r for r in _entries(session, place) if r[0] in entities] for n, place in places.items()})
+    if rows is None:  # what was read before still holds, except for what is gone
+        cache.types = {e: t for e, t in cache.types.items() if e in entities}
+        cache.names = {e: n for e, n in cache.names.items() if e in entities}
+        return
+
+    def wake(row: Row) -> str | None:
+        definition = _follow(session, row, 0x50)
+        raw = session.read(definition, 0x34, row[1] + 0x50, definition, 0x34) if definition else bytes(0x34)
+        named, high = struct.unpack_from('<Q', raw, 0x18)[0], struct.unpack_from('<H', raw, 0x30)[0]
+        return ('high' if high else 'low') if named else None
+
+    def limpet(row: Row) -> str | None:
+        number = struct.unpack('<I', session.read(row[1] + 0x478, 4, *row[3:]))[0]
+        return LIMPETS[number] if number < len(LIMPETS) else None
+
+    def target(row: Row) -> tuple[str, bool] | None:
+        key = _key(session, row, 0x270)
+        return (key, False) if key else None
+
+    def canister(row: Row) -> tuple[str, bool] | None:
+        key, definition = _key(session, row, 0x3A0), _follow(session, row, 0x50)
+        alone = bool(definition) and session.read(definition + 0x10, 1, row[1] + 0x50, definition, 0x11)[0] == _OWN_NAME
+        return (key, alone) if key else None
+    cache.types = {**_each(session, rows[WAKE], wake), **_each(session, rows[LIMPET], limpet)}
+    cache.names = {**_each(session, rows['named'], target), **_each(session, rows[CARGO], canister)}
+
+
+def _text_for(o: SpaceObject, look_up: Callable[[str], str | None]) -> str | None:
+    key = o.name_key or ''
+    if key.startswith('&'):  # already a text
+        text: str | None = key[1:].rstrip(';')
+    else:
+        key = key.removeprefix('$').removesuffix(';')
+        # Cargo is stored by its symbol, and its name stands under the symbol with "_Name".
+        text = (look_up(f'{key}_Name') or look_up(key)) if o.kind == CARGO else look_up(key)
+    text = (text or '').strip()
+    return text if '$' not in text else None
+
+
+def with_names(session: Any, objects: tuple[SpaceObject, ...], look_up: Callable[[str], str | None], known: dict[tuple[bool, str], tuple[str | None, float]],
+               now: float) -> tuple[SpaceObject, ...]:
+    """The same objects with the game's words for them. Without a text, the mod's own word for the kind has to do.
+
+    ``known`` keeps the texts, so the game is asked once for each. The table of texts is large and is read in the first call.
+    A text that was not found is looked for again after a while."""
+    def place(o: SpaceObject) -> tuple[bool, str]:
+        return o.kind == CARGO, o.name_key or ''
+    new = {place(o): o for o in objects if o.name_key}
+    new = {k: o for k, o in new.items() if k not in known or (not known[k][0] and now - known[k][1] >= NAME_AGAIN_S)}
+    if new:
+        found = _packet(session, lambda: {k: _text_for(o, look_up) for k, o in new.items()}, commands=6000, ms=3000) or {}
+        known.update({k: (found.get(k) or None, now) for k in new})
+    return tuple(replace(o, name=known[place(o)][0]) if o.name_key else o for o in objects)
+
+
 def _learn_kinds(session: Any, recipe: dict[str, Any], entities: set[int], cache: SurroundingsCache) -> bool:
     """Find out what each entity is, and the types of ships. True once every list was read."""
-    def lists() -> dict[int, str]:
+    def lists() -> tuple[dict[int, str], dict[int, str]]:
         found: dict[int, str] = {}
+        contents: dict[int, str] = {}
         for kind, place in recipe['kinds'].items():
             rows = [r for r in _entries(session, place) if r[0] in entities]
             found.update({r[0]: kind for r in rows if r[0] not in found})
@@ -198,8 +302,8 @@ def _learn_kinds(session: Any, recipe: dict[str, Any], entities: set[int], cache
                 if link:
                     made_of = chunk_contents(_text(session.read(link + 0x14, 0x70, row[1] + 0x160, link, 0x84)))
                     if made_of:
-                        cache.models[row[0]] = made_of
-        return found
+                        contents[row[0]] = made_of
+        return found, contents
 
     def paints() -> dict[int, str]:
         found: dict[int, str] = {}
@@ -216,9 +320,10 @@ def _learn_kinds(session: Any, recipe: dict[str, Any], entities: set[int], cache
     kinds = _packet(session, lists)
     if kinds is None:
         return False
-    cache.kinds = kinds
+    cache.kinds, cache.contents = kinds
     models = _packet(session, paints)
     cache.models.update(models or {})
+    _learn_details(session, recipe, entities, cache)
     cache.models = {e: m for e, m in cache.models.items() if e in entities}
     return models is not None
 
@@ -348,6 +453,9 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
     if entities and now - cache.kinds_at >= (KINDS_EVERY_S if news else 5 * KINDS_EVERY_S):
         cache.kinds_at = now
         _learn_kinds(session, recipe, entities, cache)
+    if not entities:  # the game may use an address again for another thing
+        cache.kinds, cache.models, cache.contents, cache.types, cache.names = {}, {}, {}, {}, {}
+    details = {SHIP: cache.models, CHUNK: cache.contents}
     out = []
     for c in sensors.contacts:
         if c.flags & FLAG_SHIP == FLAG_SHIP:
@@ -356,9 +464,11 @@ def read_surroundings(session: Any, sensors: Any, *, build_id: str | None, cache
             kind = STATION
         else:  # beacons and wrecks stay in place just as wakes do, so what is in none of the lists has no known kind
             kind = cache.kinds.get(c.entity) or UNKNOWN
+        name_key, own_name = cache.names.get(c.entity, (None, False)) if kind != SHIP else (None, False)
         out.append(SpaceObject(
             key=('contact', c.handle_obj), kind=kind, distance_m=c.distance_m, unit_ruf=c.unit_xyz,
-            model=cache.models.get(c.entity), police=c.entity in cache.police, affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked))
+            model=details.get(kind, cache.types).get(c.entity), police=c.entity in cache.police, affiliation=(affiliations or {}).get(c.handle_obj), is_target=c.is_locked,
+            name_key=name_key, own_name=own_name))
     axes = getattr(sensors, 'own_axes', None)
     if axes is not None:
         if now - cache.field_at >= FIELD_EVERY_S:
