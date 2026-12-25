@@ -140,6 +140,27 @@ class _FakePJA:
 
 
 class PostJumpArrivalRegressionTests(unittest.TestCase):
+    def test_only_a_blue_compass_is_an_escape_vector(self):
+        """Near Orna on 2026-12-25 the mod said "escape vector" while the compass was on the station behind the star."""
+        from elite_access.ui import UIProvider
+
+        for colour, real in ((1, False), (3, False), (2, True), (4, True)):
+            with self.subTest(colour=colour):
+                state = {
+                    'context.vehicle': 'ship', 'navigation.gui_focus': 0, 'flight.supercruise': False, 'flight.fsd_jump': False,
+                    'flight.fsd_charging': True, 'vehicle.docked': False, 'vehicle.landed': False, 'warning.danger': True,
+                }
+                w = _make_sync_worker(state_map=state, pja=None, in_game=True)
+                w._near_body_for_escape = True
+                w.provider = UIProvider.__new__(UIProvider)
+                w.provider.latest_compass_snapshot = lambda max_age_s=1.5: None
+                w._resolve_live_compass_snapshot = lambda _s, colour=colour, **_kw: SimpleNamespace(active=True, prev_dir=colour)
+                seen = {}
+                w._sync_dashboard_assists_and_monitors = lambda seen=seen, **kw: seen.update(kw)
+                w._sync_dashboard_context()
+                self.assertEqual(seen['want_escape_align'], real)
+                self.assertEqual(seen['want_escape_probe'], not real)  # it keeps looking from the start of the charge
+
     def test_pending_arrival_survives_transient_flags_zero_and_blocks_escape_align_race(self):
         state = {
             'context.vehicle': None,

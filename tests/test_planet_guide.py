@@ -205,9 +205,9 @@ class PlanetGuideTests(unittest.TestCase):
                 said += [step.text] if step.text else []
         self.assertEqual(said, ['The planet is in the way, beacon guiding you around it', 'Path clear, beacon on Sol'])
 
-    def _past_the_planet(self, apart_deg, height_ratio, nose_deg, *, turn=6.0):
-        """Fly past Sharur A 3 to a station 633 light seconds away. Angles count from the planet's centre."""
-        size, now, late, guide, said, stages = 70_656_322.0, 0.0, 3.0, PlanetGuide(), [], []
+    def _past_the_planet(self, apart_deg, height_ratio, nose_deg, *, turn=6.0, star=False):
+        """Fly past Sharur A 3 or the star Orna to a station 633 light seconds away. Angles count from the centre."""
+        size, name, now, late, guide, said, stages = 118_456_600.0 if star else 70_656_322.0, 'Orna' if star else 'Sharur A 3', 0.0, 3.0, PlanetGuide(), [], []
         a, n = math.radians(apart_deg), math.radians(nose_deg)
         station, fwd, pos = (633 * 2.998e8 * math.sin(a), -633 * 2.998e8 * math.cos(a)), (math.sin(n), -math.cos(n)), (0.0, size * (1 + height_ratio))
         closest = math.inf
@@ -217,7 +217,7 @@ class PlanetGuideTests(unittest.TestCase):
             to = (station[0] - pos[0], station[1] - pos[1])
             seen = [(v[0] * fwd[1] - v[1] * fwd[0], v[0] * fwd[0] + v[1] * fwd[1]) for v in ((-pos[0], -pos[1]), to)]
             down, ahead = (_unit((x, y, 0.0)) for x, y in seen)
-            step = guide.update(PlanetFacts(size, centre - size, math.hypot(*to), 'Battuta Station', False, planet='Sharur A 3'), down, ahead, now=now)
+            step = guide.update(PlanetFacts(size, centre - size, math.hypot(*to), 'Battuta Station', False, planet=name, star=star), down, ahead, now=now)
             said += [step.text] if step.text else []
             stages += [step.stage] if not stages or stages[-1] != step.stage else []
             if step.stage == 'direct' and ahead[1] > 0.99:
@@ -226,7 +226,7 @@ class PlanetGuideTests(unittest.TestCase):
             if now >= late:  # nobody turns at once
                 turned = max(-math.radians(turn) * 0.25, min(math.radians(turn) * 0.25, want))
                 fwd = (fwd[0] * math.cos(turned) + fwd[1] * math.sin(turned), fwd[1] * math.cos(turned) - fwd[0] * math.sin(turned))
-            speed = min(12e6, max(30_000.0, (centre - size) / 4.5))  # as fast as the recorded flight near the planet
+            speed = min(68e6 if star else 12e6, max(30_000.0, (centre - size) / (6.0 if star else 4.5)))  # as fast as the recorded flight near the planet
             pos = (pos[0] + fwd[0] * speed * 0.25, pos[1] + fwd[1] * speed * 0.25)
             now += 0.25
         return closest, stages, said
@@ -249,6 +249,20 @@ class PlanetGuideTests(unittest.TestCase):
             for height in (1.6, 4.0, 15.0):
                 with self.subTest(apart=apart, height=height):
                     self.assertGreater(self._past_the_planet(apart, height, min(apart, 17))[0], 1.1)
+
+    def test_leaving_a_star_that_hides_a_far_station(self):
+        """Orna on 2026-12-25. The game stops the ship at 1.43 radii, and the older detour turned it back to the star."""
+        with use_language('en'):
+            closest, stages, said = self._past_the_planet(15, 0.43, 171, star=True, turn=12.0)
+            self.assertGreaterEqual(closest, 1.429)
+            self.assertEqual(stages, ['away', 'around', 'direct'])
+            self.assertEqual(said, ['Orna is in the way, beacon guiding you away first', 'Orna is in the way, beacon guiding you around it',
+                                    'Path clear, beacon on Battuta Station'])
+            for height in (3.45, 6.0, 15.0):  # in a straight line towards it, as after leaving Fuzong Base
+                with self.subTest(height=height):
+                    closest, stages, said = self._past_the_planet(6, height, 6, star=True, turn=12.0)
+                    self.assertGreater(closest, 1.6)
+                    self.assertEqual(stages, ['around', 'direct'])
 
     def test_a_planet_that_is_not_in_the_way_changes_nothing(self):
         for apart, height in ((120, 0.101), (60, 3.0), (30, 15.0)):

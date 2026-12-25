@@ -72,7 +72,8 @@ class EnhancedBeaconRouter:
         obscured_armed: bool,
         dest_vec: tuple[float, float, float] | None,
         now_mono: float,
-        planet_guided: Any = None,  # the planet on the scanner that the planet guide decides about
+        planet_guided: Any = None,  # the planet or star on the scanner that the planet guide decides about
+        guided_away: bool = False,  # straight away from it is right for a hot ship too
     ) -> list[ColliderPoint]:
         if radar_snap is None or not getattr(radar_snap, 'visible', False):
             self._prev_primary_dist = None
@@ -180,7 +181,7 @@ class EnhancedBeaconRouter:
             if ang_rad_deg < 6.0 and (is_hazard or primary_emergency):
                 ang_rad_deg = 6.0
 
-            if sp is planet_guided and kind == 'planet_body':
+            if sp is planet_guided and (kind == 'planet_body' or guided_away):
                 continue  # the planet guide decides about this one
             # If landing on this planet and target is in front, do not treat destination planet as repulsive.
             if kind == 'planet_body' and suppress_planet_body and not obscured_armed and not impact:
@@ -388,7 +389,8 @@ class EnhancedBeaconRouter:
         scooping: bool = False,
         heat_pct: float | None = None,
         obscured_armed: bool = False,
-        planet_guided: Any = None,  # the planet on the scanner that the planet guide decides about
+        planet_guided: Any = None,  # the planet or star on the scanner that the planet guide decides about
+        guided_away: bool = False,  # straight away from it is right for a hot ship too
         now_mono: float | None = None,
     ) -> GuidedBeaconSolution:
         """Compute live 3D collider soundscape points and speed/TTC-scaled safe guide vector."""
@@ -450,6 +452,7 @@ class EnhancedBeaconRouter:
                 dest_vec=dest_vec,
                 now_mono=now,
                 planet_guided=planet_guided,
+                guided_away=guided_away,
             )
         else:
             self._star_latched = False

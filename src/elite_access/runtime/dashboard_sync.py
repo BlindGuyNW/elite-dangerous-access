@@ -483,17 +483,11 @@ class DashboardSyncMixin:
                 or compass_fsd_blue
                 or hyperdrive_now
                 or supercruise_now
-                or (
-                    not supercruise_now
-                    and (
-                        self._near_body_for_escape
-                        or in_danger_now
-                        or overheating_now
-                        or near_planet_alt
-                    )
-                )
             )
         )
+        # Danger or a planet nearby only makes an escape vector likely. The game shows a real one in blue: five of five in
+        # the recordings of 2026-12-24 and 25, while a charge in danger near Orna had none and pointed at the star.
+        escape_likely = bool(self._near_body_for_escape or in_danger_now or overheating_now or near_planet_alt)
         want_escape_probe = (
             in_game
             and isinstance(self.provider, UIProvider)
@@ -508,7 +502,7 @@ class DashboardSyncMixin:
             and gui_focus in (None, 0)
             and not dash_open
             and is_fg
-            and charge_elapsed >= 3.5
+            and (charge_elapsed >= 3.5 or escape_likely)
         )
 
         last_arr_mono = float(getattr(self, '_last_fsd_jump_arrival_mono', -1e9))

@@ -38,6 +38,22 @@ STATION_MARGIN_SHARE = 0.6    # and at most this share of how large the planet l
 CLOSEST_PASS_RATIO = 1.2      # no straight way to a far destination comes closer to the planet's centre than this
 FAR_BEYOND_RATIO = 3.0        # a destination this many radii above the planet belongs somewhere else
 AWAY_ENTER_RATIO, AWAY_EXIT_RATIO = 1.25, 2.0  # fly away from closer than the first until farther than the second
+
+
+@dataclass(frozen=True)
+class Room:
+    """How far to stay from the centre, in radii."""
+
+    closest_pass: float = CLOSEST_PASS_RATIO
+    wide_height: float = WIDE_HEIGHT_RATIO
+    away_enter: float = AWAY_ENTER_RATIO
+    away_exit: float = AWAY_EXIT_RATIO
+
+
+PLANET_ROOM = Room()
+# The game stopped the ship at 1.43 radii of the star Orna on 2026-12-25. A jump ends at 1.9 radii or more, and there the
+# ship need not turn around, so "away" begins closer than that. All four are our own choices.
+STAR_ROOM = Room(closest_pass=1.7, wide_height=2.0, away_enter=1.8, away_exit=2.5)
 # Our own choices, after players' advice to descend at about 40 to 45 degrees from 100 to 200 km. To be
 # checked against a real glide. The angle is the one at which the ship would arrive at the port.
 DESCENT_DEG = 40.0
@@ -67,6 +83,7 @@ class PlanetFacts:
     name: str | None = None
     on_ground: bool | None = None  # None when the game does not say, and False for a planet without a ground to land on
     planet: str | None = None
+    star: bool = False
     only_passing: bool = False  # from supercruise itself, for planets that the ship passes on the way to somewhere else
 
 
@@ -155,6 +172,7 @@ class PlanetGuide:
                 self.reset()
             return None
         self._seen_at = now
+        room = STAR_ROOM if facts.star else PLANET_ROOM
         radius, centre, distance = facts.radius_m, facts.radius_m + facts.height_m, facts.distance_m
         from_centre = _mix(target, distance, down, -centre)
         above_ground = math.sqrt(_dot(from_centre, from_centre)) / radius - 1.0
@@ -175,15 +193,15 @@ class PlanetGuide:
             apart_deg = math.degrees(math.acos(max(-1.0, min(1.0, _dot(down, target)))))
             blocked_deg = planet_deg + min(STATION_MARGIN_DEG, STATION_MARGIN_SHARE * planet_deg)
             if far:
-                blocked_deg = max(blocked_deg, math.degrees(math.asin(min(1.0, CLOSEST_PASS_RATIO * radius / centre))) + 2.0)
+                blocked_deg = max(blocked_deg, math.degrees(math.asin(min(1.0, room.closest_pass * radius / centre))) + 2.0)
             hidden = apart_deg < blocked_deg + (3.0 if self._hidden else 0.0)
         self._hidden, self._far = hidden, far
-        self._leaving = far and hidden and centre < radius * (AWAY_EXIT_RATIO if self._leaving else AWAY_ENTER_RATIO)
+        self._leaving = far and hidden and centre < radius * (room.away_exit if self._leaving else room.away_enter)
 
         if self._leaving:
             stage, vector = 'away', (-down[0], -down[1], -down[2])
         elif hidden:
-            stage, vector = 'around', self._around(radius, centre, down, target, WIDE_HEIGHT_RATIO if far else AROUND_HEIGHT_RATIO)
+            stage, vector = 'around', self._around(radius, centre, down, target, room.wide_height if far else AROUND_HEIGHT_RATIO)
         elif on_ground:
             stage, vector = self._approach(facts, down, target, from_centre)
         else:
@@ -288,7 +306,7 @@ def _distance(metres: float) -> str:
 def apply_planet_step(solution: GuidedBeaconSolution, step: PlanetStep, compass: Any) -> GuidedBeaconSolution:
     """Point the beacon where the guide says. An obstacle or star that the router steers around comes first."""
     # Beside the planet another planet or moon on the scanner may not turn the ship back.
-    first = solution.detour_active and not (step.stage == 'away' and solution.detour_kind == 'planet_body')
+    first = solution.detour_active and not (step.stage == 'away' and solution.detour_kind in ('planet_body', 'hazard_star'))
     if first or not step.off_compass:
         return replace(solution, planet_stage=step.stage)
     az, el, off, in_front, aligned = _angles_from_unit_vec(step.vector)

@@ -60,9 +60,9 @@ def _detour_prefix(detour_kind: str | None) -> str:
     if detour_kind == 'planet_body':
         return pick('행성 우회', 'Planet detour')
     if detour_kind == 'planet_around':
-        return pick('행성 우회', 'Around the planet')
+        return pick('우회 경로', 'Way around')
     if detour_kind == 'planet_away':
-        return pick('행성에서 멀어지기', 'Away from the planet')
+        return pick('벗어나는 경로', 'Way out')
     if detour_kind == 'planet_gate':
         return pick('하강 준비', 'Before the descent')
     if detour_kind == 'normal_obstacle':

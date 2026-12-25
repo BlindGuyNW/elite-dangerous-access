@@ -615,6 +615,7 @@ class TestShipStateHub(unittest.TestCase):
             struct.pack_into('<Q', record, 0, MOD_BASE + kind)
             struct.pack_into('<Q', record, 0x18, number)
             struct.pack_into('<d', record, 0x710, 70_656_322.24)
+            struct.pack_into('<f', record, 0x428, 118_456_600.0)
             struct.pack_into('<QQd', cruise, 0x4E0, body, name, distance)
             struct.pack_into('<Q', here, 0x140, place)
             # The ship's right, up and forward, and the planet's centre 77,739 km below it
@@ -631,7 +632,8 @@ class TestShipStateHub(unittest.TestCase):
         self.assertEqual(planet.direction, (0.0, 0.0, -1.0))
         self.assertFalse(read(place=number + (1 << 55)).same_place)
         star = read(kind=0x55F7738)
-        self.assertEqual((star.name, star.is_planet, star.radius_m), ('Sharur A 3', False, None))
+        self.assertEqual((star.is_planet, star.is_star, star.radius_m), (False, True, 118_456_600.0))
+        self.assertEqual((read(kind=0x55F0000).is_star, read(kind=0x55F0000).radius_m), (False, None))
         self.assertIsNone(read(distance=float('nan')).distance_m)
         self.assertIsNone(read(parts=False).distance_m)  # not in supercruise, and it replaces the last reading
         self.assertIsNone(read(build_id=VERIFIED_BUILD))

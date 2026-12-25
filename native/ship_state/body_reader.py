@@ -22,6 +22,8 @@ from .constants import (
     PLACE_BODY_ID_OFF,
     PLACE_READ_SIZE,
     PLANET_BODY_VT_BY_BUILD,
+    STAR_BODY_VT_BY_BUILD,
+    STAR_RADIUS_OFF,
     _clean_float,
     _read_cobra_ref_string,
     _rethrow_if_packet_dead,
@@ -62,14 +64,15 @@ def read_near_body(
         head = session.read(body, BODY_ID_OFF + 8, at + CRUISE_BODY_OFF, body, 0x800)
         kind, number = struct.unpack_from('<Q', head, 0)[0], struct.unpack_from('<Q', head, BODY_ID_OFF)[0]
         name = _read_cobra_ref_string(session, at + CRUISE_BODY_NAME_OFF, name_at, max_len=80) if _is_plausible_user_ptr(name_at) else ''
-        if kind != mb + planet_vt:
+        star = kind == mb + STAR_BODY_VT_BY_BUILD[build_id]
+        if kind != mb + planet_vt and not star:
             return NearBodyView(captured_mono=now, name=name, distance_m=distance)
-        raw = session.read(body + BODY_RADIUS_OFF, 8, at + CRUISE_BODY_OFF, body, 0x800)
+        raw = session.read(body + (STAR_RADIUS_OFF if star else BODY_RADIUS_OFF), 4 if star else 8, at + CRUISE_BODY_OFF, body, 0x800)
     except (NativeReadError, PacketAnchorChanged, ValueError, struct.error) as exc:
         _rethrow_if_packet_dead(session, exc)
         return nothing
-    radius = _clean_float(struct.unpack('<d', raw)[0], min_v=1e4, max_v=1e9)
+    radius = _clean_float(struct.unpack('<f' if star else '<d', raw)[0], min_v=1e3 if star else 1e4, max_v=2e12 if star else 1e9)
     place = read_verified('SpaceLocationComponent', PLACE_READ_SIZE)
-    same = place is not None and number >> BODY_ID_SHIFT != 0 and struct.unpack_from('<Q', place[1], PLACE_BODY_ID_OFF)[0] == number
-    return NearBodyView(captured_mono=now, name=name, distance_m=distance, radius_m=radius, is_planet=True, same_place=same,
+    same = place is not None and (star or number >> BODY_ID_SHIFT != 0) and struct.unpack_from('<Q', place[1], PLACE_BODY_ID_OFF)[0] == number
+    return NearBodyView(captured_mono=now, name=name, distance_m=distance, radius_m=radius, is_planet=not star, is_star=star, same_place=same,
                         direction=_direction_to_centre(place[1]) if same else None)

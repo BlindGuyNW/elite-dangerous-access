@@ -15,7 +15,7 @@ from ..enhanced_beacon import (
     apply_planet_step,
     ship_angular_speed_deg_s,
 )
-from ..enhanced_beacon.planet_guide import AROUND, AWAY, GATE
+from ..enhanced_beacon.planet_guide import AROUND, AWAY, GATE, STAR_ROOM
 from ..flight_monitor import parse_distance_km
 from ..i18n import pick
 from ..scoop_target_filter import ScoopTargetFilter, fresh_scoop_reference, is_scoop_reading
@@ -28,8 +28,9 @@ SAY_BLIND_S = 4.0  # our own choice, as for a tracked object
 NEAR_BODY_S = 3.0  # how long a reading of it counts
 NEAR_BODY_RADII = 20.0  # farther away it is a small dot
 NO_GROUND_RADIUS_M = 20_000_000.0  # no planet of this size has a ground to land on
+SMALLEST_STAR_M = 20_000_000.0  # the game keeps ships much farther away from white dwarfs and neutron stars than their size says
 PLANET_LOST_S = 8.0  # how long the beacon waits for a new reading, for example after the pilot was in another window
-ENTRY_QUIET_S = 3.5  # after the jump into supercruise next to a planet, until the first reading of it
+ENTRY_QUIET_S = 3.5  # at most this long after the ship entered supercruise, until the first reading of what is beside it
 FAR_FROM_PLANET_KM = 100.0  # our own choice: no port to land at is this far away in normal space
 
 
@@ -398,7 +399,7 @@ class EnhancedBeaconSyncMixin:
             'dest_bid': getattr(self, '_status_dest_body_id', None),
             'verbosity': getattr(ctrl, 'verbosity', 'normal') if ctrl is not None else 'normal',
             'post_jump_active': bool(pja is not None and pja.active),
-            'planet': self._read_planet_facts(body_name_now) if supercruise_now else None,
+            'planet': (self._read_star_facts(scooping_now) or self._read_planet_facts(body_name_now)) if supercruise_now else None,
             'close_planet': supercruise_now and self._close_planet() is not None,
             # Low over a planet in normal space: is the destination somewhere else? None when nobody knows.
             'leaving_planet': self._destination_far_away() if (
@@ -454,6 +455,26 @@ class EnhancedBeaconSyncMixin:
             planet=planet, only_passing=passing and solid,
         )
 
+    def _read_star_facts(self, scooping: bool) -> PlanetFacts | None:
+        """The star beside the ship and a destination far beyond it. Not while scooping, and the older detour leads after a jump."""
+        star = self._near_body()
+        if star is None or not star.is_star or not star.same_place or star.radius_m is None or star.radius_m < SMALLEST_STAR_M:
+            return None
+        far = star.distance_m / star.radius_m
+        jumped = time.monotonic() - float(getattr(self, '_last_fsd_jump_arrival_mono', -1e9)) <= 35.0
+        if scooping or not 1.0 < far <= NEAR_BODY_RADII or (jumped and far >= STAR_ROOM.away_enter):
+            return None
+        provider = getattr(self, 'provider', None)
+        latest = getattr(provider, 'latest_hud_snapshot', None)
+        hud = (latest(max_age_s=2.5, topic='summary') or latest(max_age_s=2.5, topic='distance')) if callable(latest) else None
+        distance_km = parse_distance_km(getattr(hud, 'cruise_distance', None))
+        name = getattr(hud, 'cruise_name', None)
+        name = name.strip() if isinstance(name, str) and name.strip() else None
+        if distance_km is None or (name and name.casefold() == star.name.casefold()):
+            return None
+        return PlanetFacts(star.radius_m, star.distance_m - star.radius_m, distance_km * 1000.0, name, False,
+                           planet=star.name or pick('항성', 'The star'), star=True)
+
     def _near_body(self) -> Any:
         """The star or planet that slows the ship down, or None when the game version does not tell or the reading is old."""
         latest = getattr(self, '_latest_ship_state_snapshot', None)
@@ -477,14 +498,19 @@ class EnhancedBeaconSyncMixin:
             self._planet_lost_since = now
         return now - self._planet_lost_since < PLANET_LOST_S
 
-    def _just_left_a_planet(self, supercruise: bool, near_planet: bool, now: float) -> bool:
-        """In the first moments of supercruise next to a planet nobody knows yet whether it is in the way."""
+    def _just_entered(self, supercruise: bool, after_jump: bool, now: float) -> bool:
+        """In the first moments of supercruise nobody knows yet whether a planet or star beside the ship is in the way."""
         if not supercruise:
             self._sc_entered = None
         elif getattr(self, '_sc_entered', None) is None:
-            self._sc_entered = (now, near_planet and self._near_body() is not None)
+            self._sc_entered = (now, not after_jump and self._near_body() is not None)
         entered = getattr(self, '_sc_entered', None)
-        return entered is not None and entered[1] and now - entered[0] < ENTRY_QUIET_S
+        if entered is None or not entered[1] or now - entered[0] >= ENTRY_QUIET_S:
+            return False
+        body = self._near_body()
+        if body is None or body.distance_m is None:
+            return True
+        return body.same_place and body.radius_m is not None and body.distance_m <= NEAR_BODY_RADII * body.radius_m
 
     def _update_planet_guide(self, facts: PlanetFacts | None, compass: Any, radar: Any, now: float) -> Any:
         """One decision about the planet for this moment, or None. The caller holds ``_enhanced_lock``."""
@@ -509,8 +535,8 @@ class EnhancedBeaconSyncMixin:
         if radar is None or not getattr(radar, 'visible', False):
             return None
         balls = [b for b in getattr(radar, 'spheres', ()) or () if not getattr(b, 'is_hazard', False)]
-        planet = self._close_planet() if len(balls) > 1 else None
-        if planet is None or planet.direction is None:
+        planet = self._near_body() if len(balls) > 1 else None
+        if planet is None or planet.direction is None or not planet.same_place:
             return getattr(radar, 'primary_body', None)
         right, forward, up = planet.direction
         return max(balls, key=lambda b: (b.x * right + b.z * forward + b.y * up) / (math.hypot(b.x, b.y, b.z) or 1.0))
@@ -666,11 +692,12 @@ class EnhancedBeaconSyncMixin:
             self._beacon_blind = blind
             if rad_snap is None and not supercruise_now and router.leading_around:
                 router.forget_way()  # in normal space the beacon needs no scanner to point at the destination
-            just_left = self._just_left_a_planet(supercruise_now, near_planet_now, now_m)
+            just_left = self._just_entered(supercruise_now, recent_jump_now, now_m)
             if not supercruise_now and getattr(self, '_beacon_was_sc', False):
                 router.forget_way()  # after an emergency stop the planet is still there, so the path is not clear
             self._beacon_was_sc = supercruise_now
             planet = None
+            star_facts = bool(getattr(ctx.get('planet'), 'star', False))
             if blind:
                 pass
             elif supercruise_now:
@@ -698,9 +725,12 @@ class EnhancedBeaconSyncMixin:
                 heat_pct=fresh_heat,
                 obscured_armed=obscured_now,
                 planet_guided=self._ball_of_the_planet(rad_snap) if planet is not None else None,
+                guided_away=planet is not None and planet.stage == 'away',
             )
             if planet is not None:
                 solution = apply_planet_step(solution, planet, raw_cmp)
+                if star_facts and planet.stage == 'direct':
+                    solution = replace(solution, planet_stage=None)  # a star beside the ship can still be hot, so its warnings must speak
             self._latest_enhanced_solution = solution
             if not is_bg and isinstance(getattr(self, 'state', None), dict):
                 self.state['enhanced_beacon'] = solution.to_record()
@@ -742,7 +772,7 @@ class EnhancedBeaconSyncMixin:
             self._planet_guiding = bool(beacon_live and solution.planet_stage and not preserve_escape_vec)
             self._beacon_overruled = preserve_escape_vec  # an interdiction or a jump decides where it points
             if planet is not None and planet.text:
-                if self._planet_guiding:
+                if self._planet_guiding or (star_facts and beacon_live and not preserve_escape_vec):
                     self._planet_texts.append((now_m, planet.text))
                 else:
                     self.planet_guide.forget_said()

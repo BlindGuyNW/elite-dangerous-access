@@ -162,8 +162,9 @@ class NearBodyView:
     captured_mono: float = 0.0
     name: str = ''
     distance_m: float | None = None  # to its centre
-    radius_m: float | None = None  # known for planets and moons only
-    is_planet: bool = False
+    radius_m: float | None = None
+    is_planet: bool = False  # or a moon
+    is_star: bool = False
     same_place: bool = False  # the ship's place is measured from this body too, so the scanner shows the same one
     direction: tuple[float, float, float] | None = None  # to it, as right, forward and up of the ship
 

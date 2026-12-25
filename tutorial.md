@@ -199,15 +199,15 @@ This is the best way to practice normal-space maneuvering and 3D cargo-scoop aud
 7. When you hear **`Encrypted Data Storage` collected, mission cargo** and **`Mission Redirected`** (back to `Matet / Coelho Station`), retract the Cargo Scoop (`Shift+;`).
 8. You can double-check your hold in `4` Internal Panel -> **Inventory** -> **Cargo** (each row reads item name, tons, average price, and `Mission` tag—matching mission items are numbered `1st`, `2nd`, `3rd`). Return to the station and turn in your completed missions.
 
-### A planet between you and a far destination
+### A planet or star between you and a far destination
 
-The compass points straight at your destination, even through a planet. If you fly into the planet's surroundings, the game throws you out of supercruise with "Emergency stop - too close!". The beacon and two spoken lines help you past it. They need the beacon switched on (`Left Alt + C`).
+The compass points straight at your destination, even through a planet or a star. If you fly into its surroundings, the game throws you out of supercruise with "Emergency stop - too close!". The beacon and two spoken lines help you past it. They need the beacon switched on (`Left Alt + C`).
 
-1. **"Sharur A 3 is in the way, beacon guiding you away first"** means that the planet is too close for a turn. The beacon points straight away from it. Keep the beacon ahead and fly at full throttle, because flying slowly keeps you beside the planet.
-2. **"Sharur A 3 is in the way, beacon guiding you around it"** means that there is room. The beacon leads you past the edge of the planet.
+1. **"Sharur A 3 is in the way, beacon guiding you away first"** means that the planet or star is too close for a turn. The beacon points straight away from it. Keep the beacon ahead and fly at full throttle, because flying slowly keeps you beside it, and near a star the ship heats up.
+2. **"Sharur A 3 is in the way, beacon guiding you around it"** means that there is room. The beacon leads you past the edge.
 3. **"Path clear, beacon on Battuta Station"** with a chime means that the way is free. The station can be far behind you after flying away from a planet.
 
-When you enter supercruise beside a planet, the beacon can be silent for up to 4 seconds until the mod knows where the planet is. On game versions other than 4.5.0.2 the mod estimates the planet's size from the scanner, and its warnings can come late.
+While your FSD charges beside a planet or star, the game may show an escape vector, which is a direction away from it. You then hear **"Beacon on escape vector"**. When you enter supercruise, the beacon can be silent for up to 4 seconds until the mod knows what is near the ship. On game versions other than 4.5.0.2 the mod estimates the planet's size from the scanner, and its warnings can come late.
 
 ### Stage 4: Planetary Surface Ports (e.g., `Dromi 3 a / Aitkins Hub`)
 

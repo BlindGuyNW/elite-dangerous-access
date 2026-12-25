@@ -410,9 +410,11 @@ _INFO_CTRL_SUBSPANS: tuple[tuple[int, int], ...] = (
 CRUISE_BODY_OFF, CRUISE_BODY_NAME_OFF, CRUISE_BODY_DISTANCE_OFF = 0x4E0, 0x4E8, 0x4F0  # the distance is to its centre
 CRUISE_READ_SIZE = 0x500
 PLACE_BODY_ID_OFF, PLACE_AXES_OFF, PLACE_READ_SIZE = 0x140, 0x150, 0x1C8  # the body that the ship's place is measured from
-BODY_ID_OFF, BODY_RADIUS_OFF = 0x18, 0x710
+BODY_ID_OFF, BODY_RADIUS_OFF = 0x18, 0x710  # the radius of a planet or moon
+STAR_RADIUS_OFF = 0x428  # a 32-bit number. For Matet it is the radius in the journal
 BODY_ID_SHIFT = 55  # below it is the number of the star system
-PLANET_BODY_VT_BY_BUILD = {'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x55F77B8}  # moons too, stars have another
+PLANET_BODY_VT_BY_BUILD = {'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x55F77B8}  # moons too
+STAR_BODY_VT_BY_BUILD = {'b1e9c86ca6c3d7ea693cc86972562cedd6251702b19d1e1565b37108378ae8ae': 0x55F7738}
 _COMPONENT_SUBSPANS: dict[str, tuple[int, tuple[tuple[int, int], ...]]] = {
     'VesselHeatComponent': (0x1A0, ((0x00, 0x40), (_HEAT_MGR_PTR_OFF, 8), (_HEAT_RATIO_OFF, 4))),
     'CargoBuckets': (0x300, ((0x00, 0x40), (_CARGO_CAP_OFF, 0x14))),

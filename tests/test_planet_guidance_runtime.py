@@ -254,6 +254,46 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         self._moments(rt, 4, [time.monotonic()])
         self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'hazard_star')
 
+    def _beside_orna(self, distance_m, **changes):
+        rt, calls = self._beside_sharur(body=lambda now: self._planet(now, **{
+            'name': 'Orna', 'is_planet': False, 'is_star': True, 'radius_m': 118_456_600.0, 'distance_m': distance_m, **changes}))
+        rt.vals.pop('position.altitude')
+        rt.hud.cruise_name = rt._recent_destination_name = 'Mukherjee Orbital'
+        rt._recent_destination_name = lambda: 'Mukherjee Orbital'
+        return rt, calls
+
+    def test_the_beacon_leads_away_from_a_star_also_when_the_ship_is_hot(self):
+        for heat in (50.0, 130.0):
+            with self.subTest(heat=heat):
+                rt, _calls = self._beside_orna(172_014_000.0)
+                rt.vals['warning.overheating'] = heat > 100.0
+                rt._fresh_heat_pct = lambda heat=heat: heat
+                self._moments(rt, 8, [time.monotonic()])
+                self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'planet_away')
+                self.assertLess(rt._latest_enhanced_solution.guided_off_axis_deg, 1.0)
+                self.assertEqual(rt.said, ['Orna is in the way, beacon guiding you away first'])
+
+    def test_a_star_beside_the_ship_is_left_to_the_older_detour_when_that_is_better(self):
+        far = 2.2 * 118_456_600.0
+        for what in ('jump', 'scooping', 'white dwarf', 'another body on the scanner'):
+            with self.subTest(what=what):
+                rt, _calls = self._beside_orna(1e7 if what == 'white dwarf' else far, **({'radius_m': 7e6} if what == 'white dwarf' else
+                                                       {'same_place': False} if what.startswith('another') else {}))
+                if what == 'jump':
+                    rt._last_fsd_jump_arrival_mono = time.monotonic()
+                self.assertIsNone(rt._read_star_facts(what == 'scooping'))
+        rt, _calls = self._beside_orna(far)
+        self.assertTrue(rt._read_star_facts(False).star)
+
+    def test_a_star_that_is_not_in_the_way_keeps_its_warnings(self):
+        rt, _calls = self._beside_orna(3.0 * 118_456_600.0)
+        rt._latest_raw_compass_snap = CompassSnapshot(
+            active=True, in_front=True, prev_dir=1, vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0, off_axis_deg=0.0,
+            aligned=True, validated=True)
+        self._moments(rt, 6, [time.monotonic()])
+        self.assertIsNone(rt._planet_stage)
+        self.assertFalse(rt._beacon_leads_around)
+
     def test_an_emergency_stop_does_not_clear_the_path(self):
         for hot in (False, True):
             with self.subTest(hot=hot):
