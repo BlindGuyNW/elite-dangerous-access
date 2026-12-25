@@ -69,6 +69,48 @@ from native.scaleform.screens.widgets import (
 )
 
 
+_WAIT_INDICATOR_NAMES = frozenset({'loading', 'intermediateIndicator', 'spinner'})
+
+
+def _detect_generic_wait_state(
+    graph: DiscoveryPacket,
+    node: dict,
+    ancestors: tuple[tuple[dict, str | None], ...],
+    root_class: str | None,
+    cache: UISessionCache | None,
+    *,
+    obj: dict | None = None,
+    short_cls: str | None = None,
+) -> bool:
+    """Detect visible loading/spinner indicators or ShipBrowserScreen._shipLocationWaitState."""
+    if root_class == 'ShipShop2App':
+        sbs_obj: dict | None = None
+        if short_cls == 'ShipBrowserScreen' or (node.get('name') or '') == 'shipBrowserScreen':
+            sbs_obj = obj if obj is not None else _safe_from_display(graph, node)
+        else:
+            sbs = _find_ancestor(ancestors, classes=('ShipBrowserScreen',), names=('shipBrowserScreen',))
+            if sbs is not None:
+                sbs_obj = _safe_from_display(graph, sbs[0])
+        if sbs_obj is not None and _read_field_fast(graph, sbs_obj, '_shipLocationWaitState', 'boolean', cache) is True:
+            return True
+    targets = [node]
+    if ancestors:
+        targets.append(ancestors[-1][0])
+    for target in targets:
+        try:
+            children = graph.menu.children(target)
+        except (NativeReadError, UIReadAborted, PacketAnchorChanged):
+            raise
+        except Exception:
+            continue
+        for ch in children[:16]:
+            if ch.get('own_visible') is False:
+                continue
+            if (ch.get('name') or '') in _WAIT_INDICATOR_NAMES:
+                return True
+    return False
+
+
 def _extract_focused_node_hit(
     graph: DiscoveryPacket,
     node: dict,
@@ -537,6 +579,14 @@ def _extract_focused_node_hit(
     # Fix 1b2: Generic *Icon class name fallback from the single-pass BFS above (e.g. PlayPauseIcon -> 'Play Pause').
     if not texts and generic_icon_label:
         texts = (generic_icon_label,)
+
+    if not is_wait_state and (
+        not texts
+        or (root_class != 'MissionBoardApp' and short_cls in ('VBox', 'HBox', 'Box', 'Canvas'))
+    ):
+        is_wait_state = _detect_generic_wait_state(
+            graph, node, ancestors, root_class, cache, obj=obj, short_cls=short_cls,
+        )
 
     # Fix 1c: Summary / non-interactive container focus (e.g. SummaryPanel focused VBox) ->
     # collect visible summary texts from the enclosing section panel using row-preserving DFS.
