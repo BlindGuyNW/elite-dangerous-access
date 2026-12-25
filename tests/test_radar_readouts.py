@@ -552,6 +552,9 @@ class RadarReadoutsTests(unittest.TestCase):
             def _reset_enhanced_beacon_state(self, **kwargs) -> None:
                 pass
 
+            def _note_scanned_pilot(self, ev_kind, event) -> None:
+                pass
+
             def _drain_queue(self, q) -> None:
                 while not q.empty():
                     q.get_nowait()
