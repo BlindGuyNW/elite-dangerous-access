@@ -31,6 +31,7 @@ from native.scaleform.screens._batch import (
     _read_refs_or_child_nodes_batch,
     _read_refs_or_child_texts_batch,
 )
+from native.scaleform.screens.shipyard import _peek_ship_shop_context
 from native.scaleform.screens.widgets import (
     _read_label_container_text,
     _read_numeric_stepper_texts,
@@ -591,117 +592,6 @@ def _peek_trade_cargo_context(
                             mparts.append(tok)
                 if mparts:
                     return texts, _merge_desc(description, mparts[:6])
-    return texts, description
-
-
-def _peek_ship_shop_context(
-    graph: DiscoveryPacket,
-    node: dict,
-    short_cls: str,
-    ancestors: tuple[tuple[dict, str | None], ...],
-    texts: tuple[str, ...],
-    description: str | None,
-    cache: UISessionCache | None,
-) -> tuple[tuple[str, ...], str | None]:
-    """Extract ShipShop2App ShipBrowserScreen sibling panels and ConfirmationPopup + TransactionDetails."""
-    def _read_tx_details(owner_obj: dict | None, owner_node: dict | None) -> list[str]:
-        tx_obj, tx_node = _read_ref_or_child_node(graph, owner_obj, owner_node, 'transactionDetails', cache, max_depth=3)
-        if tx_obj is None and tx_node is None:
-            return []
-        tparts: list[str] = []
-        tx_flds = ('shipModelName', 'totalLine', 'balanceRemainingLine', 'transactionLines')
-        tx_nodes = _read_refs_or_child_nodes_batch(graph, tx_obj, tx_node, tx_flds, cache, max_depth=2)
-        for fld in ('shipModelName', 'totalLine', 'balanceRemainingLine'):
-            vt_obj, vt_node = tx_nodes[fld]
-            if vt_node is not None:
-                vt, _ = _collect_structured_texts(graph, vt_node, max_nodes=32)
-            elif vt_obj is not None and isinstance(vt_obj.get('text'), str):
-                tok = _clean_text_token(vt_obj['text'])
-                vt = (tok,) if tok else ()
-            else:
-                vt = ()
-            for tok in vt:
-                if tok not in tparts:
-                    tparts.append(tok)
-        tl_obj, tl_node = tx_nodes['transactionLines']
-        if tl_node is not None:
-            lines_t, _ = _collect_structured_texts(graph, tl_node, max_nodes=32)
-        elif tl_obj is not None and isinstance(tl_obj.get('text'), str):
-            tok = _clean_text_token(tl_obj['text'])
-            lines_t = (tok,) if tok else ()
-        else:
-            lines_t = ()
-        for tok in lines_t[:4]:
-            if tok not in tparts:
-                tparts.append(tok)
-        return tparts
-
-    sbs = _find_ancestor(ancestors, classes=('ShipBrowserScreen',), names=('shipBrowserScreen',))
-    sbs_obj = _safe_from_display(graph, sbs[0]) if sbs is not None else None
-    sbs_node = sbs[0] if sbs is not None else None
-
-    # 1. ConfirmationPopup + sibling TransactionDetails
-    cp = _find_ancestor(ancestors, classes=('ConfirmationPopup',), names=('confirmationPopup',))
-    if cp is not None:
-        cp_node, _ = cp
-        cp_obj = _safe_from_display(graph, cp_node)
-        cparts: list[str] = []
-        lbl = _read_ref_or_child_text(graph, cp_obj, cp_node, 'labelText', cache)
-        if lbl and lbl not in texts:
-            cparts.append(lbl)
-        if sbs_node is not None:
-            cparts.extend(_read_tx_details(sbs_obj, sbs_node))
-        return texts, _merge_desc(description, cparts)
-
-    # 2. ShipBrowserScreen siblings (shipText, storedShipText, shipStatus, shipStats, RemoteShipPanel, SellShipPanel)
-    if sbs_node is not None:
-        dparts: list[str] = []
-        merged = list(texts)
-        sbs_txts = _read_refs_or_child_texts_batch(
-            graph, sbs_obj, sbs_node, ('shipText', 'storedShipText', 'shipStatus'), cache, max_depth=2,
-        )
-        for sfld in ('shipText', 'storedShipText', 'shipStatus'):
-            st = sbs_txts[sfld]
-            if st and st not in merged and st not in dparts:
-                if not merged:
-                    merged.append(st)
-                else:
-                    dparts.append(st)
-        sbs_panels = _read_refs_or_child_nodes_batch(
-            graph, sbs_obj, sbs_node, ('remoteShipPanel', 'sellShipPanel', 'shipStats'), cache, max_depth=2,
-        )
-        # RemoteShipPanel
-        rem_obj, rem_node = sbs_panels['remoteShipPanel']
-        if rem_obj is not None or rem_node is not None:
-            rem_flds = ('titleLabel', 'subtitleLabel', 'systemLabel', 'locationLabel', 'transferCostLabel', 'transferTimeLabel', 'hazardLevyLabel')
-            rem_txts = _read_refs_or_child_texts_batch(graph, rem_obj, rem_node, rem_flds, cache, max_depth=2)
-            for rfld in rem_flds:
-                rt = rem_txts[rfld]
-                if rt and rt not in dparts:
-                    dparts.append(rt)
-        # SellShipPanel
-        sell_obj, sell_node = sbs_panels['sellShipPanel']
-        if sell_obj is not None or sell_node is not None:
-            sv = _read_ref_or_child_text(graph, sell_obj, sell_node, 'shipValueLabel', cache, max_depth=2)
-            if sv and sv not in dparts:
-                dparts.append(sv)
-        # TransactionDetails
-        for tok in _read_tx_details(sbs_obj, sbs_node):
-            if tok not in dparts:
-                dparts.append(tok)
-        # ShipStats
-        ss_obj, ss_node = sbs_panels['shipStats']
-        if ss_node is not None:
-            st_texts, _ = _collect_structured_texts(graph, ss_node, max_nodes=80)
-        elif ss_obj is not None and isinstance(ss_obj.get('text'), str):
-            tok = _clean_text_token(ss_obj['text'])
-            st_texts = (tok,) if tok else ()
-        else:
-            st_texts = ()
-        for tok in st_texts[:6]:
-            if tok not in dparts:
-                dparts.append(tok)
-        return tuple(merged), _merge_desc(description, dparts[:10])
     return texts, description
 
 

@@ -222,7 +222,7 @@ def _extract_focused_node_hit(
         ):
             outfitting_slot_enabled = False
         if not texts:
-            og_texts = _peek_outfitting_group_label(graph, ancestors, cache)
+            og_texts = _peek_outfitting_group_label(graph, ancestors, cache, btn_obj=obj)
             if og_texts:
                 texts = og_texts
         if section_name is None and popup_label is None:
@@ -307,7 +307,7 @@ def _extract_focused_node_hit(
                 section_label = 'Commodities'
     elif root_class == 'ShipShop2App':
         texts, description = _peek_ship_shop_context(
-            graph, node, short_cls, ancestors, texts, description, cache,
+            graph, node, short_cls, ancestors, texts, description, cache, obj=obj,
         )
     elif root_class == 'OptionScreen2App':
         popup_label, texts, description = _peek_options_context(
