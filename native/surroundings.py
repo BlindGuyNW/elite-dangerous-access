@@ -74,7 +74,8 @@ ROCK_BOX_SHARE = 0.55  # our own estimate. Two rocks had their surface at 0.56 a
 FIELD_EVERY_S = 5.0  # how often the whole field is looked through, because the game adds rocks as the ship flies on
 KINDS_EVERY_S = 1.0
 _MOST_BLOCKS, _BLOCK, _ENTRY, _FIRST = 512, 0x2410, 0x90, 0x10
-_MOST_ENTRIES = 256
+_MOST_ENTRIES = 1024  # of one list of components
+_MOST_PARTS = 32  # blocks of one list
 _MOST_IN_ENTRY = 8  # rocks that share an entry
 _READ_ERRORS = (NativeReadError, OSError, RuntimeError, ValueError, KeyError, struct.error)
 
@@ -144,24 +145,34 @@ def _pointer(raw: bytes, at: int = 0) -> int:
     return value if _is_plausible_user_ptr(value) else 0
 
 
-def _entries(session: Any, place: tuple[int, int]) -> list[tuple[int, int, bytes, int, int, int]]:
-    """Each component of a list as entity, address, bytes, and the slot, start and size of its block. Only the first block."""
+def _entries(session: Any, place: tuple[int, int]) -> list[Row]:
+    """Each component of a list as entity, address, bytes, and the slot, start and size of its block.
+
+    A full list goes on in further blocks. The newest one is at +0x40 of the list, and each leads to the one before it at +0x20."""
     list_at, size = place
-    slot = session.module_base + list_at + 0x30
-    block = _pointer(session.module_read(list_at + 0x30, 8))
-    if not block:
-        return []
-    head = session.read(block, 0x50, slot, block, 0x50)
-    length = struct.unpack_from('<Q', head, 0x48)[0]
-    if _pointer(head) != block or not 0x100 <= length <= 0x400000:
-        return []
-    count = min((length - 0x80) // size, _MOST_ENTRIES)
-    heads = _read_batch_chunked(session, [(block + 0x80 + i * size, 0x40, slot, block, length) for i in range(count)])
-    out = []
-    for i, raw in enumerate(heads):
-        entity, kind = _pointer(raw, 0x38), _pointer(raw)
-        if entity and session.module_base <= kind:
-            out.append((entity, block + 0x80 + i * size, raw, slot, block, length))
+    head = session.module_read(list_at + 0x30, 0x18)
+    slot, block = session.module_base + list_at + 0x30, _pointer(head)
+    out: list[Row] = []
+    seen: set[int] = set()
+    left = _MOST_ENTRIES
+    while block and block not in seen and left > 0 and len(seen) < _MOST_PARTS:
+        raw = session.read(block, 0x50, slot, block, 0x50)
+        length = struct.unpack_from('<Q', raw, 0x48)[0]
+        if _pointer(raw) != block or not 0x100 <= length <= 0x400000:
+            break
+        count = min((length - 0x80) // size, left)
+        left -= count
+        heads = _read_batch_chunked(session, [(block + 0x80 + i * size, 0x40, slot, block, length) for i in range(count)])
+        for i, entry in enumerate(heads):
+            entity, kind = _pointer(entry, 0x38), _pointer(entry)
+            if entity and session.module_base <= kind:
+                out.append((entity, block + 0x80 + i * size, entry, slot, block, length))
+        if seen:
+            slot, following = block + 0x20, _pointer(raw, 0x20)
+        else:
+            slot, following = session.module_base + list_at + 0x40, _pointer(head, 0x10)
+        seen.add(block)
+        block = following
     return out
 
 

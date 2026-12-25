@@ -349,6 +349,31 @@ class GameNames(unittest.TestCase):
     def test_an_item_gives_the_name_when_nothing_else_does(self):
         self.assertEqual([o.name_key for o in self.look(self.TOURIST, self.BEACON)], ['touristbeacon_name', 'NavBeacon_Target'])
 
+    def further_block(self, place, at, owner, before):
+        """Another block of a list, which leads to the one before it. The list knows only the newest."""
+        size = place[1]
+        self.memory.add(at, 0x80 + size)
+        self.memory.put(at, '<5Q', at, 0x7F48BAF2BAB79EE4, 0, 0, before)  # the game leaves old bytes at +0x8
+        self.memory.put(at + 0x48, '<Q', 0x80 + size)
+        self.memory.put(at + 0x80, '<Q', BASE + 0x1000)
+        self.memory.put(at + 0x80 + 0x38, '<Q', owner)
+        self.memory.put(BASE + place[0] + 0x40, '<Q', at)
+
+    def test_a_full_list_goes_on_in_further_blocks(self):
+        megaship, installation, named = 0xC00000, 0xC01000, RECIPE['named']
+        self.further_block(named, 0x770000, installation, 0)
+        self.further_block(named, 0x780000, megaship, 0x770000)
+        self.key(0x770080 + 0x270, 0x790000, b'MULTIPLAYER_SCENARIO93_TITLE')
+        self.key(0x780080 + 0x270, 0x790100, b'FIXED_EVENT_MEGASHIPTOURIST_001')
+        self.assertEqual([o.name_key for o in self.look(self.BEACON, installation, megaship)],
+                         ['NavBeacon_Target', 'MULTIPLAYER_SCENARIO93_TITLE', 'FIXED_EVENT_MEGASHIPTOURIST_001'])
+
+    def test_blocks_that_lead_in_a_circle_are_read_once(self):
+        megaship, named = 0xC00000, RECIPE['named']
+        self.further_block(named, 0x770000, megaship, 0x770000)
+        self.key(0x770080 + 0x270, 0x790000, b'FIXED_EVENT_MEGASHIPTOURIST_001')
+        self.assertEqual([o.name_key for o in self.look(megaship)], ['FIXED_EVENT_MEGASHIPTOURIST_001'])
+
     def test_a_ship_keeps_its_own_name(self):
         self.assertIsNone(self.look(self.BEACON, flags=0x81)[0].name_key)
 
