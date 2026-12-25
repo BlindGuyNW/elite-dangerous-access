@@ -28,7 +28,9 @@ SAY_BLIND_S = 4.0  # our own choice, as for a tracked object
 NEAR_BODY_S = 3.0  # how long a reading of it counts
 NEAR_BODY_RADII = 20.0  # farther away it is a small dot
 NO_GROUND_RADIUS_M = 20_000_000.0  # no planet of this size has a ground to land on
-SMALLEST_STAR_M = 20_000_000.0  # the game keeps ships much farther away from white dwarfs and neutron stars than their size says
+# KNOWN LIMIT: the game keeps ships much farther away from white dwarfs and neutron stars than their size says, and nobody has
+# measured how far. The older detour, which guesses from the scanner, still leads there. The limit is our own choice.
+SMALLEST_STAR_M = 20_000_000.0
 PLANET_LOST_S = 8.0  # how long the beacon waits for a new reading, for example after the pilot was in another window
 ENTRY_QUIET_S = 3.5  # at most this long after the ship entered supercruise, until the first reading of what is beside it
 FAR_FROM_PLANET_KM = 100.0  # our own choice: no port to land at is this far away in normal space

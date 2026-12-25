@@ -51,8 +51,18 @@ class Room:
 
 
 PLANET_ROOM = Room()
-# The game stopped the ship at 1.43 radii of the star Orna on 2026-12-25. A jump ends at 1.9 radii or more, and there the
-# ship need not turn around, so "away" begins closer than that. All four are our own choices.
+# KNOWN LIMIT: the distance at which the game stops the ship has been measured for one planet and one star only. If an
+# emergency stop comes although the beacon was followed, compare it with these numbers first and correct the room below.
+#
+#   Body         Kind               Radius            Stopped at        In radii
+#   Sharur A 3   planet, no ground   70,656,322 m      77,726,952 m     1.100, which is 1.1 radii and 5 km
+#   Orna         T star, 1,102 K    118,456,600 m     169,067,776 m     1.427, and the rule behind it is not known
+#
+# Both distances are the game's own numbers, caught in recordings. It works them out on its stack, where the mod can't
+# read them reliably. Hotter and larger stars may have another ratio. A planet to land on was never tried.
+#
+# After a jump the ship arrived 2.38 radii from Wolfsegen (T), 2.15 from Tarnkappe A (L) and 1.94 from Sharur A (K).
+# It need not turn around there, so "away" begins closer than that. All four numbers are our own choices.
 STAR_ROOM = Room(closest_pass=1.7, wide_height=2.0, away_enter=1.8, away_exit=2.5)
 # Our own choices, after players' advice to descend at about 40 to 45 degrees from 100 to 200 km. To be
 # checked against a real glide. The angle is the one at which the ship would arrive at the port.
