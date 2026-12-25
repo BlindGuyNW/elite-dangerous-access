@@ -25,6 +25,7 @@ class _DefaultScaleformReader:
         self._cache = None
         self._root_hub = None
         self._ship_hub = None
+        self._kept_radar = None  # where the radar was, for when only the collector restarts
         self._data_hub = None
         self._collector_sha: str | None = None
 
@@ -272,6 +273,8 @@ class _DefaultScaleformReader:
     def _ensure_ship_hub(self):
         if self._ship_hub is None:
             self._ship_hub = _loader._ship_state_hub_mod().ShipStateHub()
+            if self._kept_radar is not None:
+                self._ship_hub.radar_cache, self._kept_radar = self._kept_radar, None
         return self._ship_hub
 
     def _ensure_data_hub(self):
@@ -555,6 +558,8 @@ class _DefaultScaleformReader:
             self._root_hub.invalidate()
             self._root_hub = None
         if self._ship_hub is not None:
+            radar = getattr(self._ship_hub, 'radar_cache', None)
+            self._kept_radar = radar.carried_over() if hasattr(radar, 'carried_over') else None
             self._ship_hub.invalidate()
             self._ship_hub = None
         if self._data_hub is not None:
