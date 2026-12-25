@@ -87,7 +87,7 @@ Always use **Left Alt** so Right Alt (language/IME key) is never affected:
 16. `Left Alt + E`: Hostile ship count and nearest hostile neutral 3D bearing, distance (`m`/`km` in normal space), closing/opening cue, and lock status (or armed ships separately when no hostiles are present).
 
 ### Object List (Normal Space, in the Cockpit)
-The object list has everything a sighted pilot can notice around the ship. That is what the scanner shows, such as ships, stations, wakes, canisters, mining fragments and limpets, and the rocks of a ring, which the scanner never shows. Most things have the name that the game gives them, such as "High Energy FSD Wake" or "Canister (Gold)". It works on game version 4.5.0.2, while no panel is open.
+The object list has everything a sighted pilot can notice around the ship. That is what the scanner shows, such as ships, stations, wakes, canisters, mining fragments and limpets, and the rocks of a ring, which the scanner never shows. Most things have the name that the game gives them, such as "High Energy FSD Wake" or "Canister (Gold)". Once you have scanned a ship to the end, you also hear its pilot, as in "Viper Mk IV, Joe O'Byrne, 1.4 km, ahead". It works on game version 4.5.0.2, while no panel is open.
 
 1. `Page Down` and `Page Up`: Next and previous object, nearest first. You hear what it is, how far away it is and roughly where, such as "Large rock, 800 m, ahead, right and above, 2 of 14".
 2. `Ctrl + Page Down` and `Ctrl + Page Up`: Next and previous category. Empty ones are skipped.

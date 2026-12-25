@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from ..i18n import pick, t
-from ..object_list import ObjectList, direction, label
+from ..object_list import ObjectList, direction, label, scanned_pilot
 from ..star_avoidance import format_radar_distance
 
 FRESH_S = 2.5
@@ -46,6 +46,17 @@ def tracked_name(o: Any) -> str:
 
 class ObjectTrackingMixin:
     """Belongs to the worker. The provider's thread only reads ``_tracked_object`` through ``_tracked_compass_snapshot``."""
+
+    def _note_scanned_pilot(self, kind: Any, event: dict[str, Any]) -> None:
+        """Remember whose ships were scanned, because only their pilots are named on screen."""
+        if kind in ('LoadGame', 'FSDJump', 'SupercruiseEntry'):
+            self._scanned_pilots = set()
+        elif kind == 'ShipTargeted' and (name := scanned_pilot(event)):
+            self._scanned_pilots = {*getattr(self, '_scanned_pilots', ()), name}
+
+    def _as_the_pilot_knows_them(self, objects: tuple) -> tuple:
+        known = getattr(self, '_scanned_pilots', ())
+        return tuple(replace(o, pilot=None) if o.pilot and o.pilot not in known else o for o in objects)
 
     def _objects_around(self) -> tuple | None:
         radar = getattr(self, '_latest_radar_snap', None)
@@ -82,6 +93,7 @@ class ObjectTrackingMixin:
         elif objects is None:
             text = pick('스캐너 정보 없음', 'No scanner reading')
         else:
+            objects = self._as_the_pilot_knows_them(objects)
             around = getattr(self, '_object_list', None)
             if around is None:
                 around = self._object_list = ObjectList()

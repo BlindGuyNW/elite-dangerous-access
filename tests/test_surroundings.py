@@ -286,6 +286,22 @@ class GameNames(unittest.TestCase):
         self.assertEqual([(o.kind, o.model) for o in self.look(self.LOW, self.HIGH, self.FLASH, self.LIMPET)],
                          [('wake', 'low'), ('wake', 'high'), ('wake', None), ('limpet', 'collector')])
 
+    def test_pilots_of_computers_and_humans(self):
+        m, (npc, human, police) = self.memory, (0xB00000, 0xB01000, 0xB02000)
+        m.components(RECIPE['paint'], 0x7A0000, [])
+        m.components(RECIPE['owners'], 0x710000, [npc, human, police])
+        m.components(RECIPE['people'], 0x720000, [0xB05000, 0xB06000])
+        size = RECIPE['owners'][1]
+        for i, name in ((0, "Joe O'Byrne".encode()), (2, b'$ShipName_Police_Independent;')):
+            m.put(0x710080 + i * size + 0xA9, '<B', 1)
+            self.key(0x710080 + i * size + 0xA0, 0x740000 + i * 0x100, name)
+        m.add(0x750000, 0xD0)
+        m.put(0x710080 + size + 0x80, '<Q', 0x750000)
+        m.put(0x7500C8, '<Q', 0xB06000)
+        self.key(0x720080 + RECIPE['people'][1] + 0x188, 0x760000, 'Zoë'.encode())
+        self.assertEqual([o.pilot for o in self.look(npc, human, police, flags=0x81)], ["Joe O'Byrne", 'Zoë', None])
+        self.assertEqual([o.pilot for o in self.look(npc, now=20.0)], [None])
+
     def test_the_pilot_of_a_wake_is_named_only_after_a_scan(self):
         for i, scanned in ((0, 0), (1, 1)):
             at = 0x600080 + i * RECIPE['kinds']['wake'][1]

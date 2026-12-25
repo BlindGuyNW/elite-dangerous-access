@@ -284,6 +284,7 @@ class PollLoopMixin:
                         except Exception:
                             pass
                     self._planet_here_id = planet_here(getattr(self, '_planet_here_id', None), ev_kind, ev_payload)
+                    self._note_scanned_pilot(ev_kind, ev_payload)
                     self._release_fsd_charge_gap_hold(ev_kind)
                     if ev_kind in ('LoadGame', 'Died', 'Resurrect'):
                         coalesce = getattr(self, '_coalesce_last_mono', None)
