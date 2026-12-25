@@ -11,6 +11,9 @@ from ..windows import foreground_pid
 from .native_data_readers import is_transient_zero_status_dict
 
 
+COMPASS_BLUE_HOLD_S = 3.0  # our own choice, as for other readings that are missed for a moment
+
+
 class DashboardSyncMixin:
     """Mixin synchronizing official Status/Journal state into dashboard and flight assists."""
 
@@ -446,6 +449,11 @@ class DashboardSyncMixin:
             and getattr(latest_cmp, 'active', False)
             and getattr(latest_cmp, 'prev_dir', 0) in (2, 4)
         )
+        if compass_fsd_blue:
+            self._compass_blue_at = now_m
+        elif self._escape_align_active and fsd_charging_now and not getattr(latest_cmp, 'active', False):
+            # One missed reading is not the end of the escape vector, and it would be announced again.
+            compass_fsd_blue = now_m - getattr(self, '_compass_blue_at', -1e9) <= COMPASS_BLUE_HOLD_S
 
         # Never blindly trigger escape-vector steering on a normal station departure Supercruise
         # charge just because charge_elapsed >= 4.5s; instead passively probe compass for a real

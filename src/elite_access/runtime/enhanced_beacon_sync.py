@@ -456,13 +456,18 @@ class EnhancedBeaconSyncMixin:
         )
 
     def _read_star_facts(self, scooping: bool) -> PlanetFacts | None:
-        """The star beside the ship and a destination far beyond it. Not while scooping, and the older detour leads after a jump."""
+        """The star beside the ship and a destination far beyond it. With room enough, scooping and the arrival after a jump
+        are left to the older detour, and so is a way around that it has begun."""
         star = self._near_body()
         if star is None or not star.is_star or not star.same_place or star.radius_m is None or star.radius_m < SMALLEST_STAR_M:
             return None
         far = star.distance_m / star.radius_m
         jumped = time.monotonic() - float(getattr(self, '_last_fsd_jump_arrival_mono', -1e9)) <= 35.0
-        if scooping or not 1.0 < far <= NEAR_BODY_RADII or (jumped and far >= STAR_ROOM.away_enter):
+        leading = getattr(self, '_planet_stage', None)
+        close = far < STAR_ROOM.away_enter or leading == 'away'
+        router = getattr(self, 'enhanced_router', None)
+        older_leads = leading is None and bool(getattr(router, 'leading_around_star', False))
+        if not 1.0 < far <= NEAR_BODY_RADII or (not close and (scooping or jumped or older_leads)):
             return None
         provider = getattr(self, 'provider', None)
         latest = getattr(provider, 'latest_hud_snapshot', None)
@@ -524,10 +529,10 @@ class EnhancedBeaconSyncMixin:
             and getattr(compass, 'source', 'compass') == 'compass'
         )
         down = (body.x, body.z, body.y) if usable else None  # the scanner has up and forward the other way round
-        guided_before = self._planet_stage is not None
+        guided_before, star = self._planet_stage is not None, bool(getattr(facts, 'star', False))
         step = guide.update(facts, down, tuple(compass.vector) if usable else None, now=now)
-        if step is not None and not guided_before:
-            self.enhanced_router.release_planet()
+        if step is not None and not guided_before and not (star and step.stage == 'direct'):  # then the star stays with the older detour
+            self.enhanced_router.release_planet(star)
         return step
 
     def _ball_of_the_planet(self, radar: Any) -> Any:
@@ -725,7 +730,7 @@ class EnhancedBeaconSyncMixin:
                 heat_pct=fresh_heat,
                 obscured_armed=obscured_now,
                 planet_guided=self._ball_of_the_planet(rad_snap) if planet is not None else None,
-                guided_away=planet is not None and planet.stage == 'away',
+                guide_leads=planet is not None and planet.stage in ('around', 'away'),
             )
             if planet is not None:
                 solution = apply_planet_step(solution, planet, raw_cmp)
@@ -759,7 +764,7 @@ class EnhancedBeaconSyncMixin:
                 obscured_now=obscured_now,
             )
             play_clear_chime = bool(
-                (solution.path_just_cleared or (planet is not None and planet.came_into_view)) and not preserve_escape_vec
+                (solution.path_just_cleared or (planet is not None and planet.came_into_view and not (star_facts and solution.detour_active))) and not preserve_escape_vec
             )
             sb = getattr(self, 'spatial_beacon', None)
             beacon_live = bool(sb is not None and sb.enabled)
@@ -771,7 +776,8 @@ class EnhancedBeaconSyncMixin:
                 self._planet_stage = solution.planet_stage
             self._planet_guiding = bool(beacon_live and solution.planet_stage and not preserve_escape_vec)
             self._beacon_overruled = preserve_escape_vec  # an interdiction or a jump decides where it points
-            if planet is not None and planet.text:
+            still_led = star_facts and solution.detour_active and planet is not None and planet.stage == 'direct'
+            if planet is not None and planet.text and not still_led:  # the older detour says itself when the path is clear
                 if self._planet_guiding or (star_facts and beacon_live and not preserve_escape_vec):
                     self._planet_texts.append((now_m, planet.text))
                 else:

@@ -47,14 +47,18 @@ class EnhancedBeaconRouter:
         """Whether a way around a star or planet is under way, also while the end of it is not certain yet."""
         return self._detour_active
 
+    @property
+    def leading_around_star(self) -> bool:
+        return self._detour_active and self._detour_kind == 'hazard_star'
+
     def forget_way(self) -> None:
         """End a way around without a "path clear", because nobody knows whether it is."""
         self._detour_active = False
         self._detour_kind = self._clear_since_mono = self._side_bias = self._smoothed_vec = None
 
-    def release_planet(self) -> None:
-        """Forget a way around a planet without a "path clear", because the planet guide takes over."""
-        if self._detour_kind == 'planet_body':
+    def release_planet(self, star: bool = False) -> None:
+        """Forget a way around a planet or star without a "path clear", because the planet guide takes over."""
+        if self._detour_kind == 'planet_body' or (star and self._detour_kind == 'hazard_star'):
             self.forget_way()
 
     def _extract_supercruise_colliders(
@@ -73,7 +77,7 @@ class EnhancedBeaconRouter:
         dest_vec: tuple[float, float, float] | None,
         now_mono: float,
         planet_guided: Any = None,  # the planet or star on the scanner that the planet guide decides about
-        guided_away: bool = False,  # straight away from it is right for a hot ship too
+        guide_leads: bool = False,  # it leads away from or around it, for a hot ship too
     ) -> list[ColliderPoint]:
         if radar_snap is None or not getattr(radar_snap, 'visible', False):
             self._prev_primary_dist = None
@@ -181,7 +185,8 @@ class EnhancedBeaconRouter:
             if ang_rad_deg < 6.0 and (is_hazard or primary_emergency):
                 ang_rad_deg = 6.0
 
-            if sp is planet_guided and (kind == 'planet_body' or guided_away):
+            if sp is planet_guided and (kind == 'planet_body' or guide_leads):
+                self._star_latched = False
                 continue  # the planet guide decides about this one
             # If landing on this planet and target is in front, do not treat destination planet as repulsive.
             if kind == 'planet_body' and suppress_planet_body and not obscured_armed and not impact:
@@ -390,7 +395,7 @@ class EnhancedBeaconRouter:
         heat_pct: float | None = None,
         obscured_armed: bool = False,
         planet_guided: Any = None,  # the planet or star on the scanner that the planet guide decides about
-        guided_away: bool = False,  # straight away from it is right for a hot ship too
+        guide_leads: bool = False,  # it leads away from or around it, for a hot ship too
         now_mono: float | None = None,
     ) -> GuidedBeaconSolution:
         """Compute live 3D collider soundscape points and speed/TTC-scaled safe guide vector."""
@@ -452,7 +457,7 @@ class EnhancedBeaconRouter:
                 dest_vec=dest_vec,
                 now_mono=now,
                 planet_guided=planet_guided,
-                guided_away=guided_away,
+                guide_leads=guide_leads,
             )
         else:
             self._star_latched = False

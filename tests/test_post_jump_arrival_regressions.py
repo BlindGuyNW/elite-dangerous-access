@@ -165,6 +165,13 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
                 w._sync_dashboard_context()
                 self.assertEqual(seen['want_escape_align'], real)
                 self.assertEqual(seen['want_escape_probe'], not real)  # it keeps looking from the start of the charge
+                w._escape_align_active = real
+                w._resolve_live_compass_snapshot = lambda _s, **_kw: None  # one missed reading
+                w._sync_dashboard_context()
+                self.assertEqual(seen['want_escape_align'], real)
+                w._compass_blue_at = time.monotonic() - 10.0
+                w._sync_dashboard_context()
+                self.assertFalse(seen['want_escape_align'])
 
     def test_pending_arrival_survives_transient_flags_zero_and_blocks_escape_align_race(self):
         state = {

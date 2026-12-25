@@ -285,6 +285,64 @@ class PlanetGuidanceRuntimeTests(unittest.TestCase):
         rt, _calls = self._beside_orna(far)
         self.assertTrue(rt._read_star_facts(False).star)
 
+    def _goal_at(self, rt, degrees):
+        a = math.radians(degrees)
+        rt._latest_raw_compass_snap = CompassSnapshot(
+            active=True, in_front=degrees < 90.0, prev_dir=1, vector=(math.sin(a), math.cos(a), 0.0), azimuth_deg=degrees, elevation_deg=0.0,
+            off_axis_deg=degrees, aligned=degrees < 5.0, validated=True)
+
+    def test_scooping_beside_a_star_does_not_end_the_way_out(self):
+        rt, _calls = self._beside_orna(1.55 * 118_456_600.0)
+        clock = [time.monotonic()]
+        self._moments(rt, 6, clock)
+        for heat in (55.0, 75.0):
+            rt.vals['flight.scooping_fuel'] = True
+            rt._fresh_heat_pct = lambda heat=heat: heat
+            self._moments(rt, 12, clock)
+            self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'planet_away')
+            self.assertLess(rt._latest_enhanced_solution.guided_off_axis_deg, 1.0)
+        self.assertEqual(rt.said, ['Orna is in the way, beacon guiding you away first'])
+
+    def test_heat_does_not_change_who_leads_around_a_star(self):
+        rt, _calls = self._beside_orna(3.0 * 118_456_600.0)
+        rt.scanner = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 3.0, 0.8),))
+        self._goal_at(rt, 10.0)
+        clock = [time.monotonic()]
+        for heat in (50.0, 70.0, 60.0, 80.0):
+            rt._fresh_heat_pct = lambda heat=heat: heat
+            self._moments(rt, 6, clock)
+            self.assertEqual(rt._latest_enhanced_solution.detour_kind, 'planet_around')
+        self.assertEqual([s for s in rt.said if 'guiding' in s], ['Orna is in the way, beacon guiding you around it'])
+        self.assertNotIn('Path clear', ' '.join(rt.said))
+
+    def test_the_path_is_called_clear_only_when_the_beacon_is_on_the_destination(self):
+        rt, _calls = self._beside_orna(3.0 * 118_456_600.0)
+        rt.scanner = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 3.0, 0.8),))
+        self._goal_at(rt, 10.0)
+        clock = [time.monotonic()]
+        self._moments(rt, 6, clock)
+        rt._fresh_heat_pct = lambda: 80.0
+        self._goal_at(rt, 60.0)  # in view, but the older detour still leads a hot ship away from the star
+        self._moments(rt, 6, clock)
+        solution = rt._latest_enhanced_solution
+        self.assertEqual(any('Path clear' in s for s in rt.said), not solution.detour_active, rt.said)
+
+    def test_a_star_out_of_the_way_does_not_repeat_the_way_around_another_body(self):
+        rt, _calls = self._beside_orna(4.0 * 118_456_600.0, direction=(0.0, -1.0, 0.0))
+        rt.scanner = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, -4.0, 0.9), _sphere(0.3, 0.0, 2.5, 0.9)))
+        self._goal_at(rt, 0.0)
+        self._moments(rt, 30, [time.monotonic()])
+        self.assertLessEqual(sum('guiding' in s for s in rt.said), 1, rt.said)
+
+    def test_after_a_jump_the_older_detour_keeps_leading(self):
+        rt, _calls = self._beside_orna(2.2 * 118_456_600.0)
+        rt.scanner = RadarSnapshot(visible=True, spheres=(_sphere(0.0, 0.0, 3.0, 0.8),))
+        self._goal_at(rt, 10.0)
+        clock = [time.monotonic()]
+        rt._last_fsd_jump_arrival_mono = clock[0]
+        self._moments(rt, 90, clock)  # past the 35 seconds that count as an arrival
+        self.assertEqual(sum('guiding' in s for s in rt.said), 1, rt.said)
+
     def test_a_star_that_is_not_in_the_way_keeps_its_warnings(self):
         rt, _calls = self._beside_orna(3.0 * 118_456_600.0)
         rt._latest_raw_compass_snap = CompassSnapshot(
