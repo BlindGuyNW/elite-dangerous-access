@@ -17,6 +17,8 @@ from ..ui import UIProvider
 from ..windows import InputGuard, foreground_pid
 from .radar_compass import in_hyperspace
 
+DETOUR_JUST_SAID_S = 4.0  # our own choice: the same direction is not said twice at an arrival
+
 
 class AssistsMixin:
     """Mixin handling ship input dispatch, escape/post-jump assists, and compass angle whispers."""
@@ -234,13 +236,17 @@ class AssistsMixin:
                 activated = self._activate_seamless_beacon()
                 sol = getattr(self, '_latest_enhanced_solution', None)
                 if activated and sol is not None and sol.detour_active and sol.guided_snapshot is not None:
-                    dir_txt = format_turn_directive(
+                    self._drain_enhanced_speech()
+                    said = time.monotonic() - getattr(self, '_detour_said_at', -1e9) < DETOUR_JUST_SAID_S
+                    # With the beacon switched on just now nobody has announced the way around yet.
+                    text = '' if said else format_turn_directive(
                         sol.guided_snapshot,
                         detour_active=True,
                         detour_kind=sol.detour_kind,
                         concise=True,
+                        announce=True,
+                        has_goal=bool(getattr(getattr(self, '_latest_raw_compass_snap', None), 'active', False)),
                     )
-                    text = t('감속 완료, {direction}', 'Dethrottled, {direction}', direction=dir_txt)
                 elif activated:
                     text = pick('감속 완료, 3D 비콘 활성', 'Dethrottled, 3D beacon active')
                 else:
@@ -278,9 +284,10 @@ class AssistsMixin:
                     )
             else:
                 text = pick('안전 구역 정지 완료', 'Clear of star, stopped safely')
-            self.deliver([self.engine.make_message(
-                text, prio, f'flight:post_jump_avoidance_complete:{time.monotonic_ns()}', scope='status',
-            )])
+            if text:
+                self.deliver([self.engine.make_message(
+                    text, prio, f'flight:post_jump_avoidance_complete:{time.monotonic_ns()}', scope='status',
+                )])
             self.record('system', 'post_jump_avoidance_completed', {'outcome': outcome, 'text': text})
         while not self.stop.is_set() and not self._post_jump_abort_queue.empty():
             try:

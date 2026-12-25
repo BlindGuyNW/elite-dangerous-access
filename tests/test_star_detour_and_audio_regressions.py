@@ -380,6 +380,28 @@ class StarDetourAndAudioRegressionTests(unittest.TestCase):
             rt_sc._handle_compass_angle_hotkey()
             self.assertIn('Star detour', delivered[-1])
 
+    def test_an_arrival_says_the_way_once_and_what_it_leads_to(self):
+        """In Sharur on 2026-12-24 the same direction was said twice, and nothing was behind the star to be led around to."""
+        star = RadarSnapshot(visible=True, spheres=(_sphere(0.3, -0.3, 3.0, 0.4),))
+        goal = CompassSnapshot(active=True, in_front=True, prev_dir=1, vector=(0.0, 1.0, 0.0), azimuth_deg=0.0, elevation_deg=0.0,
+                               off_axis_deg=0.0, aligned=True, validated=True)
+        for compass, expected in ((None, 'Beacon guiding you away from the star, '), (goal, 'Beacon guiding you around the star, ')):
+            for beacon_was_on in (True, False):
+                with self.subTest(expected=expected, beacon_was_on=beacon_was_on), use_language('en'):
+                    rt, _snd, _calls, _align = _make_worker(beacon_enabled=True, rad_snap=star)
+                    rt._latest_raw_compass_snap = compass
+                    said = []
+                    rt.deliver = lambda msgs, said=said: said.extend(m.text for m in msgs)
+                    rt.record = lambda *_a, **_kw: None
+                    rt._post_jump_complete_queue, rt._post_jump_abort_queue = queue.Queue(), queue.Queue()
+                    rt._activate_seamless_beacon = lambda: True
+                    rt._evaluate_enhanced_beacon(enqueue_speech=beacon_was_on)
+                    rt._post_jump_complete_queue.put('seamless_ready')
+                    rt._poll_post_jump_complete()
+                    rt._drain_enhanced_speech()
+                    self.assertEqual(len(said), 1, said)
+                    self.assertTrue(said[0].startswith(expected), said)
+
     def test_activate_seamless_beacon_refreshes_radar_and_detour_immediately(self):
         star = _sphere(-1.5, -0.5, 3.8, 0.38, is_hazard=False)
         rad = RadarSnapshot(visible=True, spheres=(star,))

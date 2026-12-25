@@ -222,8 +222,8 @@ class PostJumpArrivalRegressionTests(unittest.TestCase):
         cases = (
             (
                 True, True,
-                '항성 앞 도착, 자동 감속 후 3D 우회 비콘을 켭니다',
-                'Arrived at star, auto-dethrottling and enabling 3D detour beacon',
+                '항성 앞 도착, 스로틀 0',
+                'Arrived at star, throttle zero',
             ),
             (
                 True, False,

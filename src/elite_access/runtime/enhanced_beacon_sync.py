@@ -861,6 +861,7 @@ class EnhancedBeaconSyncMixin:
                         angular_speed_deg_s=ship_angular_speed_deg_s(getattr(ship_snap, 'engine', None)),
                         # The ticks and the tone already say where a targeted ship is.
                         say_directions=detour_now or not self._beacon_points_at_ship(effective_cmp),
+                        has_goal=bool(getattr(raw_cmp, 'active', False)),
                     )
                     eq = getattr(self, '_enhanced_speech_queue', None)
                     if cue is not None and eq is not None:
@@ -916,5 +917,7 @@ class EnhancedBeaconSyncMixin:
         with_beacon = getattr(self, '_path_clear_with_beacon', None)
         if key == 'beacon:path_clear' and callable(with_beacon):
             text = with_beacon(text)
+        if key == 'beacon:detour_enter':
+            self._detour_said_at = time.monotonic()
         msg = engine.make_message(text, prio, f'{key}:{time.monotonic_ns()}', scope='flight_guidance')
         self.deliver([msg])

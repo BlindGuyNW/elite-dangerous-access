@@ -136,7 +136,11 @@ class BeaconLineMixin:
         """Add to "Path clear" what the beacon points at from now on."""
         now = time.monotonic()
         subject = self._beacon_subject(now)
-        if subject is None or not subject.sure:
+        if subject is None:
+            destination, known = current_destination(self)
+            # Then the beacon falls silent, and the pilot hears why. A reading that is missing does not count.
+            return t('{text}, 목적지 없음', '{text}, no destination', text=text) if known and destination is None else text
+        if not subject.sure:
             return text
         self._beacon_line_monitor().mark_said(subject)
         return t('{text}, 비콘: {what}', '{text}, beacon on {what}', text=text, what=subject.text)

@@ -114,6 +114,14 @@ class BeaconLineTests(unittest.TestCase):
                              'Path clear, beacon on next jump, Tarnkappe')
         self.assertEqual(ship.fly(5), [])
 
+    def test_a_cleared_path_says_when_there_is_no_destination(self):
+        ship = _Ship()
+        ship.point(None)
+        for destination, known, expected in ((None, True, 'Path clear, no destination'), (None, False, 'Path clear'), (PORT, True, 'Path clear')):
+            with self.subTest(expected=expected, known=known), use_language('en'), patch(
+                    'elite_access.runtime.beacon_line.current_destination', lambda _w: (destination, known)):
+                self.assertEqual(ship._path_clear_with_beacon('Path clear'), expected)
+
     def test_nothing_is_said_in_a_panel_and_the_new_destination_afterwards(self):
         ship = _Ship()
         ship.fly(3)

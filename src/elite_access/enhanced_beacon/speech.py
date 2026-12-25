@@ -70,8 +70,12 @@ def _detour_prefix(detour_kind: str | None) -> str:
     return pick('안전 우회', 'Detour')
 
 
-def _beacon_leads(detour_kind: str | None) -> str:
-    """What the beacon does now, for the line that announces a way around."""
+def _beacon_leads(detour_kind: str | None, has_goal: bool) -> str:
+    """What the beacon does now, for the line that announces a way around. Without a goal there is nothing on the other side."""
+    if not has_goal and detour_kind == 'hazard_star':
+        return pick('비콘이 항성에서 멀어지도록 안내', 'Beacon guiding you away from the star')
+    if not has_goal and detour_kind == 'planet_body':
+        return pick('비콘이 행성에서 멀어지도록 안내', 'Beacon guiding you away from the planet')
     if detour_kind == 'hazard_star':
         return pick('비콘이 항성 우회 안내', 'Beacon guiding you around the star')
     if detour_kind == 'planet_body':
@@ -90,6 +94,7 @@ def format_turn_directive(
     safe_disengage_ready: bool = False,
     lock_key_hint: str | None = None,
     announce: bool = False,
+    has_goal: bool = True,
 ) -> str:
     """Format an action-oriented KO/EN turn directive aligned with 3D guide beacon polarity."""
     clean_dest = clean_beacon_destination_name(destination_name)
@@ -112,7 +117,7 @@ def format_turn_directive(
 
     prefix_parts: list[str] = []
     if detour_active and announce:
-        prefix_parts.append(_beacon_leads(detour_kind))
+        prefix_parts.append(_beacon_leads(detour_kind, has_goal))
     elif detour_active and not concise:
         # The way around is announced once, so the short turn lines need not repeat it.
         prefix_parts.append(_detour_prefix(detour_kind))
@@ -281,6 +286,7 @@ class TurnCountdownMonitor:
         angular_speed_deg_s: float | None = None,
         now_mono: float | None = None,
         say_directions: bool = True,
+        has_goal: bool = True,
     ) -> tuple[str, int, str] | None:
         """Process one guided compass tick; return optional ``(text, priority, key)``.
 
@@ -335,6 +341,7 @@ class TurnCountdownMonitor:
                 detour_kind=detour_kind,
                 concise=True,
                 announce=True,
+                has_goal=has_goal,
             )
             return (text, 66, 'beacon:detour_enter')
 
