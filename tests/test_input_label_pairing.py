@@ -10,6 +10,7 @@ import unittest
 
 from elite_access.i18n import use_language
 from native.scaleform.focus_walk import _walk_focus_tree
+from native.scaleform.screens.text_input import _extract_text_input_context, _preceding_sibling_label
 from test_focus_never_silent import _ROOT, _Tree
 
 
@@ -92,6 +93,68 @@ class PrecedingLabelPairingTests(unittest.TestCase):
             kids.remove(kids[-2])  # drop the 'Ship ID-Plate' Label
             hit = _focus(t, entry, holder, id_in, jump_past_holder=False)
             self.assertEqual(hit['texts'], ('Empty',))
+
+    def test_warning_and_limit_siblings_are_never_picked_as_prompt(self):
+        with use_language('en'):
+            t = _Tree()
+            holder = t.add(None, 'holder', 'core.components::VBox')
+            err_lbl = t.add(holder, 'errorLabel', 'core.components::Label', values={'_editable': False})
+            t.add(t.add(t.add(err_lbl, 'instance1'), None), text='Invalid name')
+            lim_lbl = t.add(holder, 'charLimitLabel', 'core.components::Label', values={'_editable': False})
+            t.add(t.add(t.add(lim_lbl, 'instance1'), None), text='10 remaining')
+            fld = t.add(
+                holder,
+                'nameField',
+                'components::InputField',
+                values={'_isFocused': True, '_defaultText': 'Enter name'},
+            )
+            t.add(t.add(fld, 'textField'), None)
+            texts, desc, _val, _editing = _extract_text_input_context(
+                t, t.nodes[fld], t.objs[fld], 'components::InputField',
+                ((t.nodes[holder], 'core.components::VBox'),),
+                None,
+                root_class=_ROOT,
+            )
+            # Placeholder becomes the prompt; error stays as warning and limit stays in description.
+            self.assertEqual(texts, ('Enter name', 'Empty', 'Invalid name'))
+            self.assertEqual(desc, '10 remaining')
+
+            # Unnamed sibling whose text is already in excluded_texts is also skipped.
+            t2 = _Tree()
+            h2 = t2.add(None, 'holder', 'core.components::VBox')
+            t2.label(h2, 'Invalid name')
+            f2 = t2.add(h2, 'nameField', 'components::InputField')
+            self.assertIsNone(
+                _preceding_sibling_label(
+                    t2, t2.nodes[f2], t2.nodes[h2], None,
+                    excluded_texts=frozenset({'Invalid name'}),
+                )
+            )
+
+    def test_self_parent_and_hidden_holders_are_guarded(self):
+        calls: list[int] = []
+
+        class _SpyTree(_Tree):
+            def children(self, node):
+                calls.append(node['address'])
+                return super().children(node)
+
+        t = _SpyTree()
+        fld = t.add(None, 'searchField', 'components::InputField')
+        self.assertIsNone(_preceding_sibling_label(t, t.nodes[fld], t.nodes[fld], None))
+        self.assertEqual(calls, [])
+
+        calls.clear()
+        t2 = _SpyTree()
+        gp = t2.add(None, 'gp', 'core.components::VBox')
+        hidden_holder = t2.add(gp, None, visible=False)
+        t2.add(hidden_holder, 'hiddenChild', 'core.components::Label')
+        real_holder = t2.add(gp, None, visible=True)
+        t2.label(real_holder, 'Target Label')
+        target = t2.add(real_holder, 'nameField', 'components::InputField')
+        lbl = _preceding_sibling_label(t2, t2.nodes[target], t2.nodes[gp], None)
+        self.assertEqual(lbl, 'Target Label')
+        self.assertNotIn(hidden_holder, calls)
 
 
 if __name__ == '__main__':
