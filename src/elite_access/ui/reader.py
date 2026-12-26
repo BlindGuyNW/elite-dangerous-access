@@ -22,11 +22,14 @@ class _DefaultScaleformReader:
         if proj_str not in sys.path:
             sys.path.insert(0, proj_str)
         self._session = None
+        self._close_pending = False
         self._cache = None
         self._root_hub = None
         self._ship_hub = None
         self._data_hub = None
         self._collector_sha: str | None = None
+        self._ds_context_cache: dict[tuple[str | None, str], tuple[tuple[str, ...], float | None]] = {}
+        self._ds_context_root_class: str | None = None
 
     def _ensure_session(self, context: ProductContext):
         if self._session is not None:
@@ -34,6 +37,7 @@ class _DefaultScaleformReader:
                 self._session.packet_id is not None
                 and not self._session.connection_failed
                 and not self._session.closed
+                and not self._close_pending
                 and getattr(self._session, 'supports_packet_discard', False)
             ):
                 try:
@@ -44,8 +48,12 @@ class _DefaultScaleformReader:
                 self._session.packet_id is not None
                 or self._session.connection_failed
                 or self._session.closed
+                or self._close_pending
             ):
-                self.close()
+                proof = self.close()
+                if not proof.complete:
+                    from ..native_client import NativeReadError
+                    raise NativeReadError(f'collector_close_incomplete:{proof.detail}')
         if self._session is None:
             from native.module_watch import ModuleWatchSession
             from native.scaleform.models import UISessionCache
@@ -307,6 +315,41 @@ class _DefaultScaleformReader:
             return None
         return snap, events, time.monotonic_ns()
 
+    def read_galaxy_map(
+        self,
+        context: ProductContext,
+        *,
+        max_stars: int | None = None,
+    ):
+        """Read current Galaxy Map camera state and emitted stars via DataFlowHub."""
+        session, _cache = self._ensure_session(context)
+        hub = self._ensure_data_hub()
+        game = {
+            'pid': context.pid,
+            'creation': context.creation,
+            'path': context.executable,
+            'build_id': context.build_id,
+        }
+        snap = hub.read_galaxy_map(session, game, max_stars=max_stars)
+        if snap is None:
+            return None
+        return snap, time.monotonic_ns()
+
+    def read_galaxy_map_camera(self, context: ProductContext):
+        """Read only GalaxyMapCamera + hover/selection state via DataFlowHub."""
+        session, _cache = self._ensure_session(context)
+        hub = self._ensure_data_hub()
+        game = {
+            'pid': context.pid,
+            'creation': context.creation,
+            'path': context.executable,
+            'build_id': context.build_id,
+        }
+        cam = hub.read_galaxy_map_camera(session, game)
+        if cam is None:
+            return None
+        return cam, time.monotonic_ns()
+
     def read_docking_pad(
         self,
         context: ProductContext,
@@ -545,10 +588,74 @@ class _DefaultScaleformReader:
             raise last_err
         return None
 
+    def resolve_ds_context_label(
+        self, context: ProductContext, ds_context: str, *, root_class: str | None = None,
+    ) -> tuple[str, ...]:
+        """Lazily resolve a Scaleform control's DataStore `context` path with bounded caching."""
+        if not isinstance(ds_context, str) or not ds_context.startswith('/'):
+            return ()
+        if root_class != self._ds_context_root_class:
+            self._ds_context_cache.clear()
+            self._ds_context_root_class = root_class
+        cache_key = (root_class, ds_context)
+        now_m = time.monotonic()
+        cached = self._ds_context_cache.get(cache_key)
+        if cached is not None and (cached[1] is None or now_m < cached[1]):
+            return cached[0]
+        session = None
+        try:
+            session, _cache = self._ensure_session(context)
+            hub = self._ensure_root_hub()
+            game = {'pid': context.pid, 'creation': context.creation, 'path': context.executable, 'build_id': context.build_id}
+            begin_fn = getattr(session, 'begin', None)
+            if callable(begin_fn):
+                try:
+                    begin_fn(2000, 600, fast=bool(getattr(session, 'supports_fast_packet', False)))
+                except TypeError:
+                    begin_fn(2000, 600)
+            res = hub.datastore.read_subtrees(session, game, [(ds_context, 1, 24)])
+            node = res[1].get(ds_context) if (res is not None and isinstance(res[1], dict)) else None
+            texts: list[str] = []
+            if isinstance(node, dict):
+                pref = ('label', 'title', 'name', 'tooltip', 'tooltipDescription', 'description')
+                skip = ('id', 'context', 'sortfield')
+                drop_sfx = ('icon', 'asset', 'image', 'colour', 'color')
+                groups = ([node.get(k) for k in pref], [v for k, v in node.items() if str(k).lower() not in skip and not str(k).lower().endswith(drop_sfx)])
+                for group in groups:
+                    for raw in group:
+                        if not isinstance(raw, str) or not raw.strip() or raw.strip().startswith('img://'):
+                            continue
+                        txt = hub.translate(session, game, raw)
+                        if txt and not txt.startswith('$') and txt not in texts:
+                            texts.append(txt)
+                        if len(texts) >= 2:
+                            break
+                    if texts:
+                        break
+            end_fn = getattr(session, 'end_retry', None) or getattr(session, 'end', None)
+            end_res = end_fn() if callable(end_fn) else None
+            if res is None or (isinstance(end_res, dict) and end_res.get('validated', True) is not True):
+                return ()
+            resolved = tuple(texts)
+        except Exception:
+            return ()
+        finally:
+            if session is not None and getattr(session, 'packet_id', None) is not None:
+                try:
+                    session.discard()
+                except Exception:
+                    pass
+        if len(self._ds_context_cache) >= 64:
+            self._ds_context_cache.pop(next(iter(self._ds_context_cache)), None)
+        # Positive hits persist until root change/close(); empty validated misses retry after 500ms for hydration.
+        self._ds_context_cache[cache_key] = (resolved, None if resolved else (time.monotonic() + 0.5))
+        return resolved
+
     def close(self) -> ProviderStopProof:
         session = self._session
-        self._session = None
         self._cache = None
+        self._ds_context_cache.clear()
+        self._ds_context_root_class = None
         if self._root_hub is not None:
             self._root_hub.invalidate()
             self._root_hub = None
@@ -559,6 +666,7 @@ class _DefaultScaleformReader:
             self._data_hub.invalidate()
             self._data_hub = None
         if session is None:
+            self._close_pending = False
             return ProviderStopProof(
                 no_attach_verified=True,
                 recovery_required=False,
@@ -566,10 +674,23 @@ class _DefaultScaleformReader:
             )
         try:
             session.__exit__(None, None, None)
-            return ProviderStopProof(
-                no_attach_verified=True,
-                recovery_required=False,
-                detail='read_only_collector_closed_no_game_exit_requested',
-            )
         except Exception as error:
+            self._close_pending = True
             return ProviderStopProof(detail='ui_provider_close_' + type(error).__name__)
+        if (
+            getattr(session, 'child', None) is not None
+            or (
+                getattr(session, 'reader_thread', None) is not None
+                and session.reader_thread.is_alive()
+            )
+            or getattr(session, 'closed', True) is not True
+        ):
+            self._close_pending = True
+            return ProviderStopProof(pending_jobs=1, detail='ui_provider_close_incomplete')
+        self._session = None
+        self._close_pending = False
+        return ProviderStopProof(
+            no_attach_verified=True,
+            recovery_required=False,
+            detail='read_only_collector_closed_no_game_exit_requested',
+        )

@@ -58,6 +58,32 @@ class MessagesMixin:
             self._current_message = msg
             return [msg] if self.message_is_current(msg) else []
 
+    def current_review_snapshot(self):
+        """Return the active UI focus snapshot for non-focusable review surfaces.
+
+        Falls back to ``_prev_announced`` while a key press (including Left Alt) briefly clears
+        ``_current_snapshot``, but returns ``None`` once cockpit UI absence is confirmed or the
+        '/' dashboard is open.
+        """
+        with self._lock:
+            if self._paused_for_dashboard:
+                return None
+            if (self._current_snapshot is None
+                    and getattr(self, '_gui_focus', None) is None
+                    and getattr(self, '_cockpit_ui_absent_confirmed', False)):
+                return None
+            return self._current_snapshot or self._prev_announced
+
+    def current_details_text(self) -> str | None:
+        """Return the facts and description of the External Panel's open Details pop-up."""
+        from native.scaleform.labels import POPUP_LABELS
+        snap = self.current_review_snapshot()
+        if (snap is None
+                or getattr(snap, 'root_class', None) != 'CockpitExternalPanelApp'
+                or getattr(snap, 'popup_label', None) != POPUP_LABELS['InfoPopup']):
+            return None
+        return getattr(snap, 'description', None)
+
     def message_is_current(self, message: SpeechMessage) -> bool:
         with self._lock:
             self._sync_input_locked()
@@ -247,6 +273,33 @@ class MessagesMixin:
             if self._ui_root_read_seq <= start_seq:
                 return self.latest_ui_root_snapshot(max_age_s=5.0)
             return self._last_ui_root_snapshot
+
+    def current_ui_root_snapshot(self):
+        """Return the UIRootSnapshot bound to the active screen while it stays mounted.
+
+        Mirrors ``current_review_snapshot()`` across transient key-press windows
+        (such as ``Left Alt``) where ``_current_snapshot`` and ``_current_ui_root``
+        are cleared with ``keep_history=True``, while returning ``None`` when the
+        '/' dashboard is open or cockpit UI absence is confirmed.
+        """
+        with self._lock:
+            if self._paused_for_dashboard:
+                return None
+            if (self._current_snapshot is None
+                    and getattr(self, '_gui_focus', None) is None
+                    and getattr(self, '_cockpit_ui_absent_confirmed', False)):
+                return None
+            if self._current_ui_root is not None:
+                return self._current_ui_root
+            active_snap = self._current_snapshot or self._prev_announced
+            cur_root = getattr(active_snap, 'root_class', None)
+            if (self._last_ui_root_snapshot is not None
+                    and cur_root is not None
+                    and self._last_ui_root_class == cur_root):
+                return self._last_ui_root_snapshot
+            if self._current_snapshot is None and self._prev_announced_ui_root is not None:
+                return self._prev_announced_ui_root
+            return None
 
     def latest_ui_root_snapshot(self, *, max_age_s: float = 5.0, full_only: bool = False):
         """Return latest centralized UIRootSnapshot if fresher than ``max_age_s``."""

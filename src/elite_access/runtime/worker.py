@@ -21,6 +21,7 @@ from ..docking_monitor import ManualDockingMonitor
 from ..enhanced_beacon import EnhancedBeaconRouter, TurnCountdownMonitor
 from ..flight_monitor import CompassWhisperGate, FlightStateMonitor
 from ..fuel_estimate import FuelBurnEstimator
+from ..galaxy_map_navigator import GalaxyMapNavigator
 from ..i18n import pick
 from ..launcher_settings import LauncherSettings
 from ..obstacle_avoidance import FlightTrajectoryRecorder, ObstacleAvoidanceAdvisor
@@ -39,6 +40,7 @@ from .dashboard_sync import DashboardSyncMixin
 from .dashboard_tactical_sync import DashboardTacticalSyncMixin
 from .enhanced_beacon_sync import EnhancedBeaconSyncMixin
 from .game_attach import GameAttachMixin
+from .galaxy_map_mixin import GalaxyMapRuntimeMixin
 from .hotkeys import HotkeysMixin
 from .lifecycle import LifecycleMixin
 from .monitors_flight import FlightMonitorsMixin
@@ -61,6 +63,7 @@ class ProductWorker(
     AssistsMixin,
     RadarCompassMixin,
     HotkeysMixin,
+    GalaxyMapRuntimeMixin,
     SpeechDeliveryMixin,
     FlightMonitorsMixin,
     TacticalMonitorsMixin,
@@ -173,11 +176,15 @@ class ProductWorker(
         self.obstacle_advisor = ObstacleAvoidanceAdvisor()
         self.trajectory_recorder = FlightTrajectoryRecorder()
         self.star_avoidance = StarAvoidanceAdvisor()
+        self.galaxy_map_navigator = GalaxyMapNavigator()
+        self.galaxy_map_snap = None
         self.enhanced_router = EnhancedBeaconRouter()
         self.turn_countdown = TurnCountdownMonitor()
         self._enhanced_lock = threading.RLock()
         self._latest_enhanced_solution = None
         self._latest_raw_compass_snap = None
+        self._latest_scoop_reference = None
+        self._scoop_filter_beacon = self._scoop_filter_alerts = None
         self._latest_collision_snap = None
         self._latest_collision_snap_mono = 0.0
         self._latest_hud_speed_text: str | None = None
@@ -199,6 +206,8 @@ class ProductWorker(
         self._combat_survival_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._collision_samples: queue.SimpleQueue = queue.SimpleQueue()
         self._radar_samples: queue.SimpleQueue = queue.SimpleQueue()
+        self._galaxy_map_samples: queue.SimpleQueue = queue.SimpleQueue()
+        self._galaxy_map_snap_results: queue.SimpleQueue = queue.SimpleQueue()
         self._escape_aligned_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._post_jump_complete_queue: queue.SimpleQueue = queue.SimpleQueue()
         self._post_jump_abort_queue: queue.SimpleQueue = queue.SimpleQueue()
@@ -222,6 +231,8 @@ class ProductWorker(
         self._collision_monitor_interval_s = 0.28
         self._radar_monitor_active = False
         self._radar_monitor_interval_s = 0.35
+        self._galaxy_map_monitor_active = False
+        self._galaxy_map_monitor_interval_s = 0.40
         self._latest_heat_pct: float | None = None
         self._latest_heat_pct_mono: float = 0.0
         self._star_blocks_forward_path = False
@@ -273,6 +284,7 @@ class ProductWorker(
         self._last_whispered_input_ns = 0
         self._last_whisper_mono = 0.0
         self._last_journal_poll = 0.0
+        self._journal_bootstrapped_anchor: tuple[str, tuple[float, float, float]] | None = None
         self._last_status_poll = 0.0
         self._last_native_status_seq = 0
         self._ship_state_req_fail_until = 0.0
@@ -358,9 +370,10 @@ class ProductWorker(
                             last_command_phase = self.state['phase']
                             ran_commands = True
                         if (self._exit_on_stop and self.stop.is_set()
-                                and self.state['phase'] == PRODUCT_STOPPED
+                                and self.state['phase'] in {PRODUCT_STOPPED, 'failed'}
                                 and self.cleanup_proof.complete):
-                            self.publish('closed', required=False)
+                            if self.state['phase'] == PRODUCT_STOPPED:
+                                self.publish('closed', required=False)
                             break
                         if self.state['phase'] == PRODUCT_RECOVERY:
                             self.pause(reason='recovery_retry', speech_timeout=.05)
@@ -376,6 +389,10 @@ class ProductWorker(
                             self.pause(reason='runtime_failed')
                             if self.state['phase'] != PRODUCT_RECOVERY:
                                 self.publish('failed', required=False)
+                        if (self._exit_on_stop and self.stop.is_set()
+                                and self.state['phase'] == 'failed'
+                                and self.cleanup_proof.complete):
+                            break
                     now_pub = time.monotonic()
                     material = self._material_state_key()
                     heartbeat_due = (
@@ -419,13 +436,23 @@ class ProductWorker(
                 if self.owned_handle is None and self.state['phase'] == PRODUCT_STOPPED:
                     self.publish('closed', required=False)
                 if self.owned_handle is not None:
-                    final_game = self.retained_game()
-                    if final_game['status'] == 'exited':
-                        self.publish('closed' if final_game['exit_code'] == 0 else 'failed', required=False)
-                    self.owned_handle.close()
-                    self.state['owned_game_handle_retained'] = False
+                    try:
+                        final_game = self.retained_game()
+                        if final_game['status'] == 'exited':
+                            self.publish('closed' if final_game['exit_code'] == 0 else 'failed', required=False)
+                    except Exception as error:
+                        self.state['final_game_check_error'] = type(error).__name__
+                    try:
+                        self.owned_handle.close()
+                    except Exception as error:
+                        self.state['handle_close_error'] = type(error).__name__
+                    else:
+                        self.state['owned_game_handle_retained'] = False
                 if self.store is not None:
-                    self.store.close()
+                    try:
+                        self.store.close()
+                    except Exception as error:
+                        self.state['store_close_error'] = type(error).__name__
                 self.publish(required=False)
 
 

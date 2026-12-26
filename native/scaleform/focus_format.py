@@ -212,6 +212,41 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
             parts.append(val_display)
         return ', '.join(part for part in parts if part)
 
+    # Companion stepper/slider tick fast-path: when focus stays locked on the same button
+    # (e.g. Cancel/Confirm) and only companion_texts updated, speak only the updated values.
+    cur_comp = tuple(getattr(obs, 'companion_texts', ()) or ())
+    prev_comp = tuple(getattr(prev_obs, 'companion_texts', ()) or ()) if prev_obs is not None else ()
+    if (
+        not full
+        and cur_comp
+        and prev_obs is not None
+        and cur_comp != prev_comp
+        and same_root
+        and same_section
+        and same_popup
+        and prev_obs.control_name == obs.control_name
+        and prev_obs.control_class == obs.control_class
+        and prev_obs.texts == obs.texts
+        and prev_obs.enabled == obs.enabled
+        and prev_obs.focused_index == obs.focused_index
+        and prev_obs.toggled == obs.toggled
+        and prev_obs.expanded == obs.expanded
+    ):
+        prev_comp_keys = {''.join(t.split()).casefold() for t in prev_comp}
+        delta_comp = [t for t in cur_comp if ''.join(t.split()).casefold() not in prev_comp_keys]
+        spoken = delta_comp if delta_comp else list(cur_comp)
+        return ', '.join(t for t in spoken if t)
+
+    if (
+        not full
+        and same_root
+        and prev_obs is not None
+        and obs.root_class == 'MapUIApp'
+        and obs.control_name == 'map_selection'
+        and prev_obs.control_name != 'map_selection'
+    ):
+        parts.append(_pick('3D 지도', '3D map'))
+
     if full or not same_root:
         if obs.screen_label:
             parts.append(obs.screen_label)
@@ -272,6 +307,35 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
                 parts.append(edit_tok)
             parts.append(val_display)
     elif shown_texts:
+        cur_meta = getattr(obs, 'map_focus_meta', None)
+        prev_meta = getattr(prev_obs, 'map_focus_meta', None) if prev_obs is not None else None
+        if (
+            not full
+            and obs.root_class == 'MapUIApp'
+            and isinstance(cur_meta, dict)
+            and isinstance(prev_meta, dict)
+            and cur_meta.get('subzone') == 'left_level0'
+            and prev_meta.get('subzone') == 'left_level0'
+        ):
+            g_idx = cur_meta.get('group_index')
+            g_cnt = cur_meta.get('group_count')
+            prev_g_idx = prev_meta.get('group_index')
+            has_prefix = (
+                len(shown_texts) >= 2
+                and (
+                    shown_texts[0].casefold() == 'map mode'
+                    or (bool(prev_obs.texts) and shown_texts[0] == prev_obs.texts[0])
+                )
+            )
+            if (
+                type(g_idx) is int
+                and type(g_cnt) is int
+                and g_cnt >= 2
+                and type(prev_g_idx) is int
+                and g_idx != prev_g_idx
+                and not has_prefix
+            ):
+                parts.append(_t('그룹 {}/{}', 'Group {} of {}', g_idx + 1, g_cnt))
         parts.extend(shown_texts)
     else:
         fb_lbl = _control_fallback_label(
@@ -279,6 +343,14 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         )
         if fb_lbl:
             parts.append(fb_lbl)
+
+    if cur_comp:
+        existing_keys = {''.join(p.split()).casefold() for p in parts if isinstance(p, str)}
+        for ctok in cur_comp:
+            ck = ''.join(ctok.split()).casefold()
+            if ctok and ck not in existing_keys:
+                existing_keys.add(ck)
+                parts.append(ctok)
 
     if obs.expanded is not None:
         parts.append(_pick('펼쳐짐', 'expanded') if obs.expanded else _pick('접힘', 'collapsed'))
@@ -332,12 +404,17 @@ def format_ui_focus(obs: UIFocusSnapshot, *,
         )
         skip_same_station_popup_body = (
             not full
-            and obs.root_class in ('Outfitting3App', 'TradeCargoMenu2App')
+            and obs.root_class in ('Outfitting3App', 'TradeCargoMenu2App', 'CockpitExternalPanelApp')
             and obs.popup_label is not None
             and same_root
             and same_popup
             and prev_obs is not None
             and prev_obs.description == obs.description
+            # Landing on the Details text area reads it; only its buttons stay short.
+            and not (
+                obs.root_class == 'CockpitExternalPanelApp'
+                and _short_class_name(obs.control_class) == 'ScrollPane'
+            )
         )
         is_market_concise = (
             not full

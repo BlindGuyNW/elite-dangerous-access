@@ -58,7 +58,14 @@ class SessionBootstrapMixin:
                 'Unexpected extra DLL found in the install folder; product launch aborted.',
             ))
         _prune_old_sessions(self.project / 'runtime' / 'sessions', current_session_id=self.state['session_id'])
-        self.store = TraceStore(self.session, self.install['build_id'], self.state['session_id'], durable=False)
+        self.store = TraceStore(
+            self.session,
+            self.install['build_id'],
+            self.state['session_id'],
+            durable=False,
+            enable_index=False,
+            max_bytes=128 * 1024 * 1024,
+        )
         self.state['trace_path'] = str(self.store.path)
         bindings = read_bindings(install_root=Path(self.install['install_root']))
         self.bindings = bindings
@@ -470,8 +477,12 @@ class SessionBootstrapMixin:
             seamless_dethrottle_only=bool(getattr(self, '_seamless_post_jump_beacon', True)),
             clock_ns=avoid_clock,
         )
-        if jdir is not None and not use_native_data_hub:
-            self._bootstrap_ship_from_latest_journal(jdir)
+        if jdir is not None:
+            boot_gal = getattr(self, '_bootstrap_galaxy_anchor_from_latest_journal', None)
+            if callable(boot_gal):
+                boot_gal(jdir)
+            if not use_native_data_hub:
+                self._bootstrap_ship_from_latest_journal(jdir)
         self.state['post_jump_avoidance'] = self.post_jump_avoidance.status()
         self.provider.start(self.context, owned_handle=self.owned_handle, stop=self.stop)
         self.state['menus'] = self.provider.status()

@@ -182,7 +182,8 @@ class ProductWorkerTests(unittest.TestCase):
         self.assertTrue(self.worker.start_cycle())
         self.worker.store.append.side_effect = OSError('trace write failed')
         self.assertTrue(self.worker.pause())
-        self.assertEqual(self.worker.state['stop_record_error'], 'OSError')
+        self.assertTrue(self.worker.state['trace_degraded'])
+        self.assertEqual(self.worker.state['trace_error'], 'OSError')
         self.assertEqual(self.worker.state['cleanup_state'], 'complete')
         self.assertIsNone(self.worker.engine)
         self.assertIs(self.worker.owned_handle, self.handle)
@@ -704,14 +705,13 @@ class ProductWorkerTests(unittest.TestCase):
         transport.speak.reset_mock()
         old_append = self.worker.store.append.side_effect
         self.worker.store.append.side_effect = OSError('invented trace failure')
-        self.assertFalse(self.worker.pause(speech_timeout=1))
-        self.assertIs(self.worker.speech, speech)
-        self.assertIs(self.worker.transport, transport)
-        transport.speak.assert_not_called()
-        self.worker.store.append.side_effect = old_append
+        # Trace I/O errors degrade in memory so speech cleanup finishes and handle stays retained.
         self.assertTrue(self.worker.pause(speech_timeout=1))
+        self.assertTrue(self.worker.state['trace_degraded'])
+        self.assertEqual(self.worker.state['trace_error'], 'OSError')
         self.assertIsNone(self.worker.speech)
         self.handle.close.assert_not_called()
+        self.worker.store.append.side_effect = old_append
 
     def test_queue_gets_current_engine_and_exact_retained_owner_validation(self):
         transport = self.real_speech_transport()
@@ -3479,6 +3479,92 @@ class ProductWorkerTests(unittest.TestCase):
                     self.worker.proximity_beacon = orig_prox
                     self.assertTrue(self.worker.pause())
 
+    def test_exit_on_stop_preserves_failed_phase_and_error_on_clean_startup_failure(self):
+        self.worker._exit_on_stop = True
+        self.worker.owned_handle = self.handle
+        self.worker.state['game'] = self.identity
+        self.worker.state['game_owned'] = True
+        self.worker.state['owned_game_handle_retained'] = True
+        self.handle.probe.return_value = {
+            'status': 'running', 'running': True, 'handle_verified': True, 'identity': self.identity,
+        }
+        with patch.object(self.worker, 'bootstrap'), \
+             patch.object(self.worker, 'start_cycle', side_effect=RuntimeError('startup_boom')), \
+             patch.object(self.worker, 'poll') as poll_mock:
+            self.worker.run()
+        poll_mock.assert_not_called()
+        self.assertEqual(self.worker.state['phase'], 'failed')
+        self.assertEqual(self.worker.state['last_error'], 'startup_boom')
+        self.assertTrue(self.worker.cleanup_proof.complete)
+        self.handle.close.assert_called_once()
+        self.assertFalse(self.worker.state['owned_game_handle_retained'])
+
+    def test_finally_cleanup_isolates_retained_game_handle_and_store_errors(self):
+        for case in ('retained_raises', 'handle_close_raises', 'store_close_raises'):
+            with self.subTest(case=case):
+                self.worker._exit_on_stop = True
+                handle = Mock()
+                handle.probe.return_value = {
+                    'status': 'running', 'running': True, 'handle_verified': True, 'identity': self.identity,
+                }
+                handle.matches.return_value = True
+                store = Mock()
+                self.worker.owned_handle = handle
+                self.worker.store = store
+                self.worker.state['game'] = self.identity
+                self.worker.state['game_owned'] = True
+                self.worker.state['owned_game_handle_retained'] = True
+                self.worker.state.pop('final_game_check_error', None)
+                self.worker.state.pop('handle_close_error', None)
+                self.worker.state.pop('store_close_error', None)
+                self.worker.stop.clear()
+                self.worker.watcher_done.clear()
+                if case == 'handle_close_raises':
+                    handle.close.side_effect = OSError('handle_close_boom')
+                if case == 'store_close_raises':
+                    store.close.side_effect = OSError('store_close_boom')
+                retained_patch = (
+                    patch.object(self.worker, 'retained_game', side_effect=RuntimeError('probe_boom'))
+                    if case == 'retained_raises'
+                    else patch.object(self.worker, 'retained_game', return_value={'status': 'running', 'running': True})
+                )
+                with patch.object(self.worker, 'bootstrap', side_effect=RuntimeError('boot_boom')), \
+                     retained_patch:
+                    self.worker.run()
+                handle.close.assert_called_once()
+                store.close.assert_called_once()
+                if case == 'retained_raises':
+                    self.assertEqual(self.worker.state['final_game_check_error'], 'RuntimeError')
+                    self.assertFalse(self.worker.state['owned_game_handle_retained'])
+                elif case == 'handle_close_raises':
+                    self.assertEqual(self.worker.state['handle_close_error'], 'OSError')
+                    self.assertTrue(self.worker.state['owned_game_handle_retained'])
+                else:
+                    self.assertEqual(self.worker.state['store_close_error'], 'OSError')
+                    self.assertFalse(self.worker.state['owned_game_handle_retained'])
+
+    def test_maintain_recovery_bounds_permanently_failed_provider_cleanup(self):
+        self.worker.cleanup_proof = ProviderStopProof(detail='ui_provider_close_OSError')
+        self.worker.provider = Mock()
+        self.worker.provider.stop.return_value = ProviderStopProof(detail='ui_provider_close_OSError')
+        self.worker.state['cleanup_pending'] = False
+        with patch.object(time, 'sleep'):
+            self.worker.maintain_recovery()
+        self.assertTrue(self.worker.state.get('recovery_exhausted'))
+        self.assertEqual(self.worker.state.get('recovery_attempts'), self.worker.RECOVERY_MAX_ATTEMPTS)
+        self.assertEqual(self.worker.state['phase'], product.PRODUCT_RECOVERY)
+        self.assertEqual(self.worker.provider.stop.call_count, self.worker.RECOVERY_MAX_ATTEMPTS)
+
+    def test_maintain_recovery_bounds_pending_cleanup_at_pending_ceiling(self):
+        self.worker.cleanup_proof = ProviderStopProof(pending_jobs=1, detail='worker_still_running')
+        self.worker.provider = Mock()
+        self.worker.state['cleanup_pending'] = True
+        with patch.object(self.worker, 'pause', side_effect=lambda **kw: self.worker.state.update(cleanup_pending=True) or False), \
+             patch.object(time, 'sleep'):
+            self.worker.maintain_recovery()
+        self.assertTrue(self.worker.state.get('recovery_exhausted'))
+        self.assertEqual(self.worker.state.get('recovery_attempts'), self.worker.RECOVERY_PENDING_MAX_ATTEMPTS)
+
 
 class RunnerFeedbackBilingualTests(unittest.TestCase):
     def test_failure_reason_classifies_korean_english_and_structured_code(self):
@@ -3579,6 +3665,127 @@ class ProductPolicyTests(unittest.TestCase):
             'run',
         ):
             self.assertTrue(callable(getattr(product.ProductWorker, attr, None)))
+
+    def test_bootstrap_configures_trace_store_without_index_and_with_128mb_cap(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = {
+                'mode': 'product',
+                'session_id': 'sess-trace-cfg',
+                'project': tmpdir,
+                'attach_existing': True,
+                'auto_launch': False,
+            }
+            worker = product.ProductWorker(cfg)
+            exe_path = Path(tmpdir) / 'EliteDangerous64.exe'
+            exe_path.write_bytes(b'MZ-stub')
+            install = {
+                'install_root': tmpdir,
+                'executable': str(exe_path),
+                'build_id': 'build-1',
+                'present_additions': [],
+                'launcher': str(Path(tmpdir) / 'EDLaunch.exe'),
+            }
+            fake_sig = common.executable_signature(exe_path)
+            fake_identity = {'pid': 1, 'creation': 1, 'path': install['executable']}
+            ro_handle = Mock(
+                can_terminate=False,
+                can_read_memory=True,
+                probe=Mock(return_value={'status': 'running', 'running': True, 'handle_verified': True, 'identity': fake_identity}),
+                matches=Mock(return_value=True),
+            )
+            with patch.object(session_bootstrap, 'discover_install', return_value=install), \
+                 patch.object(session_bootstrap, 'read_bindings', return_value={}), \
+                 patch.object(session_bootstrap, 'TraceStore', return_value=Mock(path='fixture-trace')) as trace_cls, \
+                 patch.object(session_bootstrap, 'processes', return_value=[fake_identity]), \
+                 patch.object(common, 'verify_executable', return_value=fake_sig), \
+                 patch.object(OwnedProcessHandle, 'attach_readonly', return_value=ro_handle), \
+                 patch.object(worker, 'prepare_output'):
+                worker.bootstrap()
+            trace_cls.assert_called_once()
+            _, kwargs = trace_cls.call_args
+            self.assertEqual(kwargs['durable'], False)
+            self.assertEqual(kwargs['enable_index'], False)
+            self.assertEqual(kwargs['max_bytes'], 128 * 1024 * 1024)
+
+    def test_record_degrades_on_trace_io_sqlite_errors_but_propagates_value_errors(self):
+        import sqlite3
+        from elite_access.official_data import OfficialOrigin, OfficialSample
+        from elite_access.official_ingress import append_official_sample
+        from elite_access.protocol import Observation, ProtocolError
+        from elite_access.trace import TraceError
+
+        for exc_factory, expected_name in (
+            (lambda: TraceError('Trace size limit reached'), 'TraceError'),
+            (lambda: OSError('disk full'), 'OSError'),
+            (lambda: sqlite3.OperationalError('db locked'), 'OperationalError'),
+        ):
+            with self.subTest(error=expected_name), tempfile.TemporaryDirectory() as tmpdir:
+                worker = product.ProductWorker({
+                    'mode': 'product', 'session_id': f'sess-{expected_name}', 'project': tmpdir,
+                    'auto_launch': False,
+                })
+                worker.state['build_id'] = 'build-1'
+                worker.store = Mock(build_id='build-1', session_id=f'sess-{expected_name}', _seq=5)
+                worker.state['events'] = 5
+                worker.store.append.side_effect = exc_factory()
+
+                ts = '2026-12-01T00:00:00Z'
+                payload = {'event': 'Docked', 'timestamp': ts, 'StarSystem': 'Sol'}
+                import hashlib, json
+                canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+                digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
+                origin = OfficialOrigin(
+                    source='journal', reader_run_id='a' * 32, path=str(Path(tmpdir).absolute() / 'Journal.01.log'),
+                    device_id='0x1', file_id='0x2', identity_method='os.fstat.st_dev_st_ino',
+                    continuity_epoch=1, continuity_reason='new_file', start_offset=0, end_offset=10,
+                    raw_sha256=digest, canonical_payload_sha256=digest,
+                    read_started_monotonic_ns=1, read_completed_monotonic_ns=2,
+                    read_completed_at=ts, revision=1,
+                )
+                sample = OfficialSample(payload, origin)
+                event = append_official_sample(worker.record, sample, source='journal', reader_run_id='a' * 32)
+                obs = Observation.from_dict(event)
+                self.assertEqual(obs.seq, 6)
+                self.assertEqual(obs.source, 'journal')
+                self.assertEqual(obs.kind, 'Docked')
+                self.assertTrue(worker._trace_degraded)
+                self.assertTrue(worker.state['trace_degraded'])
+                self.assertEqual(worker.state['trace_error'], expected_name)
+                # Subsequent degraded call remains strictly monotonic without retrying broken store.
+                worker.store.append.assert_called_once()
+                second = worker.record('system', 'followup', {'ok': True})
+                self.assertEqual(Observation.from_dict(second).seq, 8)  # receipt used seq 7
+
+        # ValueError / ProtocolError must never be swallowed.
+        for bad_exc in (ValueError('bad value'), ProtocolError('bad protocol')):
+            with self.subTest(propagate=type(bad_exc).__name__), tempfile.TemporaryDirectory() as tmpdir:
+                worker = product.ProductWorker({
+                    'mode': 'product', 'session_id': f'sess-prop-{type(bad_exc).__name__}', 'project': tmpdir,
+                    'auto_launch': False,
+                })
+                worker.store = Mock(build_id='build-1', session_id='s', _seq=0)
+                worker.store.append.side_effect = bad_exc
+                with self.assertRaises(type(bad_exc)):
+                    worker.record('system', 'bad', {})
+                self.assertFalse(getattr(worker, '_trace_degraded', False))
+
+    def test_poll_companions_drains_reader_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            worker = product.ProductWorker({
+                'mode': 'product', 'session_id': 'sess-comp-drain', 'project': tmpdir,
+                'auto_launch': False,
+            })
+            worker.engine = Mock()
+            drained = []
+            reader = Mock(
+                poll_snapshot=Mock(return_value=None),
+                latest=Mock(return_value=None),
+                drain_diagnostics=Mock(side_effect=lambda: drained.append(True) or []),
+            )
+            worker.companion_readers = [('Cargo', reader)]
+            worker._poll_companions(1.0)
+            self.assertEqual(len(drained), 1)
+            reader.drain_diagnostics.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -39,6 +39,7 @@ from native.scaleform.models import UIFocusSnapshot, UIReadAborted, UISessionCac
 from native.scaleform.resources import _finish_packet
 from native.scaleform.root_select import _select_active_root
 from native.scaleform.screens._batch import _batch_from_display, _read_refs_or_child_texts_batch
+from native.scaleform.screens.map_focus_zones import extract_map_canvas_context
 from native.scaleform.screens.map_ui import (
     _read_galaxy_map_labels_overlay,
     _read_map_selection_fallback,
@@ -208,6 +209,7 @@ def _read_active_ui_focus_once(
     dialog_structured = False
     empty_section_fallback: tuple[str, str, tuple[str, ...]] | None = None
     map_selection_fallback: tuple[str | None, str | None, tuple[str, ...], str | None] | None = None
+    map_canvas_meta: dict[str, Any] | None = None
     options_dialog_fallback: tuple[str | None, tuple[str, ...]] | None = None
     screen_text_fallback: tuple[tuple[str, ...], str | None] | None = None
     resolved_screen_label: str | None = None
@@ -321,6 +323,7 @@ def _read_active_ui_focus_once(
                     map_selection_fallback = _read_map_selection_fallback(
                         graph, start_node, cache, is_system_map=map_is_system,
                     )
+                map_canvas_meta = extract_map_canvas_context(graph, start_node, cache)
             elif hit is None and cls == 'OptionScreen2App' and start_node is not None:
                 start_obj = _safe_from_display(graph, start_node)
                 db_obj, db_node = _read_ref_or_child_node(graph, start_obj, start_node, 'dialogBox', cache, max_depth=2)
@@ -393,6 +396,7 @@ def _read_active_ui_focus_once(
                 validated=True,
                 elapsed_ms=packet_end.get('elapsed_ms', 0),
                 request_count=io.count,
+                map_focus_meta=map_canvas_meta,
             ), False
         if options_dialog_fallback is not None:
             od_popup, od_texts = options_dialog_fallback
@@ -484,13 +488,22 @@ def _read_active_ui_focus_once(
     is_ti = bool(hit.get('is_text_input', False))
     unlabelled = False
     is_wait = bool(hit.get('is_wait_state', False))
-    if not is_ti and not is_wait and not texts and _control_fallback_label(
+    description = hit['description']
+    companion_texts = tuple(hit.get('companion_texts') or ())
+    ds_context = hit.get('ds_context')
+    focus_locked = bool(hit.get('focus_locked', False))
+    root_settled = hit.get('root_settled')
+    has_ctrl_fb = _control_fallback_label(
         hit.get('control_name'), root_class=cls, section_name=hit.get('section_name'),
-    ) is None:
+    ) is not None
+    if not (is_ti or is_wait or texts or companion_texts or ds_context or description or has_ctrl_fb):
         # Never silent: speak the control's role instead of dropping the focus change,
         # and mark it so the session log records a ui_focus_unlabelled event.
         texts = (_control_role_label(hit.get('control_class')),)
         unlabelled = True
+    elif not texts and not is_ti and not is_wait and not companion_texts and not ds_context and not has_ctrl_fb and description:
+        texts = (description,)
+        description = None
 
     return UIFocusSnapshot(
         screen_kind=screen_kind,
@@ -502,7 +515,7 @@ def _read_active_ui_focus_once(
         control_name=hit['control_name'],
         control_class=hit['control_class'],
         texts=texts,
-        description=hit['description'],
+        description=description,
         focused_index=hit['focused_index'],
         enabled=hit['enabled'],
         toggled=hit['toggled'],
@@ -518,6 +531,11 @@ def _read_active_ui_focus_once(
         is_wait_state=bool(hit.get('is_wait_state', False)),
         unlabelled=unlabelled,
         class_path=tuple(hit.get('class_path') or ()) if unlabelled else (),
+        map_focus_meta=hit.get('map_focus_meta'),
+        companion_texts=companion_texts,
+        focus_locked=focus_locked,
+        ds_context=ds_context,
+        root_settled=root_settled,
     ), False
 
 

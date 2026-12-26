@@ -47,7 +47,7 @@ uv sync --python 3.11
 ./runner/build.ps1
 
 # 4. 문법 검사 및 한/영 오프라인 테스트 (6절 참고)
-uv run python -m compileall -q native src tests access.py access_gui.py
+uv run python -m compileall -q native src tests scripts access.py access_gui.py
 ```
 
 ---
@@ -102,6 +102,13 @@ uv run python -m compileall -q native src tests access.py access_gui.py
 2. 모든 리더는 순수 읽기 전용·안전 차단(빌드 SHA-256, 포인터 정렬, 경계, 유한 부동소수점 검증) 원칙을 유지합니다.
 3. `native/test_radar_bridge.py`, `native/test_docking_bridge.py`, `native/test_collision_bridge.py`, `native/test_native_root_hub.py`, `native/test_ship_state_hub.py`에 합성 버퍼 테스트를 추가합니다.
 
+### E. 비포커스 `왼쪽 Alt + 방향키` 리뷰 표면 추가하기
+포커스가 닿지 않는 화면 영역은 `ReviewCursorRouter`(`src/elite_access/review_cursor.py`)가 단일 2축 규약으로 중계합니다. `왼쪽 Alt + 위/아래`는 세로(줄·행), `왼쪽 Alt + 좌/우`는 가로(열·객체) 이동을 담당하며, 사용하지 않는 축은 비활성으로 유지해 해당 방향키를 게임에 그대로 통과시킵니다.
+
+1. 팝업이나 패널 설명 같은 1차원 텍스트는 PR #65의 `LineReader`를 수정 없이 감싸는 `TextLineReviewSurface`를 사용합니다.
+2. 아웃피팅·마켓 스펙 같은 1차원 항목 목록이나 2차원 비교 표는 `GridTable` + `GridReviewSurface`를 사용합니다. 1열 표는 `왼쪽 Alt + 좌/우`를 자동으로 비워 두고, 끝 경계에서는 현재 셀을 간결하게 다시 읽으며, `preserve_position=True`(기본값)로 항목을 옮겨도 같은 행 제목과 열 위치를 유지해 비교하기 쉽게 합니다.
+3. 커스텀 화면은 `ReviewSurface` 프로토콜(`name`, `sync(context) -> ReviewAxes`, `move(axis, step) -> str | None`, `reset()`)을 구현해 `ReviewCursorRouter`에 등록합니다(필요 시 축별 `vertical_repeat` / `horizontal_repeat` 허용). `DashboardKeyGate`나 `HotkeysMixin`을 직접 수정하지 않고 `UIProvider.current_review_snapshot()`으로 스냅샷을 읽으면 됩니다.
+
 ---
 
 ## 5. 새 게임 패치 대응
@@ -120,17 +127,22 @@ Frontier가 새 `EliteDangerous64.exe` 패치를 배포하면 실행 파일 SHA-
 ### 오프라인 검증 명령 (CI 동일)
 ```powershell
 # 문법 검사
-uv run python -m compileall -q native src tests access.py access_gui.py
+uv run python -m compileall -q native src tests scripts access.py access_gui.py
+
+# C++ 헬퍼 빌드 및 배치 프로토콜 테스트
+./native/build.ps1 -Test
+./runner/build.ps1
+uv run python -m unittest native/test_collector_batch.py -q
 
 # 전체 오프라인 테스트 (한국어)
 $env:ELITE_ACCESS_LANG='ko'
 uv run python -m unittest discover -s tests -q
-uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
 
 # 전체 오프라인 테스트 (영어)
 $env:ELITE_ACCESS_LANG='en'
 uv run python -m unittest discover -s tests -q
-uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py -q
+uv run python -m unittest native/test_scaleform_ui_handler.py native/test_radar_bridge.py native/test_stage2_scaleform_ui.py native/test_docking_bridge.py native/test_collision_bridge.py native/test_native_root_hub.py native/test_ship_state_hub.py native/test_frontier_tokens.py native/test_as3_catalog.py native/test_current_menu_probe.py native/test_current_menu_reader.py native/test_focus_manager_domain.py native/test_focus_manager_static.py native/test_menu_discovery.py native/test_menu_watch_probe.py native/test_module_watch.py native/test_registered_ui_acquisition.py native/test_ui_button_ownership.py native/test_ui_scheduler_discovery.py native/test_ui_scheduler_registry.py -q
 
 # PR 위생 검사 (800줄 상한, 한/영 문서 동기화, 안전 스캔)
 uv run python scripts/check_pr_hygiene.py --base origin/main --head HEAD
